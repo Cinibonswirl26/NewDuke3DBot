@@ -20,7 +20,7 @@ static void Net_ProcessPrediction(void)
 {
     input_t backupInput = *g_player[myconnectindex].inputBits;
 
-    *g_player[myconnectindex].inputBits = inputfifo[INPUTFIFO_PREDICTTICK][myconnectindex];
+    *g_player[myconnectindex].inputBits = g_tickData[GAMETICK_PREDICT].playerInput[myconnectindex];
 
     // Clear bits that could cause trouble
     g_player[myconnectindex].inputBits->bits &= ~(BIT(SK_PAUSE) | BIT(SK_MULTIFLAG) | BIT(SK_GAMEQUIT));
@@ -38,12 +38,12 @@ static void Net_ProcessPrediction(void)
     *g_player[myconnectindex].inputBits = backupInput;
 
 #if 0
-    predictBackup[INPUTFIFO_PREDICTTICK].pos = predictedPlayer.pos;
-    predictBackup[INPUTFIFO_PREDICTTICK].q16ang = predictedPlayer.q16ang;
-    predictBackup[INPUTFIFO_PREDICTTICK].q16horiz = predictedPlayer.q16horiz;
+    predictBackup[GAMETICK_PREDICT].pos = predictedPlayer.pos;
+    predictBackup[GAMETICK_PREDICT].q16ang = predictedPlayer.q16ang;
+    predictBackup[GAMETICK_PREDICT].q16horiz = predictedPlayer.q16horiz;
 #endif
 
-    predictfifoplc++;
+    predictTick++;
 }
 
 static void Net_ResetPredictionData(void)
@@ -97,7 +97,7 @@ void Net_CorrectPrediction(void)
     auto scream_voice = predictedPlayer.scream_voice;
 
     Net_ResetPredictionData();
-    predictfifoplc = movefifoplc;
+    predictTick = gameTick;
     Net_DoPrediction(PREDICTSTATE_CORRECT);
 
     // Annoying Hacks to stop clobbering. Will need to figure out better ways to fix these.
@@ -256,7 +256,8 @@ void Net_DoPrediction(int state)
     Net_SwapPredictedLinkedLists();
 
     // Process
-    while (predictfifoplc < g_player[myconnectindex].movefifoend) Net_ProcessPrediction();
+    while (predictTick < g_player[myconnectindex].inputTick)
+        Net_ProcessPrediction();
     // -------
 
     Net_SwapPredictedLinkedLists();

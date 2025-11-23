@@ -36,7 +36,7 @@ enum
 extern int32_t oldnet_predictcontext;  // Must set to player number on code branches that are able to predict sounds and other effects.
 
 NET_PREDICT_EXTERN int32_t oldnet_predicting;  // Check if oldnet_predicting is non-zero and return in code branches you want to avoid going into during prediction.
-NET_PREDICT_EXTERN int predictfifoplc; // Current tick we're predicting
+NET_PREDICT_EXTERN int predictTick; // Current tick we're predicting
 
 NET_PREDICT_EXTERN DukePlayer_t *originalPlayer;
 NET_PREDICT_EXTERN DukePlayer_t  predictedPlayer;

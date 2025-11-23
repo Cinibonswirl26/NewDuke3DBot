@@ -627,6 +627,9 @@ void P_RandomSpawnPoint(int snum)
     p->q16ang = fix16_from_int(g_playerSpawnPoints[i].ang);
     p->cursectnum = g_playerSpawnPoints[i].sectnum;
 
+    if(numplayers > 1)
+        g_player[snum].lastSpawnTick = gameTick;
+
     // [JM] Needed to prevent perpetual gibbing after being killed by a space sector.
     changespritesect(p->i, p->cursectnum);
 }
@@ -1556,7 +1559,7 @@ void clearfifo(void)
     Net_ClearFIFO();
 
     localInput = {};
-    Bmemset(&inputfifo, 0, sizeof(inputfifo));
+    //Bmemset(&inputfifo, 0, sizeof(inputfifo)); // Cleared in Net_ClearFIFO now.
 
     for (ALL_PLAYERS(i))
     {

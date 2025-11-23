@@ -563,6 +563,8 @@ static int GetAutoAimAng(int spriteNum, int playerNum, int projecTile, int zAdju
 static void P_PreFireHitscan(int spriteNum, int playerNum, int projecTile, vec3_t* srcVect, int32_t* zvel, int* shootAng,
     int accurateAim, int doSpread)
 {
+    Unlag_SetState(playerNum, 1);
+
     int angRange = 32;
     int zRange = 256;
     int aimSprite = GetAutoAimAng(spriteNum, playerNum, projecTile, 5 << 8, 0 + 1, srcVect, 256, zvel, shootAng);
@@ -646,6 +648,8 @@ static int P_PostFireHitscan(int playerNum, int const spriteNum, hitdata_t* cons
     int const projecTile, int const zvel, int const spawnTile, int const decalTile, int const wallDamage,
     int const decalFlags)
 {
+    Unlag_SetState(playerNum, 0);
+
     if (hitData->wall == -1 && hitData->sprite == -1)
     {
         if (Proj_MaybeDamageCF2(spriteNum, zvel, hitData->sect))
@@ -1014,7 +1018,9 @@ static int A_ShootCustom(int const spriteNum, int const projecTile, int shootAng
                 shootAng = getangle(sprite[otherSprite].x - startPos->x, sprite[otherSprite].y - startPos->y);
             }
 
+            Unlag_SetState(playerNum, 1);
             Proj_DoHitscan(spriteNum, 0, startPos, zvel, shootAng, &hitData);
+            Unlag_SetState(playerNum, 0);
 
             if (hitData.sect < 0) return -1;
 
@@ -1194,7 +1200,9 @@ static int32_t A_ShootHardcoded(int spriteNum, int projecTile, int shootAng, vec
                 }
             }
 
+            Unlag_SetState(playerNum, 1);
             Proj_DoHitscan(spriteNum, 0, &startPos, Zvel, shootAng, &hitData);
+            Unlag_SetState(playerNum, 0);
 
             if (projecTile >= BLOODSPLAT1 && projecTile <= BLOODSPLAT4)
             {

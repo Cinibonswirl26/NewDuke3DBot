@@ -12,7 +12,6 @@ typedef struct
 
 extern char g_szfirstSyncMsg[MAX_SYNC_TYPES][60];
 
-extern int8_t syncData[MOVEFIFOSIZ][MAX_SYNC_TYPES];
 extern bool syncError[MAX_SYNC_TYPES];
 extern bool g_foundSyncError;
 

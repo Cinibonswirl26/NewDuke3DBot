@@ -1394,11 +1394,11 @@ static void G_PrintCoords(int snum)
     Bsprintf(tempbuf, "SECTL= %d", TrackerCast(sector[p->cursectnum].lotag));
     printext256(x, y += 9, COLOR_WHITE, -1, tempbuf, tsize);
 
-    Bsprintf(tempbuf, "MOVEFIFOPLC= %d", movefifoplc);
+    Bsprintf(tempbuf, "GAMETICK= %d", gameTick);
     printext256(x, y += 18, COLOR_WHITE, -1, tempbuf, tsize);
-    Bsprintf(tempbuf, "MOVEFIFOEND= %d", g_player[snum].movefifoend);
+    Bsprintf(tempbuf, "INPUTTICK= %d", g_player[snum].inputTick);
     printext256(x, y += 8, COLOR_WHITE, -1, tempbuf, tsize);
-    Bsprintf(tempbuf, "MOVEFIFOSENDPLC= %d", movefifosendplc);
+    Bsprintf(tempbuf, "SENDTICK= %d", sendTick);
     printext256(x, y += 8, COLOR_WHITE, -1, tempbuf, tsize);
 
     Bsprintf(tempbuf, "TOTALCLOCK= %d", (int32_t)totalclock);
@@ -9355,8 +9355,8 @@ RECHECK:
 
                 for (ALL_PLAYERS(j))
                 {
-                    copybufbyte(&recsync[i],&inputfifo[g_player[j].movefifoend&(MOVEFIFOSIZ-1)][j],sizeof(input_t));
-                    g_player[j].movefifoend++;
+                    copybufbyte(&recsync[i],&g_tickData[g_player[j].inputTick&(MOVEFIFOSIZ-1)].playerInput[j],sizeof(input_t));
+                    g_player[j].inputTick++;
                     i++;
                     ud.reccnt--;
                 }
@@ -9491,12 +9491,12 @@ static int G_MoveLoop()
     else
         bufferjitter = 0;
 
-    while ((g_player[myconnectindex].movefifoend-movefifoplc) > bufferjitter)
+    while ((g_player[myconnectindex].inputTick-gameTick) > bufferjitter)
     {
         if (numplayers > 1)
         {
             TRAVERSE_CONNECT(i)
-                if ((g_player[i].movefifoend <= movefifoplc) && !g_gameQuit)
+                if ((g_player[i].inputTick <= gameTick) && !g_gameQuit)
                     return 0; // Player hasn't caught up yet, don't process the next tic.
         }
 
@@ -9595,15 +9595,19 @@ static int G_DoMoveThings(void)
     // Copy input FIFO bits into player's own inputBits struct, and advance our place in the FIFO.
     for (ALL_PLAYERS(i))
     {
-        auto newInputs = &inputfifo[INPUTFIFO_CURTICK][i];
+        auto newInputs = &g_tickData[GAMETICK_CURRENT].playerInput[i];
         if (g_player[i].isBot)
             DukeBot_GetInput(i, newInputs);
 
         *g_player[i].inputBits = *newInputs;
         Net_CheckPlayerQuit(i);
+
+        // Record positions for unlagged.
+        g_tickData[GAMETICK_CURRENT].unlagPos[i]  = sprite[g_player[i].ps->i].xyz;
+        g_tickData[GAMETICK_CURRENT].unlagSect[i] = sprite[g_player[i].ps->i].sectnum;
     }
 
-    movefifoplc++;
+    gameTick++;
 
     G_UpdateInterpolations();
 
@@ -9656,6 +9660,7 @@ static int G_DoMoveThings(void)
 
     if (ud.pause_on == 0)
         G_MoveWorld();
+
     // G_DoWorldSim() -------------------------
 
     Net_CorrectPrediction();

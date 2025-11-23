@@ -2073,6 +2073,7 @@ void G_MovePlayerSprite(int playerNum)
             A_Execute(p->i, s->yvel, otherx);
 
         if (ud.multimode > 1)
+        {
             if (sprite[g_player[otherp].ps->i].extra > 0)
             {
                 if (s->yrepeat > 32 && sprite[g_player[otherp].ps->i].yrepeat < 32)
@@ -2092,6 +2093,7 @@ void G_MovePlayerSprite(int playerNum)
                     }
                 }
             }
+        }
 
         if (ud.god)
         {

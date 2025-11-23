@@ -31,7 +31,6 @@ char g_szfirstSyncMsg[MAX_SYNC_TYPES][60];
 static int crctable[256];
 #define updatecrc(dcrc,xz) (dcrc = (crctable[((dcrc)>>8)^((xz)&255)]^((dcrc)<<8)))
 
-int8_t syncData[MOVEFIFOSIZ][MAX_SYNC_TYPES];
 bool syncError[MAX_SYNC_TYPES];
 bool g_foundSyncError = false;
 
@@ -272,7 +271,7 @@ void Net_GetSyncStat(void)
         return;
 
     for (int32_t i = 0; i < NUM_SYNC_TYPES; i++)
-        syncData[INPUTFIFO_CURTICK][i] = syncType[i].func();
+        g_tickData[GAMETICK_CURRENT].syncData[i] = syncType[i].func();
 }
 
 ////////////////////////////////////////////////////////////////////////
@@ -348,7 +347,7 @@ void Net_DisplaySyncMsg(void)
 void Net_AddSyncInfoToPacket(int *j)
 {
     auto p = &g_player[myconnectindex];
-    int32_t const tickNum = (myconnectindex == connecthead) ? movefifoplc-1 : movefifoplc;
+    int32_t const tickNum = (myconnectindex == connecthead) ? gameTick-1 : gameTick;
     
     if(tickNum == p->lastSyncTick || g_gameQuit) // Already sent this one, or disconnecting.
     {
@@ -363,7 +362,7 @@ void Net_AddSyncInfoToPacket(int *j)
 
     for (int32_t sb = 0; sb < NUM_SYNC_TYPES; sb++)
     {
-        packbuf[(*j)++] = syncData[tickNum & (MOVEFIFOSIZ-1)][sb];
+        packbuf[(*j)++] = g_tickData[tickNum & (MOVEFIFOSIZ-1)].syncData[sb];
     }
 }
 
@@ -378,7 +377,7 @@ void Net_GetSyncInfoFromPacket(char *packbuf, int *j, int otherconnectindex)
     int32_t const tickNum = (int32_t)B_UNBUF32(&packbuf[(*j)]);
     (*j) += sizeof(int32_t);
 
-    if (tickNum < 0 || tickNum == g_player[otherconnectindex].lastSyncTick || (tickNum > movefifoplc))
+    if (tickNum < 0 || tickNum == g_player[otherconnectindex].lastSyncTick || (tickNum > gameTick))
         return;
 
     g_player[otherconnectindex].lastSyncTick = tickNum;
@@ -386,14 +385,14 @@ void Net_GetSyncInfoFromPacket(char *packbuf, int *j, int otherconnectindex)
     // Grab sync info from packet buffer
     for (int32_t sb = 0; sb < NUM_SYNC_TYPES; sb++)
     {
-        char head_sync = syncData[tickNum & (MOVEFIFOSIZ - 1)][sb];
+        char head_sync = g_tickData[tickNum & (MOVEFIFOSIZ - 1)].syncData[sb];
         char player_sync = packbuf[(*j)++];
 
         if (player_sync != head_sync)
         {
             if (!syncError[sb])
             {
-                OSD_Printf("Desynchronized! Player: %d, Type: %s, Head CRC: %d, Player CRC: %d, TickNum: %d, MoveFifoPlc: %d\n", otherconnectindex, syncType[sb].name, head_sync, player_sync, tickNum, movefifoplc);
+                OSD_Printf("Desynchronized! Player: %d, Type: %s, Head CRC: %d, Player CRC: %d, TickNum: %d, MoveFifoPlc: %d\n", otherconnectindex, syncType[sb].name, head_sync, player_sync, tickNum, gameTick);
                 syncError[sb] = true;
             }
 

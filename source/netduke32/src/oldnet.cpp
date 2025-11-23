@@ -11,8 +11,8 @@ int quittimer = 0;
 int lastpackettime = 0;
 int mymaxlag, otherminlag, bufferjitter = 1;
 
-int movefifosendplc;
-int movefifoplc;
+int sendTick;
+int gameTick;
 
 static int g_chatPlayer = -1;
 static char recbuf[180];
@@ -42,6 +42,20 @@ static void Net_AddPlayerPingToPacket(int* j, int playerNum)
 static void Net_GetPlayerPingFromPacket(int* j, int playerNum)
 {
     g_player[playerNum].ping = (uint32_t)B_UNBUF32(&packbuf[(*j)]);
+    (*j) += sizeof(int32_t);
+}
+
+static void Net_AddUnlagTickToPacket(int *j, int playerNum, int tick)
+{
+    B_BUF32(&packbuf[(*j)], g_tickData[tick & (MOVEFIFOSIZ - 1)].unlagTick[playerNum]);
+    (*j) += sizeof(int32_t);
+}
+
+static void Net_GetUnlagTickFromPacket(int *j, int playerNum, int tick)
+{
+    if(playerNum != myconnectindex)
+        g_tickData[tick & (MOVEFIFOSIZ - 1)].unlagTick[playerNum] = (int32_t)B_UNBUF32(&packbuf[(*j)]);
+
     (*j) += sizeof(int32_t);
 }
 
@@ -196,7 +210,7 @@ void Net_GetPlayerInputFromPacket(int* j, int playerNum, input_t* osyn, input_t*
     if (extFlags & 4)      nsyn[playerNum].extbits = ((nsyn[playerNum].extbits & 0xff00ffff) | ((int)packbuf[(*j)++]) << 16);
     if (extFlags & 8)      nsyn[playerNum].extbits = ((nsyn[playerNum].extbits & 0x00ffffff) | ((int)packbuf[(*j)++]) << 24);
 
-    g_player[playerNum].movefifoend++;
+    g_player[playerNum].inputTick++;
 
     if (TEST_SYNC_KEY(nsyn[playerNum].bits, SK_GAMEQUIT) &&
         (playerNum == connecthead) && 
@@ -222,14 +236,18 @@ void Net_HandleInput(void)
 
     Net_GetPackets();
 
-    if (g_player[myconnectindex].movefifoend - movefifoplc >= 100)
+    // Getting too far ahead of the game's tick, hold.
+    if (g_player[myconnectindex].inputTick - gameTick >= 100)
         return;
 
     // Put our local input into the FIFO to be processed by P_ProcessInput and such.
-    nsyn = &inputfifo[g_player[myconnectindex].movefifoend&(MOVEFIFOSIZ-1)][myconnectindex];
+    nsyn = &g_tickData[g_player[myconnectindex].inputTick&(MOVEFIFOSIZ-1)].playerInput[myconnectindex];
     *nsyn = netInput;
 
-    g_player[myconnectindex].movefifoend++;
+    // Insert gametick being witnessed into tick fifo here for hitscan rollback.
+    g_tickData[g_player[myconnectindex].inputTick & (MOVEFIFOSIZ - 1)].unlagTick[myconnectindex] = gameTick;
+
+    g_player[myconnectindex].inputTick++;
 
 #if 0
     if (ud.multimode > 1 && (myconnectindex == connecthead))
@@ -238,9 +256,9 @@ void Net_HandleInput(void)
         {
             if (g_player[i].isBot)
             {
-                nsyn = &inputfifo[g_player[i].movefifoend & (MOVEFIFOSIZ - 1)][i];
+                nsyn = &g_tickData[g_player[i].inputTick & (MOVEFIFOSIZ - 1)].playerInput[i];
                 DukeBot_GetInput(i, nsyn);
-                g_player[i].movefifoend++;
+                g_player[i].inputTick++;
             }
         }
     }
@@ -252,12 +270,12 @@ void Net_HandleInput(void)
     TRAVERSE_CONNECT(i)
     if (i != myconnectindex)
     {
-        int32_t lag = (g_player[myconnectindex].movefifoend-1)-g_player[i].movefifoend;
+        int32_t lag = (g_player[myconnectindex].inputTick-1)-g_player[i].inputTick;
         g_player[i].myminlag = min(g_player[i].myminlag, lag);
         mymaxlag = max(mymaxlag, lag);
     }
 
-    if (((g_player[myconnectindex].movefifoend - 1) & (TIMERUPDATESIZ - 1)) == 0)
+    if (((g_player[myconnectindex].inputTick - 1) & (TIMERUPDATESIZ - 1)) == 0)
     {
         i = mymaxlag - bufferjitter;
         mymaxlag = 0;
@@ -271,7 +289,7 @@ void Net_HandleInput(void)
     if (myconnectindex != connecthead)   //Slave
     {
         //Fix timers and buffer/jitter value
-        if (((g_player[myconnectindex].movefifoend-1)&(TIMERUPDATESIZ-1)) == 0)
+        if (((g_player[myconnectindex].inputTick-1)&(TIMERUPDATESIZ-1)) == 0)
         {
             // [JM] I wish this wasn't so fucking cryptic.
             i = g_player[connecthead].myminlag - otherminlag;
@@ -303,9 +321,10 @@ void Net_HandleInput(void)
         packbuf[0] = PACKET_TYPE_SLAVE_TO_MASTER;
         j = 1;
 
-        osyn = (input_t *)&inputfifo[(g_player[myconnectindex].movefifoend-2)&(MOVEFIFOSIZ-1)][myconnectindex];
-        nsyn = (input_t *)&inputfifo[(g_player[myconnectindex].movefifoend-1)&(MOVEFIFOSIZ-1)][myconnectindex];
+        osyn = (input_t *)&g_tickData[(g_player[myconnectindex].inputTick - 2) & (MOVEFIFOSIZ - 1)].playerInput[myconnectindex];
+        nsyn = (input_t *)&g_tickData[(g_player[myconnectindex].inputTick - 1) & (MOVEFIFOSIZ - 1)].playerInput[myconnectindex];
 
+        Net_AddUnlagTickToPacket(&j, myconnectindex, g_player[myconnectindex].inputTick-1);
         Net_AddPlayerInputToPacket(&j, 0, osyn, nsyn);
         Net_AddSyncInfoToPacket(&j);
 
@@ -317,12 +336,12 @@ void Net_HandleInput(void)
     {
         TRAVERSE_CONNECT(i)
         {
-            if (g_player[i].movefifoend <= movefifosendplc)
+            if (g_player[i].inputTick <= sendTick)
                 return;
         }
 
-        osyn = (input_t *)&inputfifo[(movefifosendplc-1)&(MOVEFIFOSIZ-1)];
-        nsyn = (input_t *)&inputfifo[(movefifosendplc)&(MOVEFIFOSIZ-1)];
+        osyn = (input_t *)&g_tickData[(sendTick - 1) & (MOVEFIFOSIZ - 1)].playerInput;
+        nsyn = (input_t *)&g_tickData[(sendTick) & (MOVEFIFOSIZ - 1)].playerInput;
 
         //MASTER -> SLAVE packet
         packbuf[0] = PACKET_TYPE_MASTER_TO_SLAVE;
@@ -335,9 +354,10 @@ void Net_HandleInput(void)
 
             //Fix timers and buffer/jitter value 
             packbuf[j++] = min(max(g_player[i].myminlag, -128), 127);
-            if ((movefifosendplc & (TIMERUPDATESIZ - 1)) == 0)
+            if ((sendTick & (TIMERUPDATESIZ - 1)) == 0)
                 g_player[i].myminlag = 0x7fffffff;
 
+            Net_AddUnlagTickToPacket(&j, i, sendTick);
             Net_AddPlayerInputToPacket(&j, i, osyn, nsyn);
             playerCount++;
         }
@@ -348,7 +368,7 @@ void Net_HandleInput(void)
         TRAVERSE_CONNECT(i)
             mmulti_sendpacket(i, (unsigned char*)packbuf, j);
 
-        movefifosendplc++;
+        sendTick++;
 
         // We're the host, terminate the match after sending the packet.
         if (TEST_SYNC_KEY(nsyn[myconnectindex].bits, SK_GAMEQUIT) &&
@@ -395,8 +415,8 @@ void Net_ParsePackets(void)
                     continue;
                 }
 
-                osyn = (input_t*)&inputfifo[(g_player[connecthead].movefifoend - 1) & (MOVEFIFOSIZ - 1)];
-                nsyn = (input_t*)&inputfifo[(g_player[connecthead].movefifoend) & (MOVEFIFOSIZ - 1)];
+                osyn = (input_t*)&g_tickData[(g_player[connecthead].inputTick - 1) & (MOVEFIFOSIZ - 1)].playerInput;
+                nsyn = (input_t *)&g_tickData[(g_player[connecthead].inputTick) & (MOVEFIFOSIZ - 1)].playerInput;
 
                 char playerCount = packbuf[1];
                 j = 2;
@@ -407,15 +427,16 @@ void Net_ParsePackets(void)
                     //Fix timers and buffer/jitter value 
                     int32_t minlag = (int32_t)((signed char)packbuf[j++]);
 
-                    if (((g_player[other].movefifoend & (TIMERUPDATESIZ - 1)) == 0) && (playerNum == myconnectindex))
+                    if (((g_player[other].inputTick & (TIMERUPDATESIZ - 1)) == 0) && (playerNum == myconnectindex))
                         otherminlag = minlag;
 
+                    Net_GetUnlagTickFromPacket(&j, playerNum, g_player[i].inputTick);
                     Net_GetPlayerInputFromPacket(&j, playerNum, osyn, nsyn);
                 }
 
                 Net_GetSyncInfoFromPacket(packbuf, &j, other);
 
-                movefifosendplc++;
+                sendTick++;
 
                 break;
             }
@@ -423,9 +444,10 @@ void Net_ParsePackets(void)
             {
                 j = 1;
 
-                osyn = (input_t *)&inputfifo[(g_player[other].movefifoend-1)&(MOVEFIFOSIZ-1)];
-                nsyn = (input_t *)&inputfifo[(g_player[other].movefifoend)&(MOVEFIFOSIZ-1)];
+                osyn = (input_t *)&g_tickData[(g_player[other].inputTick-1)&(MOVEFIFOSIZ-1)].playerInput;
+                nsyn = (input_t *)&g_tickData[(g_player[other].inputTick)&(MOVEFIFOSIZ-1)].playerInput;
 
+                Net_GetUnlagTickFromPacket(&j, other, g_player[other].inputTick);
                 Net_GetPlayerInputFromPacket(&j, other, osyn, nsyn);
                 Net_GetSyncInfoFromPacket(packbuf, &j, other);
                 break;
@@ -1223,20 +1245,21 @@ void Net_ClearFIFO(void)
 {
     netInput = {}; // Clear all networked input.
 
-    memset(&syncData, 0, sizeof(syncData));
-    memset(&syncError, 0, sizeof(syncError));
-    memset(&g_szfirstSyncMsg, 0, sizeof(g_szfirstSyncMsg));
+    Bmemset(&g_tickData, 0, sizeof(g_tickData));
+
+    Bmemset(&syncError, 0, sizeof(syncError));
+    Bmemset(&g_szfirstSyncMsg, 0, sizeof(g_szfirstSyncMsg));
     g_foundSyncError = false;
 
     bufferjitter = 1;
     mymaxlag = otherminlag = 0;
-    movefifoplc = movefifosendplc = predictfifoplc = 0;
+    gameTick = sendTick = predictTick = 0;
 
     Net_InitializePrediction();
 
     for (int32_t i = 0; i < MAXPLAYERS; i++)
     {
-        g_player[i].movefifoend = 0;
+        g_player[i].inputTick = 0;
         g_player[i].myminlag = 0;
         g_player[i].lastSyncTick = -1;
     }
@@ -1483,5 +1506,47 @@ void Net_CancelVote()
     {
         if (c != myconnectindex) mmulti_sendpacket(c, (unsigned char*)packbuf, 2);
         if (myconnectindex != connecthead) break; //slaves in M/S mode only send to master
+    }
+}
+
+void Unlag_SetState(int playerNum, int state)
+{
+    if (g_player[playerNum].isBot || !g_player[playerNum].connected || numplayers < 2 || oldnet_predicting)
+        return;
+
+    if (state)
+    {
+        for (int32_t ALL_PLAYERS(i))
+        {
+            if (i == playerNum)
+                continue;
+
+            int32_t tick = g_tickData[GAMETICK_LAST].unlagTick[playerNum];
+
+            // Only roll back as far as their last spawn, no further.
+            if (tick < g_player[i].lastSpawnTick)
+                tick = g_player[i].lastSpawnTick;
+
+            auto pSpr = &sprite[g_player[i].ps->i];
+
+            unlagOldPos[i]  = pSpr->xyz;
+            unlagOldSect[i] = pSpr->sectnum;
+
+            pSpr->xyz = g_tickData[tick & (MOVEFIFOSIZ - 1)].unlagPos[i];
+            changespritesect(g_player[i].ps->i, g_tickData[tick & (MOVEFIFOSIZ - 1)].unlagSect[i]);
+        }
+    }
+    else
+    {
+        for (int32_t ALL_PLAYERS(i))
+        {
+            if (i == playerNum)
+                continue;
+
+            auto pSpr = &sprite[g_player[i].ps->i];
+
+            pSpr->xyz = unlagOldPos[i];
+            changespritesect(g_player[i].ps->i, unlagOldSect[i]);
+        }
     }
 }

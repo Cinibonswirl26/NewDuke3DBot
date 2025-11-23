@@ -11,9 +11,24 @@
 #define OLDNET_EXTERN extern
 #endif
 
-#define INPUTFIFO_CURTICK (movefifoplc & (MOVEFIFOSIZ - 1))
-#define INPUTFIFO_LASTTICK ((movefifoplc - 1) & (MOVEFIFOSIZ - 1))
-#define INPUTFIFO_PREDICTTICK (predictfifoplc & (MOVEFIFOSIZ - 1))
+#define GAMETICK_CURRENT (gameTick & (MOVEFIFOSIZ - 1))
+#define GAMETICK_LAST ((gameTick - 1) & (MOVEFIFOSIZ - 1))
+#define GAMETICK_PREDICT (predictTick & (MOVEFIFOSIZ - 1))
+
+struct tickData_t  // Input data, sync data, etc
+{
+    input_t playerInput[MAXPLAYERS];  // Player input for this tick.
+
+    int32_t unlagTick[MAXPLAYERS];  // Tick that's being observed by the player while predicting this tick.
+    vec3_t  unlagPos[MAXPLAYERS];   // Player position for this tick. Used for unlagged.
+    int16_t unlagSect[MAXPLAYERS];  // Player sector for this tick. Used for unlagged.
+
+    int8_t syncData[MAX_SYNC_TYPES];  // Sync CRCs.
+};
+OLDNET_EXTERN tickData_t g_tickData[MOVEFIFOSIZ];
+
+OLDNET_EXTERN vec3_t unlagOldPos[MAXPLAYERS]; // Old positions of players for unlag checks
+OLDNET_EXTERN int16_t unlagOldSect[MAXPLAYERS]; // Old sectors of players for unlag checks
 
 struct votedata_t
 {
@@ -28,8 +43,8 @@ extern int quittimer;
 extern int lastpackettime;
 extern int mymaxlag, otherminlag, bufferjitter;
 
-extern int movefifosendplc;
-extern int movefifoplc;
+extern int sendTick;
+extern int gameTick;
 
 OLDNET_EXTERN input_t netInput;
 
@@ -102,5 +117,7 @@ void Net_ClearFIFO(void);
 void Net_CheckPlayerQuit(int i);
 void Net_Disconnect(bool showScores);
 void Net_WaitForPlayers();
+
+void Unlag_SetState(int playerNum, int state);
 
 #endif
