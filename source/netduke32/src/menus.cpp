@@ -5141,6 +5141,7 @@ VOLUME_ALL_40x:
                     { "Disable DM Weapon Spawns",   DMFLAG_NODMWEAPONSPAWNS },
                     { "Enable V1.3D Double Kick",   DMFLAG_ALLOWDOUBLEKICK },
                     { "Keep Items Across Episodes", DMFLAG_KEEPITEMSACROSSEPISODES },
+                    { "Disable Unlagged",           DMFLAG_DISABLEUNLAGGED },
                     { "-",                          0 },
                     { "Accept",                     0 },
                 };

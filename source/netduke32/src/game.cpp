@@ -9603,8 +9603,11 @@ static int G_DoMoveThings(void)
         Net_CheckPlayerQuit(i);
 
         // Record positions for unlagged.
-        g_tickData[GAMETICK_CURRENT].unlagPos[i]  = sprite[g_player[i].ps->i].xyz;
-        g_tickData[GAMETICK_CURRENT].unlagSect[i] = sprite[g_player[i].ps->i].sectnum;
+        if (!DMFLAGS_TEST(DMFLAG_DISABLEUNLAGGED))
+        {
+            g_tickData[GAMETICK_CURRENT].unlagPos[i]  = sprite[g_player[i].ps->i].xyz;
+            g_tickData[GAMETICK_CURRENT].unlagSect[i] = sprite[g_player[i].ps->i].sectnum;
+        }
     }
 
     gameTick++;

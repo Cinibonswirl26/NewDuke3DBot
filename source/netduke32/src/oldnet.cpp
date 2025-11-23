@@ -324,7 +324,9 @@ void Net_HandleInput(void)
         osyn = (input_t *)&g_tickData[(g_player[myconnectindex].inputTick - 2) & (MOVEFIFOSIZ - 1)].playerInput[myconnectindex];
         nsyn = (input_t *)&g_tickData[(g_player[myconnectindex].inputTick - 1) & (MOVEFIFOSIZ - 1)].playerInput[myconnectindex];
 
-        Net_AddUnlagTickToPacket(&j, myconnectindex, g_player[myconnectindex].inputTick-1);
+        if (!DMFLAGS_TEST(DMFLAG_DISABLEUNLAGGED))
+            Net_AddUnlagTickToPacket(&j, myconnectindex, g_player[myconnectindex].inputTick-1);
+
         Net_AddPlayerInputToPacket(&j, 0, osyn, nsyn);
         Net_AddSyncInfoToPacket(&j);
 
@@ -357,7 +359,9 @@ void Net_HandleInput(void)
             if ((sendTick & (TIMERUPDATESIZ - 1)) == 0)
                 g_player[i].myminlag = 0x7fffffff;
 
-            Net_AddUnlagTickToPacket(&j, i, sendTick);
+            if (!DMFLAGS_TEST(DMFLAG_DISABLEUNLAGGED))
+                Net_AddUnlagTickToPacket(&j, i, sendTick);
+
             Net_AddPlayerInputToPacket(&j, i, osyn, nsyn);
             playerCount++;
         }
@@ -430,7 +434,9 @@ void Net_ParsePackets(void)
                     if (((g_player[other].inputTick & (TIMERUPDATESIZ - 1)) == 0) && (playerNum == myconnectindex))
                         otherminlag = minlag;
 
-                    Net_GetUnlagTickFromPacket(&j, playerNum, g_player[i].inputTick);
+                    if (!DMFLAGS_TEST(DMFLAG_DISABLEUNLAGGED))
+                        Net_GetUnlagTickFromPacket(&j, playerNum, g_player[i].inputTick);
+
                     Net_GetPlayerInputFromPacket(&j, playerNum, osyn, nsyn);
                 }
 
@@ -447,7 +453,9 @@ void Net_ParsePackets(void)
                 osyn = (input_t *)&g_tickData[(g_player[other].inputTick-1)&(MOVEFIFOSIZ-1)].playerInput;
                 nsyn = (input_t *)&g_tickData[(g_player[other].inputTick)&(MOVEFIFOSIZ-1)].playerInput;
 
-                Net_GetUnlagTickFromPacket(&j, other, g_player[other].inputTick);
+                if (!DMFLAGS_TEST(DMFLAG_DISABLEUNLAGGED))
+                    Net_GetUnlagTickFromPacket(&j, other, g_player[other].inputTick);
+
                 Net_GetPlayerInputFromPacket(&j, other, osyn, nsyn);
                 Net_GetSyncInfoFromPacket(packbuf, &j, other);
                 break;
@@ -478,6 +486,9 @@ void Net_ParsePackets(void)
 
                 if (M_DMFLAGS_TEST(DMFLAG_ALLOWVISIBILITYCHANGE))
                     LOG_F(INFO, "Visibility adjustment enabled for multiplayer.");
+
+                if (M_DMFLAGS_TEST(DMFLAG_DISABLEUNLAGGED))
+                    LOG_F(INFO, "Unlagged disabled.");
 
                 oldnet_gotinitialsettings = true;
 
@@ -1511,6 +1522,9 @@ void Net_CancelVote()
 
 void Unlag_SetState(int playerNum, int state)
 {
+    if(DMFLAGS_TEST(DMFLAG_DISABLEUNLAGGED))
+        return;
+
     if (g_player[playerNum].isBot || !g_player[playerNum].connected || numplayers < 2 || oldnet_predicting)
         return;
 

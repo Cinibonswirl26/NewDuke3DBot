@@ -627,8 +627,7 @@ void P_RandomSpawnPoint(int snum)
     p->q16ang = fix16_from_int(g_playerSpawnPoints[i].ang);
     p->cursectnum = g_playerSpawnPoints[i].sectnum;
 
-    if(numplayers > 1)
-        g_player[snum].lastSpawnTick = gameTick;
+    g_player[snum].lastSpawnTick = gameTick;
 
     // [JM] Needed to prevent perpetual gibbing after being killed by a space sector.
     changespritesect(p->i, p->cursectnum);

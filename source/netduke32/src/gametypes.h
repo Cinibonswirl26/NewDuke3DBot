@@ -44,6 +44,7 @@ enum DMFlags_t {
     DMFLAG_NODMWEAPONSPAWNS         = (1 << 12), // Disable DM weapon spawns in cooperative.
     DMFLAG_ALLOWDOUBLEKICK          = (1 << 13), // Restore the Duke3D v1.3D double-kick bug.
     DMFLAG_KEEPITEMSACROSSEPISODES  = (1 << 14), // Keep inventory across episodes in cooperative.
+    DMFLAG_DISABLEUNLAGGED          = (1 << 15), // Disable Unlagged
 };
 
 #define DEFAULT_DMFLAGS (DMFLAG_FRIENDLYFIRE | DMFLAG_MARKERS)

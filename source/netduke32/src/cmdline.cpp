@@ -71,6 +71,7 @@ static void G_ShowParameterHelp(void)
         "-net /n0 192.168.0.1\tJoin specified IP in master/slave mode.\n"
         "\n"
         "-noffire\t\tDisable friendly fire\n"
+        "-nounlagged\t\tDisable Unlagged (Backwards Reconciliation)\n"
         "-rts [file.rts]\tLoad a custom Remote Ridicule sound bank\n"
         "-r\t\tRecord demo\n"
         "-s#\t\tSet skill level (1-4)\n"
@@ -264,6 +265,13 @@ void G_CheckCommandLine(int argc, char const* const* argv)
                 {
                     LOG_F(INFO, "Autoload disabled");
                     g_noAutoLoad = 1;
+                    i++;
+                    continue;
+                }
+                if (!Bstrcasecmp(c + 1, "nounlagged"))
+                {
+                    //ud.m_weaponstay = 1;
+                    M_DMFLAGS_SET(DMFLAG_DISABLEUNLAGGED, true);
                     i++;
                     continue;
                 }
