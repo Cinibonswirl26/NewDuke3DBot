@@ -271,7 +271,7 @@ void Net_HandleInput(void)
     if (i != myconnectindex)
     {
         int32_t lag = (g_player[myconnectindex].inputTick-1)-g_player[i].inputTick;
-        g_player[i].myminlag = min(g_player[i].myminlag, lag);
+        g_player[i].minLag = min(g_player[i].minLag, lag);
         mymaxlag = max(mymaxlag, lag);
     }
 
@@ -292,7 +292,7 @@ void Net_HandleInput(void)
         if (((g_player[myconnectindex].inputTick-1)&(TIMERUPDATESIZ-1)) == 0)
         {
             // [JM] I wish this wasn't so fucking cryptic.
-            i = g_player[connecthead].myminlag - otherminlag;
+            i = g_player[connecthead].minLag - otherminlag;
             if (klabs(i) > 2)
             {
                 if (klabs(i) > 8)
@@ -314,7 +314,7 @@ void Net_HandleInput(void)
 
             TRAVERSE_CONNECT(i)
             {
-                g_player[i].myminlag = 0x7fffffff;
+                g_player[i].minLag = 0x7fffffff;
             }
         }
 
@@ -355,9 +355,9 @@ void Net_HandleInput(void)
             packbuf[j++] = i; // Player Index
 
             //Fix timers and buffer/jitter value 
-            packbuf[j++] = min(max(g_player[i].myminlag, -128), 127);
+            packbuf[j++] = min(max(g_player[i].minLag, -128), 127);
             if ((sendTick & (TIMERUPDATESIZ - 1)) == 0)
-                g_player[i].myminlag = 0x7fffffff;
+                g_player[i].minLag = 0x7fffffff;
 
             if (!DMFLAGS_TEST(DMFLAG_DISABLEUNLAGGED))
                 Net_AddUnlagTickToPacket(&j, i, sendTick);
@@ -1271,7 +1271,7 @@ void Net_ClearFIFO(void)
     for (int32_t i = 0; i < MAXPLAYERS; i++)
     {
         g_player[i].inputTick = 0;
-        g_player[i].myminlag = 0;
+        g_player[i].minLag = 0;
         g_player[i].lastSyncTick = -1;
         g_player[i].lastSpawnTick = 0;
     }

@@ -151,7 +151,7 @@ typedef struct {
     PlayerDisplay_t display;
     input_t* inputBits;
 
-    int32_t inputTick, myminlag, lastSyncTick, lastSpawnTick;
+    int32_t inputTick, minLag, lastSyncTick, lastSpawnTick;
     int32_t pcolor, pteam, frags[MAXPLAYERS], wchoice[MAX_WEAPONS];
     int32_t fraggedby_time, fraggedby_id, fragged_time, fragged_id;
     uint32_t ping;
