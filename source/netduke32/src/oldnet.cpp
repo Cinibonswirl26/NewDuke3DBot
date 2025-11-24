@@ -1281,8 +1281,6 @@ void Net_CheckPlayerQuit(int i)
     if (TEST_SYNC_KEY(g_player[i].inputBits->bits, SK_GAMEQUIT) == 0)
         return;
 
-    g_player[i].connected = 0;
-
     G_CloseDemoWrite();
 
     // If we're the master, keep executing until all slaves can get the packet.
@@ -1299,6 +1297,8 @@ void Net_CheckPlayerQuit(int i)
             screenpeek = connecthead;
     }
 
+    // Remove their connection
+    g_player[i].connected = 0;
     if (i == connecthead)
         connecthead = connectpoint2[connecthead];
     else
@@ -1324,6 +1324,7 @@ void Net_CheckPlayerQuit(int i)
     P_QuickKill(g_player[i].ps);
     A_DeleteSprite(g_player[i].ps->i);
 
+    VLOG_F(LOG_NET, "Player %d Disconnected. (%s)", i, g_player[i].user_name);
     Bsprintf(buf, "%s^00 is history!", g_player[i].user_name);
     G_AddUserQuote(buf);
     Bstrcpy(apStrings[QUOTE_RESERVED2], buf);
