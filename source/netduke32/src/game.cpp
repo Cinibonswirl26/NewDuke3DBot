@@ -9495,9 +9495,19 @@ static int G_MoveLoop()
     {
         if (numplayers > 1)
         {
-            TRAVERSE_CONNECT(i)
-                if ((g_player[i].inputTick <= gameTick) && !g_gameQuit)
-                    return 0; // Player hasn't caught up yet, don't process the next tic.
+            if (myconnectindex == connecthead) // If we're the host, we must wait for everyone.
+            {
+                TRAVERSE_CONNECT(i)
+                {
+                    if ((g_player[i].inputTick <= gameTick) && !g_gameQuit)
+                        return 0;  // Player hasn't caught up yet, don't process the next tic.
+                }
+            }
+            else // If we're the client, only need to wait for the host.
+            {
+                if (g_player[connecthead].inputTick <= gameTick && !g_gameQuit)
+                    return 0;
+            }
         }
 
         int32_t doMoveReturn = G_DoMoveThings();
