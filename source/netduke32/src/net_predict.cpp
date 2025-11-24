@@ -168,6 +168,7 @@ void        Net_InitializePrediction(void)
 
     originalPlayer        = g_player[myconnectindex].ps;
     oldnet_predictcontext = NOT_PREDICTABLE;  // Must be initialized to NOT_PREDICTABLE.
+    oldnet_predicting     = PREDICTSTATE_OFF;
     Net_InitializeGameVarPointers();
     Net_UseOriginalPointers();
     Net_ResetPredictionData();
