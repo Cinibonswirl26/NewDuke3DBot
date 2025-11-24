@@ -1273,6 +1273,7 @@ void Net_ClearFIFO(void)
         g_player[i].inputTick = 0;
         g_player[i].myminlag = 0;
         g_player[i].lastSyncTick = -1;
+        g_player[i].lastSpawnTick = 0;
     }
 }
 
