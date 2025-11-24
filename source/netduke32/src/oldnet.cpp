@@ -96,6 +96,7 @@ void Net_GetPackets(void)
     {
         OSD_Printf("Timeout: Didn't get quit packet in time, exiting.\n");
         G_GameExit(" ");
+        return;
     }
 #endif
 
