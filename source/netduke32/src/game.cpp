@@ -6969,7 +6969,7 @@ static void G_HandleVoteKeys(void)
             player->gotvote = 1;
             G_AddUserQuote("VOTE CAST");
 
-            TRAVERSE_CONNECT(i)
+            for (ALL_CLIENTS(i))
             {
                 if (i != myconnectindex) mmulti_sendpacket(i, (unsigned char*)tempbuf, 3);
                 if (myconnectindex != connecthead) break; //slaves in M/S mode only send to master
@@ -7173,7 +7173,7 @@ static void G_HandleLocalKeys(void)
                 int packetLength = 2+strlen(ud.ridecule[ridiculeNum-1]);
 
                 if (ud.multimode > 1)
-                    TRAVERSE_CONNECT(ch)
+                for (ALL_CLIENTS(ch))
                 {
                     if (ch != myconnectindex) mmulti_sendpacket(ch,(unsigned char*)tempbuf, packetLength);
                     if (myconnectindex != connecthead) break; //slaves in M/S mode only send to master
@@ -7199,7 +7199,7 @@ static void G_HandleLocalKeys(void)
                         tempbuf[0] = PACKET_TYPE_RTS;
                         tempbuf[1] = ridiculeNum;
 
-                        TRAVERSE_CONNECT(ch)
+                        for (ALL_CLIENTS(ch))
                         {
                             if (ch != myconnectindex) mmulti_sendpacket(ch,(unsigned char*)tempbuf,2);
                             if (myconnectindex != connecthead) break; //slaves in M/S mode only send to master
@@ -9495,7 +9495,7 @@ static int G_MoveLoop()
     {
         if (numplayers > 1)
         {
-            TRAVERSE_CONNECT(i)
+            for (ALL_CLIENTS(i))
                 if ((g_player[i].inputTick <= gameTick) && !g_gameQuit)
                     return 0; // Player hasn't caught up yet, don't process the next tic.
         }
@@ -9515,7 +9515,7 @@ static int G_DoMoveThings(void)
     int i, j;
 //    char ch;
 
-    TRAVERSE_CONNECT(i)
+    for (ALL_CLIENTS(i))
     {
         if (TEST_SYNC_KEY(g_player[i].inputBits->bits, SK_MULTIFLAG))
         {

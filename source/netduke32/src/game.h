@@ -191,6 +191,16 @@ static inline int32_t G_GetNextPlayer(int32_t pNum)
 }
 #define ALL_PLAYERS(i) i = 0; i != -1; i = G_GetNextPlayer(i)
 
+static inline int32_t G_GetNextClient(int32_t pNum)
+{
+    for (int32_t i = pNum + 1; i < MAXPLAYERS; i++)
+        if (g_player[i].connected && !g_player[i].isBot)
+            return i;
+
+    return -1;
+}
+#define ALL_CLIENTS(i) i = 0; i != -1; i = G_GetNextClient(i)
+
 static inline int G_HaveUserMap(void)
 {
     return (boardfilename[0] != 0 && ud.level_number == 7 && ud.volume_number == 0);

@@ -76,12 +76,12 @@ static void Net_SendPing(void)
         Net_AddPingTimeToPacket(&j);
 
         int i;
-        TRAVERSE_CONNECT(i)
+        for (ALL_CLIENTS(i))
         {
             Net_AddPlayerPingToPacket(&j, i);
         }
 
-        TRAVERSE_CONNECT(i)
+        for (ALL_CLIENTS(i))
         {
             if (i != myconnectindex)
                 mmulti_sendpacket(i, (unsigned char*)packbuf, j);
@@ -268,7 +268,7 @@ void Net_HandleInput(void)
     if (numplayers < 2)
         return;
 
-    TRAVERSE_CONNECT(i)
+    for (ALL_CLIENTS(i))
     if (i != myconnectindex)
     {
         int32_t lag = (g_player[myconnectindex].inputTick-1)-g_player[i].inputTick;
@@ -313,7 +313,7 @@ void Net_HandleInput(void)
                 otherminlag += i;
             }
 
-            TRAVERSE_CONNECT(i)
+            for (ALL_CLIENTS(i))
             {
                 g_player[i].minLag = 0x7fffffff;
             }
@@ -337,7 +337,7 @@ void Net_HandleInput(void)
 
     while (1)  //Master
     {
-        TRAVERSE_CONNECT(i)
+        for (ALL_CLIENTS(i))
         {
             if (g_player[i].inputTick <= sendTick)
                 return;
@@ -351,7 +351,7 @@ void Net_HandleInput(void)
 
         j = 2;
         char playerCount = 0;
-        TRAVERSE_CONNECT(i)
+        for (ALL_CLIENTS(i))
         {
             packbuf[j++] = i; // Player Index
 
@@ -370,7 +370,7 @@ void Net_HandleInput(void)
 
         Net_AddSyncInfoToPacket(&j); // Must always be at the end of the packet.
 
-        TRAVERSE_CONNECT(i)
+        for (ALL_CLIENTS(i))
             mmulti_sendpacket(i, (unsigned char*)packbuf, j);
 
         sendTick++;
@@ -540,7 +540,7 @@ void Net_ParsePackets(void)
                 else
                 {
                     Net_GetPingTimeFromPacket(&j);
-                    TRAVERSE_CONNECT(i)
+                    for (ALL_CLIENTS(i))
                     {
                         Net_GetPlayerPingFromPacket(&j, i);
                     }
@@ -560,7 +560,7 @@ void Net_ParsePackets(void)
                     if (packbuf[1] == 255)
                     {
                         //Master re-transmits message to all others
-                        TRAVERSE_CONNECT(i)
+                        for (ALL_CLIENTS(i))
                             if (i != other)
                                 mmulti_sendpacket(i, (unsigned char*)packbuf, packbufleng);
                     }
@@ -818,7 +818,7 @@ void Net_ParsePackets(void)
                 //Slaves in M/S mode only send to master
                 //Master re-transmits message to all others
                 if (myconnectindex == connecthead)
-                    TRAVERSE_CONNECT(i)
+                    for (ALL_CLIENTS(i))
                         if (i != other)
                             mmulti_sendpacket(i, (unsigned char*)packbuf, packbufleng);
                 break;
@@ -850,7 +850,7 @@ void Net_SendQuit(void)
             tempbuf[0] = PACKET_TYPE_MENU_LEVEL_QUIT;
             tempbuf[1] = myconnectindex;
 
-            TRAVERSE_CONNECT(i)
+            for (ALL_CLIENTS(i))
             {
                 if (i != myconnectindex) mmulti_sendpacket(i, (unsigned char*)tempbuf,2);
                 if (myconnectindex != connecthead) break; //slaves in M/S mode only send to master
@@ -879,7 +879,7 @@ void Net_SendWeaponChoice(void)
         buf[l++] = (char)g_player[0].wchoice[i];
     }
 
-    TRAVERSE_CONNECT(i)
+    for (ALL_CLIENTS(i))
     {
         if (i != myconnectindex) mmulti_sendpacket(i, (unsigned char*)&buf[0],l);
         if (myconnectindex != connecthead) break; //slaves in M/S mode only send to master
@@ -897,7 +897,7 @@ void Net_SendVersion(void)
     buf[2] = (char)atoi(s_buildRev);
     buf[3] = BYTEVERSION;
 
-    TRAVERSE_CONNECT(i)
+    for (ALL_CLIENTS(i))
     {
         if (i != myconnectindex) mmulti_sendpacket(i, (unsigned char*)&buf[0],4);
         if (myconnectindex != connecthead) break; //slaves in M/S mode only send to master
@@ -923,7 +923,7 @@ void Net_SendPlayerOptions(void)
     buf[l++] = g_player[myconnectindex].ps->palookup = g_player[myconnectindex].pcolor = playerColor_getValidPal(ud.color);
     buf[l++] = g_player[myconnectindex].pteam = ud.team;
 
-    TRAVERSE_CONNECT(i)
+    for (ALL_CLIENTS(i))
     {
         if (i != myconnectindex) mmulti_sendpacket(i, (unsigned char*)&buf[0],l);
         if (myconnectindex != connecthead) break; //slaves in M/S mode only send to master
@@ -939,7 +939,7 @@ void Net_SendFragLimit(void)
     packbuf[1] = ud.fraglimit;
 
     int32_t i;
-    TRAVERSE_CONNECT(i)
+    for (ALL_CLIENTS(i))
     {
         if (i != myconnectindex) mmulti_sendpacket(i, (unsigned char*)packbuf, 2);
         if (myconnectindex != connecthead) break; //slaves in M/S mode only send to master
@@ -965,7 +965,7 @@ void Net_SendPlayerName(void)
     for (i=0;szPlayerName[i];i++) buf[l++] = Btoupper(szPlayerName[i]);
     buf[l++] = 0;
 
-    TRAVERSE_CONNECT(i)
+    for (ALL_CLIENTS(i))
     {
         if (i != myconnectindex) mmulti_sendpacket(i, (unsigned char*)&buf[0],l);
         if (myconnectindex != connecthead) break; //slaves in M/S mode only send to master
@@ -988,7 +988,7 @@ void Net_SendUserMapName(void)
         boardfilename[j++] = 0;
         Bstrcat(packbuf+1,boardfilename);
 
-        TRAVERSE_CONNECT(ch)
+        for (ALL_CLIENTS(ch))
         {
             if (ch != myconnectindex) mmulti_sendpacket(ch, (unsigned char*)packbuf,j);
             if (myconnectindex != connecthead) break; //slaves in M/S mode only send to master
@@ -1016,7 +1016,7 @@ void Net_SendInitialSettings(void)
     B_BUF32(&packbuf[j], botNameSeed); j += sizeof(int32_t);
 
     int i;
-    TRAVERSE_CONNECT(i)
+    for (ALL_CLIENTS(i))
     {
         if (i != myconnectindex)
             mmulti_sendpacket(i, (unsigned char*)packbuf, j);
@@ -1040,7 +1040,7 @@ void Net_SendNewGame(uint32_t flags)
     B_BUF32(&packbuf[j], flags);        j += sizeof(int32_t);
 
     int i;
-    TRAVERSE_CONNECT(i)
+    for (ALL_CLIENTS(i))
     {
         if (i != myconnectindex) mmulti_sendpacket(i, (unsigned char*)packbuf,j);
         if (myconnectindex != connecthead) break; //slaves in M/S mode only send to master
@@ -1084,7 +1084,7 @@ void Net_EndOfLevel(bool secret)
     packbuf[3] = ud.secretlevel;
 
     int i;
-    TRAVERSE_CONNECT(i)
+    for (ALL_CLIENTS(i))
     {
         if (i != myconnectindex) mmulti_sendpacket(i, (unsigned char*)packbuf, 4);
         if (myconnectindex != connecthead) break; //slaves in M/S mode only send to master
@@ -1134,7 +1134,7 @@ void Net_EnterMessage(void)
                 ChatPipe_SendMessage(typebuf);
                 tempbuf[1] = 255;
 
-                TRAVERSE_CONNECT(ch)
+                for (ALL_CLIENTS(ch))
                 {
                     if (ch != myconnectindex) mmulti_sendpacket(ch, (unsigned char*)tempbuf,j+2);
                     if (myconnectindex != connecthead) break; //slaves in M/S mode only send to master
@@ -1166,7 +1166,7 @@ void Net_EnterMessage(void)
             j = 50;
             gametext(320>>1,j,"SEND MESSAGE TO...",0,2+8+16);
             j += 8;
-            TRAVERSE_CONNECT(i)
+            for (ALL_CLIENTS(i))
             {
                 if (i == myconnectindex)
                 {
@@ -1301,12 +1301,14 @@ void Net_CheckPlayerQuit(int i)
 
     // Remove their connection
     g_player[i].connected = 0;
+
+    // This will become irrelevant when enet is implmented, remove this when I do.
     if (i == connecthead)
         connecthead = connectpoint2[connecthead];
     else
     {
         int j;
-        TRAVERSE_CONNECT(j)
+        for (ALL_CLIENTS(j))
         {
             if (connectpoint2[j] == i)
                 connectpoint2[j] = connectpoint2[i];
@@ -1379,7 +1381,7 @@ void Net_WaitForPlayers()
         {
             int ypos = 8;
             gametext(8, ypos, "^12Player Status:", -127, 2);
-            TRAVERSE_CONNECT(i)
+            for (ALL_CLIENTS(i))
             {
                 ypos += 8;
                 gametext(8, ypos, g_player[i].user_name, -127, 2);
@@ -1394,7 +1396,7 @@ void Net_WaitForPlayers()
         videoNextPage();
 
         // Check if ready, if not, break from loop.
-        TRAVERSE_CONNECT(i)
+        for (ALL_CLIENTS(i))
         {
             if (g_player[i].playerreadyflag < g_player[myconnectindex].playerreadyflag)
                 break;
@@ -1413,7 +1415,7 @@ void Net_WaitForPlayers()
             // master sends ready packet once it hears from all slaves
             if (myconnectindex == connecthead)
             {
-                TRAVERSE_CONNECT(i)
+                for (ALL_CLIENTS(i))
                 {
                     packbuf[0] = PACKET_TYPE_PLAYER_READY;
 
@@ -1445,7 +1447,7 @@ void allowtimetocorrecterrorswhenquitting(void)
             return;
 
         packbuf[0] = PACKET_TYPE_NULL_PACKET;
-        TRAVERSE_CONNECT(i)
+        for (ALL_CLIENTS(i))
         {
             if (i != myconnectindex)
                 mmulti_sendpacket(i, (unsigned char*)packbuf,1);
@@ -1495,7 +1497,7 @@ void Net_InitiateVote()
     B_BUF32(&packbuf[j], ud.m_dmflags); j += sizeof(int32_t);
 
     int32_t c = 0;
-    TRAVERSE_CONNECT(c)
+    for (ALL_CLIENTS(c))
     {
         if (c != myconnectindex) mmulti_sendpacket(c, (unsigned char*)packbuf, j);
         if (myconnectindex != connecthead) break; //slaves in M/S mode only send to master
@@ -1516,7 +1518,7 @@ void Net_CancelVote()
     packbuf[1] = myconnectindex;
 
     int32_t c = 0;
-    TRAVERSE_CONNECT(c)
+    for (ALL_CLIENTS(c))
     {
         if (c != myconnectindex) mmulti_sendpacket(c, (unsigned char*)packbuf, 2);
         if (myconnectindex != connecthead) break; //slaves in M/S mode only send to master
