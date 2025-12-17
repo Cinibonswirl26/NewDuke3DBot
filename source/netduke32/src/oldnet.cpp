@@ -1530,6 +1530,9 @@ void Unlag_SetState(int playerNum, int state)
     if(DMFLAGS_TEST(DMFLAG_DISABLEUNLAGGED))
         return;
 
+    if (playerNum < 0 || playerNum > MAXPLAYERS)
+        return;
+
     if (g_player[playerNum].isBot || !g_player[playerNum].connected || numplayers < 2 || oldnet_predicting)
         return;
 

@@ -563,8 +563,6 @@ static int GetAutoAimAng(int spriteNum, int playerNum, int projecTile, int zAdju
 static void P_PreFireHitscan(int spriteNum, int playerNum, int projecTile, vec3_t* srcVect, int32_t* zvel, int* shootAng,
     int accurateAim, int doSpread)
 {
-    Unlag_SetState(playerNum, 1);
-
     int angRange = 32;
     int zRange = 256;
     int aimSprite = GetAutoAimAng(spriteNum, playerNum, projecTile, 5 << 8, 0 + 1, srcVect, 256, zvel, shootAng);
@@ -648,8 +646,6 @@ static int P_PostFireHitscan(int playerNum, int const spriteNum, hitdata_t* cons
     int const projecTile, int const zvel, int const spawnTile, int const decalTile, int const wallDamage,
     int const decalFlags)
 {
-    Unlag_SetState(playerNum, 0);
-
     if (hitData->wall == -1 && hitData->sprite == -1)
     {
         if (Proj_MaybeDamageCF2(spriteNum, zvel, hitData->sect))
@@ -853,6 +849,8 @@ static int A_ShootCustom(int const spriteNum, int const projecTile, int shootAng
     {
         case PROJECTILE_HITSCAN:
         {
+            Unlag_SetState(playerNum, 1);  // Set unlagged state.
+
             if (playerNum >= 0)
                 P_PreFireHitscan(spriteNum, playerNum, projecTile, startPos, &zvel, &shootAng,
                     pProj->workslike & PROJECTILE_ACCURATE_AUTOAIM, !(pProj->workslike & PROJECTILE_ACCURATE));
@@ -904,6 +902,8 @@ static int A_ShootCustom(int const spriteNum, int const projecTile, int shootAng
 
                 hitCount++;
             } while (1);
+
+            Unlag_SetState(playerNum, 0); // Clear unlagged state & restore positions.
 
             if (hitCount < 0) // Hit nothing, not even a sector. GTFO.
                 return -1;
@@ -1018,9 +1018,9 @@ static int A_ShootCustom(int const spriteNum, int const projecTile, int shootAng
                 shootAng = getangle(sprite[otherSprite].x - startPos->x, sprite[otherSprite].y - startPos->y);
             }
 
-            Unlag_SetState(playerNum, 1);
+            Unlag_SetState(playerNum, 1); // Set unlagged state.
             Proj_DoHitscan(spriteNum, 0, startPos, zvel, shootAng, &hitData);
-            Unlag_SetState(playerNum, 0);
+            Unlag_SetState(playerNum, 0); // Clear unlagged state & restore positions.
 
             if (hitData.sect < 0) return -1;
 
@@ -1200,9 +1200,9 @@ static int32_t A_ShootHardcoded(int spriteNum, int projecTile, int shootAng, vec
                 }
             }
 
-            Unlag_SetState(playerNum, 1);
+            Unlag_SetState(playerNum, 1); // Set unlagged state
             Proj_DoHitscan(spriteNum, 0, &startPos, Zvel, shootAng, &hitData);
-            Unlag_SetState(playerNum, 0);
+            Unlag_SetState(playerNum, 0); // Clear unlagged state
 
             if (projecTile >= BLOODSPLAT1 && projecTile <= BLOODSPLAT4)
             {
@@ -1244,15 +1244,21 @@ static int32_t A_ShootHardcoded(int spriteNum, int projecTile, int shootAng, vec
         case SHOTGUN__:
         case CHAINGUN__:
         {
+            Unlag_SetState(playerNum, 1); // Set unlagged state
+
             if (playerNum >= 0)
                 P_PreFireHitscan(spriteNum, playerNum, projecTile, &startPos, &Zvel, &shootAng,
                     projecTile == SHOTSPARK1__ && !WW2GI, 1);
             else
                 A_PreFireHitscan(pSprite, &startPos, &Zvel, &shootAng, 1);
 
-            if (Proj_DoHitscan(spriteNum, 256 + 1, &startPos, Zvel, shootAng, &hitData))
-                return -1;
+            int const hitVoid = Proj_DoHitscan(spriteNum, 256 + 1, &startPos, Zvel, shootAng, &hitData);
 
+            Unlag_SetState(playerNum, 0);  // Clear unlagged state & restore positions.
+
+            if (hitVoid)
+                return -1;
+            
             if ((krand() & 15) == 0 && sector[hitData.sect].lotag == ST_2_UNDERWATER)
                 Proj_DoWaterTracers(hitData.xyz, &startPos, 8 - (ud.multimode >> 1), spriteNum);
 
@@ -1279,12 +1285,18 @@ static int32_t A_ShootHardcoded(int spriteNum, int projecTile, int shootAng, vec
 
         case GROWSPARK__:
         {
+            Unlag_SetState(playerNum, 1);  // Set unlagged state
+
             if (playerNum >= 0)
                 P_PreFireHitscan(spriteNum, playerNum, projecTile, &startPos, &Zvel, &shootAng, 1, 1);
             else
                 A_PreFireHitscan(pSprite, &startPos, &Zvel, &shootAng, 1);
 
-            if (Proj_DoHitscan(spriteNum, 256 + 1, &startPos, Zvel, shootAng, &hitData))
+            int const hitVoid = Proj_DoHitscan(spriteNum, 256 + 1, &startPos, Zvel, shootAng, &hitData);
+
+            Unlag_SetState(playerNum, 0);  // Clear unlagged state
+
+            if (hitVoid)
                 return -1;
 
             int const otherSprite = A_InsertSprite(hitData.sect, hitData.x, hitData.y, hitData.z, GROWSPARK, -16, 28, 28,
