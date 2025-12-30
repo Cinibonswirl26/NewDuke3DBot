@@ -8556,8 +8556,6 @@ bool G_InitMultiplayer()
     netparamcount = 0;
     botNameSeed = time(0);
 
-    Net_SendPlayerName();
-
     if (numplayers > 1)
     {
         LOG_F(INFO, "Multiplayer initialized.");
@@ -8567,9 +8565,14 @@ bool G_InitMultiplayer()
         {
             G_MaybeAllocPlayer(i);
             g_player[i].connected = 1;
-            g_player[i].isBot = 0;
+            g_player[i].isBot     = 0;
         }
+    }
 
+    Net_SendPlayerName();
+
+    if (numplayers > 1)
+    {
         if (numplayers > ud.multimode)
             ud.multimode = numplayers;
         
