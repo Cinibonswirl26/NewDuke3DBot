@@ -2,6 +2,15 @@
     "version": "0.2.0",
     "configurations": [
         {
+            "name": "Debug NetDuke32",
+            "type": "cppdbg",
+            "request": "launch",
+            "windows":{
+                "program": "${workspaceRoot}/netduke32.exe",
+            },
+            "cwd": "${workspaceRoot}",
+        },
+        {
             "name": "Debug EDuke32",
             "type": "cppdbg",
             "request": "launch",
