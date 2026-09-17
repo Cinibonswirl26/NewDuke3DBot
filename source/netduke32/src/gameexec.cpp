@@ -136,10 +136,12 @@ void X_OnEvent(int iEventID, int iActor, int iPlayer, int lDist)
         int oevent = g_currentEvent;
         intptr_t* oinsptr = insptr;
         int32_t* og_t = vm.pData;
-        spritetype *og_sp=vm.pSprite;
+        spritetype *og_sp = vm.pSprite;
+        DukePlayer_t *og_pp = vm.pPlayer;
 
         vm.spriteNum = iActor&(MAXSPRITES-1);
         vm.playerNum = iPlayer&(MAXPLAYERS-1);
+        vm.pPlayer    = g_player[vm.playerNum].ps;
         vm.playerDist = lDist;    // ?
         vm.pSprite = &sprite[vm.spriteNum];
         vm.pData = &actor[vm.spriteNum].t_data[0];
@@ -167,6 +169,7 @@ void X_OnEvent(int iEventID, int iActor, int iPlayer, int lDist)
         vm.playerNum = og_p;
         vm.playerDist = og_x;
         vm.pSprite = og_sp;
+        vm.pPlayer = og_pp;
         vm.pData = og_t;
         vm.flags = okillit_flag;
         g_currentEvent = oevent;
