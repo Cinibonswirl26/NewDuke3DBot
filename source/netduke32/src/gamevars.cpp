@@ -738,6 +738,23 @@ int __fastcall Gv_GetVar(int id, int iActor, int iPlayer)
 static FORCE_INLINE void __fastcall setvar__(int const gameVar, int const newValue, int const spriteNum, int const playerNum)
 {
     gamevar_t& var = aGameVars[gameVar];
+
+    if (oldnet_predicting)
+    {
+        if (var.flags & GAMEVAR_SPECIAL)
+        {
+            OSD_Printf(CON_ERROR "setvar__: tried to set special gamevar %s from sprite %d (%d), player %d while predicting\n", g_errorLineNum,
+                       VM_GetKeywordForID(g_tw), var.szLabel, spriteNum, TrackerCast(sprite[spriteNum].picnum), playerNum);
+            return;
+        }
+        else if (var.flags & GAMEVAR_PTR_MASK)
+        {
+            OSD_Printf(CON_ERROR "setvar__: tried to set pointer gamevar %s from sprite %d (%d), player %d while predicting\n", g_errorLineNum,
+                       VM_GetKeywordForID(g_tw), var.szLabel, spriteNum, TrackerCast(sprite[spriteNum].picnum), playerNum);
+            return;
+        }
+    }
+
     switch (var.flags & (GAMEVAR_USER_MASK | GAMEVAR_PTR_MASK))
     {
         default:                var.lValue = newValue; break;

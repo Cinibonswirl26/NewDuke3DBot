@@ -52,7 +52,7 @@ static void Net_ResetPredictionData(void)
     predictedPlayer  = *p;
     predicted_pActor = actor[p->i];
 
-    memcpy(predicted_sprite, original_sprite, sizeof(predicted_sprite));
+    Bmemcpy(predicted_sprite, original_sprite, sizeof(predicted_sprite));
 
     reset_predicted_linked_list(spritesect);
     reset_predicted_linked_list(spritestat);
