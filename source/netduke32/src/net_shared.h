@@ -110,6 +110,7 @@ struct netNode_t
     ENetPeer *peer;
     int       playerIdx;
     bool      gotInfo;
+    bool      quitQueued;  // SK_GAMEQUIT for this node's player is already in the tick stream (sent by them, or injected by us). Ignore further input from them.
 };
 NETSHARED_EXTERN netNode_t g_netNodes[MAXPLAYERS];
 #define ALL_NODES(node) node = 0; node < MAXPLAYERS; node++
@@ -152,5 +153,6 @@ void Net_SendPlayerName(void);
 
 // Server Functions
 void Net_SendNewGame(uint32_t flags);
+void Net_QueuePlayerQuit(int node);  // Puts SK_GAMEQUIT for a node's player into the tick stream. Use for any in-game disconnect, timeout or kick.
 
 #endif

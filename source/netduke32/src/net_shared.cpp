@@ -143,6 +143,42 @@ static void Net_CloseNode(int node)
 }
 
 
+// In-game disconnect handling (server only).
+//
+// A player must never be removed the moment we notice they're gone, because that happens at a different point in the simulation on every peer.
+// Instead we put SK_GAMEQUIT into that player's input stream. It travels to everyone in the master packet like any other input,
+// and Net_CheckPlayerQuit removes the player when the simulation reaches that tick, which is the same tick on every peer.
+//
+// Do not call Net_CloseNode in-game. It changes connected/numplayers immediately, which stalls the master loop and desyncs.
+void Net_QueuePlayerQuit(int node)
+{
+    if (g_netMode != NET_SERVER || node < 0 || node >= MAXPLAYERS)
+        return;
+
+    netNode_t &n = g_netNodes[node];
+    if (n.quitQueued || !n.gotInfo)
+        return;
+
+    const int playerNum = n.playerIdx;
+    if (playerNum < 0 || playerNum >= MAXPLAYERS || playerNum == myconnectindex || !g_player[playerNum].connected)
+        return;
+
+    n.quitQueued = true;
+    n.peer       = NULL;  // Nothing else will arrive from this peer, and nothing should be sent to it.
+
+    // Synthesize the input they would have sent. This is the tick the master loop is waiting on for this player.
+    const int32_t tickNum = g_player[playerNum].inputTick;
+    tickData_t   *tick    = &g_tickData[tickNum & (MOVEFIFOSIZ - 1)];
+
+    tick->playerInput[playerNum]         = {};
+    tick->playerInput[playerNum].bits    = BIT(SK_GAMEQUIT);
+    tick->unlagTick[playerNum]           = gameTick;
+
+    g_player[playerNum].inputTick++;
+
+    LOG_F(INFO, "Player %d (node %d) left. Queued SK_GAMEQUIT for tick %d.", playerNum, node, tickNum);
+}
+
 static void Net_ServerShutdown()
 {
     ENetEvent event;
@@ -1413,15 +1449,26 @@ void Net_ServerGetPackets(void)
     {
         // -1 (or anything out of range) means this peer never got a node, so it has no valid g_netNodes entry.
         const int32_t node      = getNodeIndexFromPeer(event.peer);
-        const bool    nodeValid = node >= 0 && node < MAXPLAYERS;
+        // A peer's data starts out NULL, which reads as node 0 (the host). Make sure the node really belongs to this peer.
+        const bool    nodeValid = node >= 0 && node < MAXPLAYERS && g_netNodes[node].peer == event.peer;
         // If we add support for multiple players per node, this will need to be changed or removed.
         const int other = nodeValid ? g_netNodes[node].playerIdx : -1;
 
         switch (event.type)
         {
-            case ENET_EVENT_TYPE_CONNECT: enet_peer_disconnect_now(event.peer, DISC_SERVER_NOJOIN); break;
+            case ENET_EVENT_TYPE_CONNECT:
+                event.peer->data = (void *)(intptr_t)-1;
+                enet_peer_disconnect_now(event.peer, DISC_SERVER_NOJOIN);
+                break;
             case ENET_EVENT_TYPE_DISCONNECT:
-                // Insert disconnect handling code here for the server. This is where you would clean up any state associated with the player that disconnected.
+                // Graceful quit, timeout, or the connection dropped. If the player already sent SK_GAMEQUIT this does nothing.
+                // Otherwise it injects the quit into their input stream so every peer removes them on the same tick.
+                if (nodeValid)
+                {
+                    Net_QueuePlayerQuit(node);
+                    g_netNodes[node].peer = NULL;
+                }
+                event.peer->data = (void *)(intptr_t)-1;
                 break;
             case ENET_EVENT_TYPE_RECEIVE:
                 {
@@ -1441,6 +1488,10 @@ void Net_ServerGetPackets(void)
                             // Todo: Handle game packets from clients here.
                             case PACKET_TYPE_SLAVE_TO_MASTER:  //[1] (receive slave sync buffer)
                                 {
+                                    // Their quit is already in the stream. Anything after it must not be added, or inputTick would run past it.
+                                    if (g_netNodes[node].quitQueued)
+                                        break;
+
                                     int j = 0;
 
                                     input_t *osyn, *nsyn;
@@ -1455,6 +1506,10 @@ void Net_ServerGetPackets(void)
                                     tickData_t *tick = &g_tickData[g_player[other].inputTick & (MOVEFIFOSIZ - 1)];
                                     Net_GetPlayerInputFromPacket(pPacket, &j, other, osyn, nsyn, tick);
                                     Net_GetSyncInfoFromPacket(pPacket, &j, other);
+
+                                    // They told us they're quitting. This is the authoritative tick, so a later DISCONNECT event mustn't inject another.
+                                    if (TEST_SYNC_KEY(tick->playerInput[other].bits, SK_GAMEQUIT))
+                                        g_netNodes[node].quitQueued = true;
                                     break;
                                 }
                         }
