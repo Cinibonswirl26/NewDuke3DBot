@@ -105,6 +105,14 @@ static void sendPacketToServer(int channel, uint8_t *data, int length, ENetPacke
     enet_peer_send(g_serverPeer, channel, enet_packet_create(data, length, flags));
 }
 
+static void sendPacketClientOrServer(int channel, uint8_t *data, int length, ENetPacketFlag flags)
+{
+    if (g_netMode == NET_SERVER)
+        sendPacketToAll(channel, data, length, flags);
+    else if (g_netMode == NET_CLIENT)
+        sendPacketToServer(channel, data, length, flags);
+}
+
 static int32_t findFreeNode()
 {
     for (int ALL_NODES(nodeIdx))
@@ -243,7 +251,8 @@ static void Net_RefreshLocalPlayerOptions(int playerNum)
     p.ps->auto_aim     = ud.config.AutoAim;
     p.ps->weaponswitch = ud.weaponswitch;
     p.ps->palookup = p.pcolor = playerColor_getValidPal(ud.color);
-    p.pteam = p.ps->team = ud.team;
+    // Only pteam: ps->team must change via the deterministic EXTBIT_CHANGETEAM path (see P_GetInput), which fires when pteam != ps->team.
+    p.pteam = ud.team;
 }
 
 static void Net_AddWeaponChoiceToPacket(uint8_t *&pPacket, int playerNum)
@@ -500,7 +509,7 @@ void Net_SendPlayerOptions()
     *pPacket++ = myconnectindex;
     Net_AddPlayerOptionsToPacket(pPacket, myconnectindex);
 
-    sendPacketToServer(NETCHAN_CLIENTDATA, packbuf, pPacket - packbuf, ENET_PACKET_FLAG_RELIABLE);
+    sendPacketClientOrServer(NETCHAN_CLIENTDATA, packbuf, pPacket - packbuf, ENET_PACKET_FLAG_RELIABLE);
 }
 
 // True = block retransmit
@@ -528,7 +537,7 @@ void Net_SendWeaponChoice(void)
 
     Net_AddWeaponChoiceToPacket(pPacket, myconnectindex);
 
-    sendPacketToServer(NETCHAN_CLIENTDATA, packbuf, pPacket - packbuf, ENET_PACKET_FLAG_RELIABLE);
+    sendPacketClientOrServer(NETCHAN_CLIENTDATA, packbuf, pPacket - packbuf, ENET_PACKET_FLAG_RELIABLE);
 }
 
 bool Net_GetWeaponChoice(int node, uint8_t *pPacket)
