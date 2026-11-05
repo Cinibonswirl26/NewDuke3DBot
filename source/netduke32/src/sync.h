@@ -19,6 +19,6 @@ void initsynccrc(void);
 void Net_GetSyncStat(void);
 void Net_DisplaySyncMsg(void);
 void Net_AddSyncInfoToPacket(int *j);
-void Net_GetSyncInfoFromPacket(char *packbuf, int *j, int otherconnectindex);
+void Net_GetSyncInfoFromPacket(uint8_t *packbuf, int *j, int otherconnectindex);
 
 #endif

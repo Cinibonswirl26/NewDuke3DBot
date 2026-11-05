@@ -366,7 +366,7 @@ void Net_AddSyncInfoToPacket(int *j)
     }
 }
 
-void Net_GetSyncInfoFromPacket(char *packbuf, int *j, int otherconnectindex)
+void Net_GetSyncInfoFromPacket(uint8_t *packbuf, int *j, int otherconnectindex)
 {
     // if ready2send is not set, or player is disconnected then don't try to get sync info
 #if 1

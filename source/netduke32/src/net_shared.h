@@ -1,0 +1,150 @@
+//-------------------------------------------------------------------------
+/*
+Copyright (C) 1996, 2003 - 3D Realms Entertainment
+Copyright (C) 2000, 2003 - Matt Saettler (EDuke Enhancements)
+Copyright (C) 2004, 2007 - EDuke32 developers
+Copyright (C) 2023, 2026 - Jordon Moss (Aka. StrikerTheHedgefox)
+
+This file is part of EDuke32 / NetDuke32
+
+EDuke32 is free software; you can redistribute it and/or
+modify it under the terms of the GNU General Public License version 2
+as published by the Free Software Foundation.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+See the GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program; if not, write to the Free Software
+Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
+*/
+//-------------------------------------------------------------------------
+
+#ifndef _NET_SHARED_H
+#define _NET_SHARED_H
+
+#include "build.h"
+#include "enet.h"
+
+#ifdef NETSHARED_CPP_
+#define NETSHARED_EXTERN
+#else
+#define NETSHARED_EXTERN extern
+#endif
+
+#define TIMERUPDATESIZ 32
+
+enum NetMode_t
+{
+    NET_OFFLINE,
+    NET_SERVER,
+    NET_CLIENT,
+};
+
+enum NetChannel_t
+{
+    NETCHAN_CONNECTINFO,  // Connection info packets (Client Info / Server Initial Settings).
+    NETCHAN_GAME,         // Gamesim packets (Player Inputs, Gamestate Data).
+    NETCHAN_SERVERDATA,   // Server data packets (fraglimits, etc).
+    NETCHAN_CLIENTDATA,   // Client data packets that should be redistributed to all.
+    NETCHAN_CHAT,         // Chat packets
+    NETCHAN_MAX
+};
+
+// KEEPINSYNC: g_disconnectReasons in net_shared.cpp
+enum NetDisconnect_t
+{
+    DISC_VERSION_MISMATCH,
+    DISC_WRONG_PASSWORD,
+    DISC_INVALID,
+    DISC_SERVER_QUIT,
+    DISC_SERVER_FULL,
+    DISC_SERVER_NOJOIN,
+    DISC_CLIENT_QUIT,
+    DISC_CLIENT_TIMEOUT,
+    DISC_KICKED,
+    DISC_BANNED,
+};
+extern const char *g_disconnectReasons[];
+
+enum DukePacket_t
+{
+    PACKET_TYPE_MASTER_TO_SLAVE,
+    PACKET_TYPE_SLAVE_TO_MASTER,
+    PACKET_TYPE_CLIENT_INFO,
+
+    PACKET_TYPE_VERSION,
+
+    /* don't change anything above this line */
+
+    PACKET_TYPE_MESSAGE,
+
+    PACKET_TYPE_NEW_GAME,
+    PACKET_TYPE_RTS,
+    PACKET_TYPE_MENU_LEVEL_QUIT,
+    PACKET_TYPE_WEAPON_CHOICE,
+    PACKET_TYPE_PLAYER_OPTIONS,
+    PACKET_TYPE_PLAYER_NAME,
+    PACKET_TYPE_INIT_SETTINGS,
+
+    PACKET_TYPE_USER_MAP,
+
+    PACKET_TYPE_MAP_VOTE,
+    PACKET_TYPE_MAP_VOTE_INITIATE,
+    PACKET_TYPE_MAP_VOTE_CANCEL,
+
+    PACKET_TYPE_LOAD_GAME,
+    PACKET_TYPE_NULL_PACKET,
+    PACKET_TYPE_PLAYER_READY,
+    PACKET_TYPE_FRAGLIMIT_CHANGED,
+    PACKET_TYPE_EOL,
+    PACKET_TYPE_PING,
+    PACKET_END,  // Should remain last in list.
+};
+
+struct netNode_t
+{
+    ENetPeer *peer;
+    int       playerIdx;
+    bool      gotInfo;
+};
+NETSHARED_EXTERN netNode_t g_netNodes[MAXPLAYERS];
+#define ALL_NODES(node) node = 0; node < MAXPLAYERS; node++
+
+NETSHARED_EXTERN int g_netMode;
+NETSHARED_EXTERN int32_t g_maxPlayers;
+NETSHARED_EXTERN int32_t g_myNetNodeIdx;
+NETSHARED_EXTERN bool g_netGotInitialSettings;  // True if we got PACKET_TYPE_INIT_SETTINGS from the host.
+NETSHARED_EXTERN bool g_netDedicated;
+
+extern char g_netAddress[32];
+extern enet_uint16 g_netPort;
+extern ENetHost *g_netHost;
+
+int32_t getNodeIndexFromPeer(ENetPeer *peer);
+
+void Net_Initialize(bool console);  // Handles initialization of ENet, and gathers initial players.
+void Net_Deinitialize();
+void Net_ResetToSinglePlayer();
+
+void Net_ParsePackets_New();
+
+// Shared functions
+void Net_WaitForPlayers();
+void Net_SendPlayerOptions();
+
+void Net_AddUnlagTickToPacket(int *j, int playerNum, int tick);
+void Net_GetUnlagTickFromPacket(uint8_t *pPacket, int *j, int playerNum, int tick);
+void Net_AddPlayerInputToPacket(int *j, int playerNum, input_t *osyn, input_t *nsyn);
+void Net_GetPlayerInputFromPacket(uint8_t *pPacket, int *j, int playerNum, input_t *osyn, input_t *nsyn);
+
+// Client functions
+void Net_SendPlayerName(void);
+
+// Server Functions
+void Net_SendNewGame(uint32_t flags);
+
+#endif

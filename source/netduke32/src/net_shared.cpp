@@ -1,0 +1,1625 @@
+//-------------------------------------------------------------------------
+/*
+Copyright (C) 1996, 2003 - 3D Realms Entertainment
+Copyright (C) 2000, 2003 - Matt Saettler (EDuke Enhancements)
+Copyright (C) 2004, 2007 - EDuke32 developers
+Copyright (C) 2023, 2026 - Jordon Moss (Aka. StrikerTheHedgefox)
+
+This file is part of EDuke32 / NetDuke32
+
+EDuke32 is free software; you can redistribute it and/or
+modify it under the terms of the GNU General Public License version 2
+as published by the Free Software Foundation.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+See the GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program; if not, write to the Free Software
+Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
+*/
+//-------------------------------------------------------------------------
+#define NETSHARED_CPP_
+
+#include "duke3d.h"
+
+char        g_netAddress[32];
+ENetAddress g_netENetAddress;
+enet_uint16 g_netPort = 23513;
+
+ENetHost *g_netHost    = NULL;
+ENetPeer *g_serverPeer = NULL;
+
+// KEEPINSYNC: NetDisconnect_t in net_shared.h.
+const char* g_disconnectReasons[] = {
+    "Version Mismatch",
+    "Wrong Password",
+    "Invalid Packet",
+    "Server Shutdown",
+    "Server Full",
+    "In-Game Joining Unsupported",
+    "Client Quit",
+    "Client Timeout",
+    "Kicked",
+    "Banned",
+};
+
+int32_t getNodeIndexFromPeer(ENetPeer *peer)
+{
+    return (int32_t)(intptr_t)peer->data;
+}
+
+// Find free player number. Returns -1 if none found.
+static int32_t findFreePlayerNum()
+{
+    for (int pNum = 0; pNum < MAXPLAYERS; pNum++)
+    {
+        // In the future, implement a setting that lets bots permanently occupy a slot.
+        if (!g_player[pNum].isBot && g_player[pNum].connected)
+            continue;
+
+        return pNum;
+    }
+
+    return -1;
+}
+
+static void sendPacketToClient(int node, int channel, uint8_t *data, int length, ENetPacketFlag flags)
+{
+    if (data == NULL || length == 0 || length >= (int)sizeof(packbuf) || g_netNodes[node].peer == NULL || g_netMode != NET_SERVER)
+        return;
+
+    enet_peer_send(g_netNodes[node].peer, channel, enet_packet_create(data, length, flags));
+}
+
+static void sendPacketToAll(int channel, uint8_t *data, int length, ENetPacketFlag flags)
+{
+    if (data == NULL || length == 0 || length >= (int)sizeof(packbuf) || g_netMode != NET_SERVER)
+        return;
+
+    if (channel == NETCHAN_CLIENTDATA)
+        data[length++] = 0;
+
+    enet_host_broadcast(g_netHost, channel, enet_packet_create(data, length, flags));
+}
+
+static void sendPacketToAll_NoModify(int channel, uint8_t *data, int length, ENetPacketFlag flags)
+{
+    if (data == NULL || length == 0 || length >= (int)sizeof(packbuf) || g_netMode != NET_SERVER)
+        return;
+
+    enet_host_broadcast(g_netHost, channel, enet_packet_create(data, length, flags));
+}
+
+static void sendPacketToServer(int channel, uint8_t *data, int length, ENetPacketFlag flags)
+{
+    if (data == NULL || length == 0 || length >= (int)sizeof(packbuf) || g_netMode != NET_CLIENT)
+        return;
+
+    if (channel == NETCHAN_CLIENTDATA)
+        data[length++] = g_myNetNodeIdx;
+
+    enet_peer_send(g_serverPeer, channel, enet_packet_create(data, length, flags));
+}
+
+static int32_t findFreeNode()
+{
+    for (int ALL_NODES(nodeIdx))
+    {
+        if (!g_netDedicated && nodeIdx == 0)  // If not dedicated, skip node 0 since it's occupied.
+            continue;
+
+        if (g_netNodes[nodeIdx].peer == NULL)
+            return nodeIdx;
+    }
+
+    return -1;
+}
+
+// Handles closing of player network nodes.
+static void Net_CloseNode(int node)
+{
+    if (node < 0 || node >= MAXPLAYERS)
+        return;
+
+    int playerIdx = g_netNodes[node].playerIdx;
+    g_player[playerIdx].connected = 0;
+
+    if (g_netNodes[node].gotInfo)
+        numplayers--;
+
+    g_netNodes[node].peer = NULL;
+}
+
+
+static void Net_ServerShutdown()
+{
+    ENetEvent event;
+    if (g_netMode != NET_SERVER || !g_netHost)
+        return;
+
+    for (int ALL_NODES(p))
+    {
+        if (g_netNodes[p].peer)
+        {
+            bool bDisconnectStatus = false;
+            enet_peer_disconnect_later(g_netNodes[p].peer, DISC_SERVER_QUIT);
+            if (enet_host_service(g_netHost, &event, 3000) > 0)
+            {
+                switch (event.type)
+                {
+                    case ENET_EVENT_TYPE_DISCONNECT: bDisconnectStatus = true; break;
+                    default: break;
+                }
+            }
+
+            if (!bDisconnectStatus)
+                enet_peer_reset(g_netNodes[p].peer);
+
+            g_netNodes[p].peer    = NULL;
+            g_netGotInitialSettings = false;
+        }
+    }
+}
+
+static void Net_ClientShutdown()
+{
+    ENetEvent event;
+    if (g_netMode != NET_CLIENT || !g_netHost || !g_serverPeer)
+        return;
+
+    bool bDisconnectStatus = false;
+    enet_peer_disconnect_later(g_serverPeer, DISC_CLIENT_QUIT);
+    if (enet_host_service(g_netHost, &event, 3000) > 0)
+    {
+        switch (event.type)
+        {
+            case ENET_EVENT_TYPE_DISCONNECT: bDisconnectStatus = true; break;
+            default: break;
+        }
+    }
+
+    if (!bDisconnectStatus)
+        enet_peer_reset(g_serverPeer);
+
+    g_serverPeer = NULL;
+}
+
+void Net_Deinitialize()
+{
+    if (g_netMode == NET_OFFLINE)
+        return;
+
+    if (g_netMode == NET_SERVER)
+        Net_ServerShutdown();
+    else if (g_netMode == NET_CLIENT)
+        Net_ClientShutdown();
+
+    enet_host_destroy(g_netHost);
+    enet_deinitialize();
+
+    g_netHost = NULL;
+    g_netMode = NET_OFFLINE;
+}
+
+void Net_ResetToSinglePlayer()
+{
+    numplayers = ud.multimode = playerswhenstarted = g_maxPlayers = 1;
+    myconnectindex = screenpeek = connecthead = 0;
+    g_netGotInitialSettings                   = 0;
+    g_netMode                                 = NET_OFFLINE;
+
+    G_BackToMenu();
+}
+
+static void Net_AddPlayerOptionsToPacket(uint8_t *&pPacket, int playerNum)
+{
+    *pPacket++ = g_player[playerNum].ps->auto_aim;
+    *pPacket++ = g_player[playerNum].ps->weaponswitch;
+    *pPacket++ = g_player[playerNum].ps->palookup = g_player[playerNum].pcolor;
+    *pPacket++                                    = g_player[playerNum].pteam;
+    *pPacket++                                    = g_player[playerNum].isBot;
+}
+
+static void Net_GetPlayerOptionsFromPacket(uint8_t *&pPacket, int playerNum)
+{
+    g_player[playerNum].ps->auto_aim     = *pPacket++;
+    g_player[playerNum].ps->weaponswitch = *pPacket++;
+    g_player[playerNum].ps->palookup = g_player[playerNum].pcolor = playerColor_getValidPal(*pPacket++);
+    g_player[playerNum].pteam                                     = *pPacket++;
+    g_player[playerNum].isBot                                     = *pPacket++;
+}
+
+// Copies the local config into the player structure, so what we send is what this machine actually simulates with.
+// Must be called before building any packet containing our own options, since ps values are otherwise only set later in app_main.
+static void Net_RefreshLocalPlayerOptions(int playerNum)
+{
+    G_MaybeAllocPlayer(playerNum);
+
+    auto &p = g_player[playerNum];
+    p.ps->auto_aim     = ud.config.AutoAim;
+    p.ps->weaponswitch = ud.weaponswitch;
+    p.ps->palookup = p.pcolor = playerColor_getValidPal(ud.color);
+    p.pteam = p.ps->team = ud.team;
+}
+
+static void Net_AddWeaponChoiceToPacket(uint8_t *&pPacket, int playerNum)
+{
+    for (int i = 0; i < MAX_WEAPONS; i++)
+        *pPacket++ = (uint8_t)g_player[playerNum].wchoice[i];
+}
+
+static void Net_GetWeaponChoiceFromPacket(uint8_t *&pPacket, int playerNum)
+{
+    for (int i = 0; i < MAX_WEAPONS; i++)
+        g_player[playerNum].wchoice[i] = *pPacket++;
+}
+
+static void Net_AddPlayerNameToPacket(uint8_t *pPacketStart, uint8_t *&pCurrentPos, int playerNum)
+{
+    ptrdiff_t bytesUsed       = pCurrentPos - pPacketStart;
+    ptrdiff_t packetRemaining = PACKBUFSIZ - bytesUsed;
+
+    // Is there even room for a single character and a null terminator?
+    if (packetRemaining <= 1)
+        return;
+
+    // We can only write up to the player name size OR the remaining packet size, whichever is smaller
+    size_t maxWrite = (sizeof(g_player[0].user_name) < (size_t)packetRemaining) ? sizeof(g_player[0].user_name) : (size_t)packetRemaining;
+
+    int result = Bsnprintf((char *)pCurrentPos, maxWrite, "%s", g_player[playerNum].user_name);
+
+    // Clamp to physical bytes written if truncation occurred
+    size_t actualBytesWritten = (result >= (int)maxWrite) ? (maxWrite - 1) : (size_t)result;
+
+    // Advance past the written string data + the null terminator
+    pCurrentPos += actualBytesWritten + 1;
+}
+
+static void Net_GetPlayerNameFromPacket(uint8_t *pPacketStart, uint8_t *&pCurrentPos, int playerNum)
+{
+    // Calculate exactly how far we are into the packet
+    ptrdiff_t bytesUsed       = pCurrentPos - pPacketStart;
+    ptrdiff_t packetRemaining = PACKBUFSIZ - bytesUsed;
+
+    // Have we already exceeded the packet boundaries?
+    if (packetRemaining <= 0)
+        return;
+
+    size_t maxTargetStorage = sizeof(g_player[0].user_name);
+
+    // "%.*s" stops snprintf from scanning past the PACKBUFSIZ boundary even if the incoming network packet is missing a null terminator.
+    int result = Bsnprintf(g_player[playerNum].user_name, maxTargetStorage, "%.*s", (int)packetRemaining, (char *)pCurrentPos);
+
+    // Account for standard snprintf return value.
+    size_t actualBytesRead = (result >= (int)maxTargetStorage) ? (maxTargetStorage - 1) : (size_t)result;
+
+    // If the packet was cut off mid-string on the wire, clamp to remaining packet size.
+    if (actualBytesRead >= (size_t)packetRemaining)
+        actualBytesRead = (size_t)packetRemaining - 1;
+
+    // Advance past the written string data + the null terminator
+    pCurrentPos += actualBytesRead + 1;
+}
+
+void Net_SendInitialSettings(int nodeIndex)
+{
+    uint8_t *pPacket = packbuf;
+    *pPacket++       = PACKET_TYPE_INIT_SETTINGS;
+    *pPacket++       = numplayers;
+    *pPacket++       = ud.multimode;
+    *pPacket++       = ud.m_level_number;
+    *pPacket++       = ud.m_volume_number;
+    *pPacket++       = ud.m_player_skill;
+    *pPacket++       = ud.m_coop;
+    *pPacket++       = ud.warp_on;
+    *pPacket++       = ud.fraglimit;
+    *pPacket++       = ud.playerai;
+    B_BUF32(pPacket, ud.m_dmflags);
+    pPacket += sizeof(int32_t);
+    B_BUF32(pPacket, botNameSeed);
+    pPacket += sizeof(int32_t);
+
+    for (int i = 0; i < ud.multimode; i++)
+    {
+        G_MaybeAllocPlayer(i);
+        Net_AddPlayerOptionsToPacket(pPacket, i);
+        Net_AddWeaponChoiceToPacket(pPacket, i);
+        Net_AddPlayerNameToPacket(packbuf, pPacket, i);
+        *pPacket++ = g_player[i].connected;
+    }
+
+    *pPacket++ = nodeIndex;  // Tell the client which node they are assigned to. This will be important later when we implement multiple players per node.
+    LOG_F(INFO, "Client Node: %d, player id: %d", nodeIndex, g_netNodes[nodeIndex].playerIdx);
+
+    uint8_t *numNodes = pPacket++;  // Keep position so we can increment it later.
+    *numNodes         = 0; 
+    for (int ALL_NODES(node))
+    {
+        if (g_netNodes[node].peer == NULL)
+            continue;
+
+        (*numNodes)++;
+        *pPacket++ = node;
+        *pPacket++ = g_netNodes[node].playerIdx;
+    }
+
+    LOG_F(INFO, "Nodes on server: %d", *numNodes);
+
+    sendPacketToClient(nodeIndex, NETCHAN_CONNECTINFO, packbuf, pPacket - packbuf, ENET_PACKET_FLAG_RELIABLE);
+}
+
+void Net_GetInitialSettings(uint8_t *pPacketBase, uint8_t *pPacket)
+{
+    numplayers         = *pPacket++;
+    ud.multimode       = *pPacket++;
+    ud.m_level_number  = *pPacket++;
+    ud.m_volume_number = *pPacket++;
+    ud.m_player_skill  = *pPacket++;
+    ud.m_coop          = *pPacket++;
+    ud.warp_on         = *pPacket++;
+    ud.fraglimit       = *pPacket++;
+    ud.playerai        = *pPacket++;
+    ud.m_dmflags       = (int32_t)B_UNBUF32(pPacket);
+    pPacket += sizeof(int32_t);
+    botNameSeed = (int32_t)B_UNBUF32(pPacket);
+    pPacket += sizeof(int32_t);
+
+    LOG_F(INFO, "Number of players: %d, multimode: %d", numplayers, ud.multimode);
+
+    for (int i = 0; i < ud.multimode; i++)
+    {
+        G_MaybeAllocPlayer(i);
+        Net_GetPlayerOptionsFromPacket(pPacket, i);
+        Net_GetWeaponChoiceFromPacket(pPacket, i);
+        Net_GetPlayerNameFromPacket(pPacketBase, pPacket, i);
+        g_player[i].connected = *pPacket++;
+    }
+
+    g_myNetNodeIdx                       = *pPacket++;
+    LOG_F(INFO, "Node: %d", g_myNetNodeIdx);
+
+    int32_t numNodes = *pPacket++;
+    LOG_F(INFO, "Nodes on server: %d", numNodes);
+    for (int i = 0; i < numNodes; i++)
+    {
+        int node = *pPacket++;
+        g_netNodes[node].playerIdx = *pPacket++;
+
+        if (node == g_myNetNodeIdx)
+        {
+            myconnectindex = g_netNodes[node].playerIdx;
+            LOG_F(INFO, "My player index: %d", myconnectindex);
+        }
+
+    }
+
+    if (M_DMFLAGS_TEST(DMFLAG_ALLOWVISIBILITYCHANGE))
+        LOG_F(INFO, "Visibility adjustment enabled for multiplayer.");
+    if (M_DMFLAGS_TEST(DMFLAG_DISABLEUNLAGGED))
+        LOG_F(INFO, "Unlagged disabled.");
+
+    g_netGotInitialSettings = true;
+}
+
+static void Net_SendClientInfo()
+{
+    if (!g_serverPeer || g_netMode != NET_CLIENT)
+        return;
+
+    uint8_t *pPacket = packbuf;
+
+    *pPacket++ = PACKET_TYPE_CLIENT_INFO;
+    *pPacket++ = (char)BYTEVERSION;
+    *pPacket++ = (char)atoi(s_buildRev);
+
+    // Until the server answers, our own player is index 0 locally.
+    Net_RefreshLocalPlayerOptions(0);
+    Net_AddPlayerOptionsToPacket(pPacket, 0);
+    Net_AddWeaponChoiceToPacket(pPacket, 0);
+    Net_AddPlayerNameToPacket(packbuf, pPacket, 0);
+
+    sendPacketToServer(NETCHAN_CONNECTINFO, packbuf, pPacket - packbuf, ENET_PACKET_FLAG_RELIABLE);
+}
+
+static void Net_GetClientInfo(uint8_t *packetBase, uint8_t *pPacket, int nodeIndex)
+{
+    if (!g_netNodes[nodeIndex].peer || g_netMode != NET_SERVER)
+        return;
+
+    // PACKET_TYPE_CLIENT_INFO
+    //
+    // Get version information
+    char clientByteVer  = *pPacket++;
+    char clientRevision = *pPacket++;
+
+    int localPlayers = 1;  // For now, we only support one local player per client. This may change in the future.
+
+    {
+        int32_t playerNum = findFreePlayerNum();
+        if (playerNum == -1)
+        {
+            initprintf("ERROR: Couldn't find free slot for client!\n");
+            enet_peer_disconnect_now(g_netNodes[nodeIndex].peer, DISC_SERVER_FULL);
+            return;
+        }
+
+        LOG_F(INFO, "Server: Assigning player index %d to node %d", playerNum, nodeIndex);
+        g_netNodes[nodeIndex].playerIdx = playerNum;
+
+        G_MaybeAllocPlayer(playerNum);
+        Net_GetPlayerOptionsFromPacket(pPacket, playerNum);
+        Net_GetWeaponChoiceFromPacket(pPacket, playerNum);
+        Net_GetPlayerNameFromPacket(packetBase, pPacket, playerNum);
+        g_player[playerNum].connected = true;
+        g_player[playerNum].isBot     = false;
+        g_player[playerNum].ps->team  = g_player[playerNum].pteam;
+    }
+
+    // End packet read.
+
+    int32_t firstPlayer    = g_netNodes[nodeIndex].playerIdx;
+    char    serverRevision = (char)atoi(s_buildRev);
+    if (clientRevision != serverRevision)
+    {
+        initprintf("%s: Client revision mismatch! Got %d, expected %d.\n", g_player[firstPlayer].user_name, clientRevision, serverRevision);
+        enet_peer_disconnect_now(g_netNodes[nodeIndex].peer, DISC_VERSION_MISMATCH);
+        return;
+    }
+    else if (clientByteVer != BYTEVERSION)
+    {
+        initprintf("%s: Game version mismatch! Got %d, expected %d.\n", g_player[firstPlayer].user_name, clientByteVer, BYTEVERSION);
+        enet_peer_disconnect_now(g_netNodes[nodeIndex].peer, DISC_VERSION_MISMATCH);
+        return;
+    }
+    else if ((numplayers + localPlayers) > g_maxPlayers)
+    {
+        initprintf("%s: Client tried to connect with too many local players! Maximum is %d\n", g_player[firstPlayer].user_name, g_maxPlayers);
+        enet_peer_disconnect_now(g_netNodes[nodeIndex].peer, DISC_SERVER_FULL);
+        return;
+    }
+
+    initprintf("%s: connected with %d local players!\n", g_player[firstPlayer].user_name, 1);
+
+    numplayers += localPlayers;
+    if (numplayers > ud.multimode)  // If we have more players than bots
+        ud.multimode = numplayers;
+
+    g_netNodes[nodeIndex].gotInfo = true;
+}
+
+void Net_SendPlayerOptions()
+{
+    Net_RefreshLocalPlayerOptions(myconnectindex);
+
+    uint8_t *pPacket = packbuf;
+    *pPacket++ = PACKET_TYPE_PLAYER_OPTIONS;
+    *pPacket++ = myconnectindex;
+    Net_AddPlayerOptionsToPacket(pPacket, myconnectindex);
+
+    sendPacketToServer(NETCHAN_CLIENTDATA, packbuf, pPacket - packbuf, ENET_PACKET_FLAG_RELIABLE);
+}
+
+// True = block retransmit
+bool Net_GetPlayerOptions(int node, uint8_t *pPacket)
+{
+    int playerNum = *pPacket++;
+    if(playerNum != g_netNodes[node].playerIdx)
+    {
+        LOG_F(ERROR, "Node %d sent player options for player %d, but they are assigned to player %d", node, playerNum, g_netNodes[node].playerIdx);
+        return true;
+    }
+
+    Net_GetPlayerOptionsFromPacket(pPacket, playerNum);
+    return false;
+}
+
+void Net_SendWeaponChoice(void)
+{
+    int i;
+
+    uint8_t *pPacket = packbuf;
+
+    *pPacket++ = PACKET_TYPE_WEAPON_CHOICE;
+    *pPacket++ = myconnectindex;
+
+    Net_AddWeaponChoiceToPacket(pPacket, myconnectindex);
+
+    sendPacketToServer(NETCHAN_CLIENTDATA, packbuf, pPacket - packbuf, ENET_PACKET_FLAG_RELIABLE);
+}
+
+bool Net_GetWeaponChoice(int node, uint8_t *pPacket)
+{
+    int playerNum = *pPacket++;
+    if(playerNum != g_netNodes[node].playerIdx)
+    {
+        LOG_F(ERROR, "Node %d sent weapon choice for player %d, but they are assigned to player %d", node, playerNum, g_netNodes[node].playerIdx);
+        return true;
+    }
+
+    Net_GetWeaponChoiceFromPacket(pPacket, playerNum);
+
+    return false;
+}
+
+void Net_SendUserMapName(void)
+{
+    return; // Temporarily disabled until I can implement this in ENet.
+
+    if (numplayers > 1)
+    {
+        int j;
+        int ch;
+
+        packbuf[0] = PACKET_TYPE_USER_MAP;
+        packbuf[1] = 0;
+
+        Bcorrectfilename(boardfilename, 0);
+
+        j                  = Bstrlen(boardfilename);
+        boardfilename[j++] = 0;
+        Bstrcat((char *)packbuf + 1, boardfilename);
+
+
+        for (ALL_CLIENTS(ch))
+        {
+            if (ch != myconnectindex)
+                mmulti_sendpacket(ch, (unsigned char *)packbuf, j);
+            if (myconnectindex != connecthead)
+                break;  //slaves in M/S mode only send to master
+        }
+    }
+}
+
+void Net_Initialize(bool console)
+{
+    if (g_netMode == NET_OFFLINE || g_netHost != NULL)
+        return;
+
+    Net_ClearFIFO();
+    memset(g_netNodes, 0, sizeof(g_netNodes));
+
+    //if (!g_netDedicated)
+    //{
+    //    g_netNodes[0].numPlayers = g_numLocalPlayers;
+    //    for (int i = 0; i < g_numLocalPlayers; i++) g_netNodes[0].playerIds[i] = i;
+    //}
+
+    if (enet_initialize() != 0)
+    {
+        initprintf("An error occurred while initializing ENet.\n");
+        return;
+    }
+
+    initprintf("Gathering players...\n");
+
+    if (g_netMode == NET_SERVER)
+    {
+        ENetEvent event;
+        numplayers = 1;
+
+        g_netENetAddress.host = ENET_HOST_ANY;
+        g_netENetAddress.port = g_netPort;
+        g_netHost             = enet_host_create(&g_netENetAddress, MAXPLAYERS, NETCHAN_MAX, 0, 0);
+        if (!g_netHost)
+        {
+            initprintf("An error occurred while trying to create an ENet server host.\n");
+            Net_Deinitialize();
+            return;
+        }
+
+        // Skip this segment if we're in Client/Server Asynchronous. (Not yet implemented)
+        {
+            // Wait for clients
+            if (!console)
+            {
+                sprintf(tempbuf, "Waiting for players (%i\\%i)", numplayers, g_maxPlayers);
+                G_DrawScreenWithText(LOADSCREEN, "Network Game", NULL, tempbuf);
+                videoNextPage();
+            }
+
+            while (numplayers < g_maxPlayers)
+            {
+                handleevents();
+                if (quitevent)
+                {
+                    Net_Deinitialize();
+                    G_Shutdown();
+                }
+                if (!console && KB_KeyPressed(sc_Escape))
+                {
+                    Net_Deinitialize();
+                    Net_ResetToSinglePlayer();
+                    return;
+                }
+
+                enet_host_service(g_netHost, NULL, 0);
+                if (enet_host_check_events(g_netHost, &event) > 0)
+                {
+                    switch (event.type)
+                    {
+                        case ENET_EVENT_TYPE_CONNECT:
+                            {
+                                char ipaddr[32];
+
+                                enet_address_get_host_ip(&event.peer->address, ipaddr, sizeof(ipaddr));
+                                initprintf("Client connected: %s:%u\n", ipaddr, event.peer->address.port);
+                                event.peer->data = (void *)(intptr_t)-1;
+
+                                // NOTE: Maybe move peer out of g_netNodes, find free node via seeking through peer data.
+                                //       This might be a good idea anyway, since peer is irrelevant to clients.
+                                //       Haven't decided yet which would be easier...
+                                // Find a free node slot.
+                                int nodeIdx = findFreeNode();
+                                if (nodeIdx != -1)
+                                {
+                                    event.peer->data               = (void *)(intptr_t)nodeIdx;
+                                    g_netNodes[nodeIdx].peer       = event.peer;
+                                    g_netNodes[nodeIdx].gotInfo    = false;
+                                }
+                                else
+                                {
+                                    enet_peer_disconnect_now(event.peer, DISC_SERVER_FULL);
+                                    initprintf("Server is full, disconnecting client: %s:%u\n", ipaddr, event.peer->address.port);
+                                }
+                                break;
+                            }
+                        case ENET_EVENT_TYPE_DISCONNECT:
+                            {
+                                char ipaddr[32];
+                                enet_address_get_host_ip(&event.peer->address, ipaddr, sizeof(ipaddr));
+                                initprintf("Client disconnected: %s:%u\n", ipaddr, event.peer->address.port);
+
+                                int32_t const node = getNodeIndexFromPeer(event.peer);
+                                if (node != -1)
+                                    Net_CloseNode(node);
+
+                                if (!console)
+                                {
+                                    sprintf(tempbuf, "Waiting for players (%i\\%i)", numplayers, g_maxPlayers);
+                                    G_DrawScreenWithText(LOADSCREEN, "Network Game", NULL, tempbuf);
+                                    videoNextPage();
+                                }
+                                break;
+                            }
+                        case ENET_EVENT_TYPE_RECEIVE:
+                            {
+                                if (event.channelID == NETCHAN_CONNECTINFO)
+                                {
+                                    const int32_t node    = getNodeIndexFromPeer(event.peer);
+                                    uint8_t      *pPacket = event.packet->data;
+                                    switch (*pPacket++)
+                                    {
+                                        case PACKET_TYPE_CLIENT_INFO:
+                                            {
+                                                Net_GetClientInfo(event.packet->data, pPacket, node);
+                                                break;
+                                            }
+                                    }
+                                }
+                                enet_packet_destroy(event.packet);
+                                break;
+                            }
+                        default: break;
+                    }
+                }
+            }
+
+            initprintf("All clients connected\n");
+
+            //DukeBot_InitializeAll();
+
+            // Send player id and connection information
+            myconnectindex = 0;
+            Net_RefreshLocalPlayerOptions(myconnectindex);
+            for (int ALL_NODES(nodeIdx))
+                if (g_netNodes[nodeIdx].peer != NULL)
+                    Net_SendInitialSettings(nodeIdx);
+
+            enet_host_service(g_netHost, NULL, 0);
+        }
+    }
+    else if (g_netMode == NET_CLIENT)
+    {
+        ENetEvent event;
+        sprintf(tempbuf, "Connecting to %s:%u", g_netAddress, g_netPort);
+        initprintf("%s\n", tempbuf);
+        if (!console)
+        {
+            G_DrawScreenWithText(LOADSCREEN, "Network Game", NULL, tempbuf);
+            videoNextPage();
+        }
+        g_netHost = enet_host_create(NULL, 1, NETCHAN_MAX, 0, 0);
+        enet_address_set_host(&g_netENetAddress, g_netAddress);
+        g_netENetAddress.port = g_netPort;
+
+        g_serverPeer = enet_host_connect(g_netHost, &g_netENetAddress, NETCHAN_MAX, 0);
+
+        if (!g_serverPeer)
+        {
+            initprintf("No available peers for initiating an ENet connection.\n");
+            Net_Deinitialize();
+            Net_ResetToSinglePlayer();
+            return;
+        }
+
+        if (enet_host_service(g_netHost, &event, 5000) > 0 && event.type == ENET_EVENT_TYPE_CONNECT)
+        {
+            initprintf("Connected to %s:%i\n", g_netAddress, g_netPort);
+            Net_SendClientInfo();  // Connection established, send our info to the server.
+        }
+        else
+        {
+            initprintf("Could not connect to %s:%i\n", g_netAddress, g_netPort);
+            Net_Deinitialize();
+            return;
+        }
+
+        bool bWaitServer = true;
+        if (!console)
+        {
+            G_DrawScreenWithText(LOADSCREEN, "Network Game", NULL, "Waiting for server response");
+            videoNextPage();
+        }
+
+        while (bWaitServer)
+        {
+            handleevents();
+            if (quitevent)
+            {
+                Net_ClientShutdown();
+                G_Shutdown();
+            }
+            if (!console && KB_KeyPressed(sc_Escape))
+            {
+                Net_Deinitialize();
+                Net_ResetToSinglePlayer();
+                return;
+            }
+
+            enet_host_service(g_netHost, NULL, 0);
+
+            if (enet_host_check_events(g_netHost, &event) > 0)
+            {
+                switch (event.type)
+                {
+                    case ENET_EVENT_TYPE_CONNECT:
+                        break;
+                    case ENET_EVENT_TYPE_DISCONNECT:
+                        initprintf("Lost connection to server, reason: %s\n", g_disconnectReasons[event.data]);
+                        Net_Deinitialize();
+                        Net_ResetToSinglePlayer();
+                        bWaitServer = false;
+                        return;
+                    case ENET_EVENT_TYPE_RECEIVE:
+                        {
+                            //initprintf("NETEVENT\n");
+                            if (event.channelID == NETCHAN_CONNECTINFO)
+                            {
+                                uint8_t *pPacket = event.packet->data;
+                                switch (*pPacket++)
+                                {
+                                    case PACKET_TYPE_INIT_SETTINGS:
+                                        {
+                                            Net_GetInitialSettings(event.packet->data, pPacket);
+                                            bWaitServer = false;
+                                            break;
+                                        }
+                                }
+                            }
+                            enet_packet_destroy(event.packet);
+                            break;
+                        }
+                    default: break;
+                }
+            }
+        }
+
+        enet_host_service(g_netHost, NULL, 0);
+        initprintf("Successfully connected to server\n");
+    }
+}
+
+void Net_SendPlayerName(void)
+{
+    int l;
+
+    for (l = 0; (unsigned)l < sizeof(szPlayerName) - 1; l++)
+        g_player[myconnectindex].user_name[l] = Btoupper(szPlayerName[l]);
+    g_player[myconnectindex].user_name[l] = 0;
+
+    if (numplayers < 2)
+        return;
+
+    uint8_t *pPacket = packbuf;
+
+    *pPacket++ = PACKET_TYPE_PLAYER_NAME;
+    *pPacket++ = myconnectindex;
+
+    Net_AddPlayerNameToPacket(packbuf, pPacket, myconnectindex);
+
+    sendPacketToServer(NETCHAN_CLIENTDATA, packbuf, pPacket - packbuf, ENET_PACKET_FLAG_RELIABLE);
+}
+
+// Returns true if we blocked the name.
+bool Net_GetPlayerName(int node, uint8_t *pPacketBase, uint8_t *&pPacket)
+{
+    int playerNum = *pPacket++;
+
+    if(playerNum != g_netNodes[node].playerIdx)
+    {
+        LOG_F(WARNING, "Player %d sent a name packet for player %d. Ignoring.", g_netNodes[node].playerIdx, playerNum);
+        return true;
+    }
+
+    Net_GetPlayerNameFromPacket(pPacketBase, pPacket, playerNum);
+
+    LOG_F(INFO, "Player %d's name is now %s", playerNum, g_player[playerNum].user_name);
+
+    return false;
+}
+
+void Net_InitiateVote()
+{
+    uint8_t *pPacket = packbuf;
+    *pPacket++       = PACKET_TYPE_MAP_VOTE_INITIATE;
+    *pPacket++ = vote.starter = myconnectindex;
+    *pPacket++ = vote.episode = ud.m_volume_number;
+    *pPacket++ = vote.level = ud.m_level_number;
+    *pPacket++ = vote.skill = ud.m_player_skill;
+    *pPacket++ = vote.gametype = ud.m_coop;
+    B_BUF32(pPacket, ud.m_dmflags);
+    pPacket += sizeof(int32_t);
+    vote.dmflags = ud.m_dmflags;
+
+    sendPacketToServer(NETCHAN_CLIENTDATA, packbuf, pPacket - packbuf, ENET_PACKET_FLAG_RELIABLE);
+
+    for (int32_t ALL_PLAYERS(i))
+        g_player[i].gotvote = 0;
+
+    g_player[myconnectindex].gotvote = 1;
+
+    vote.yes_votes = 1;
+}
+
+// Return true if we blocked the vote.
+static bool Net_GetInitiateVote(int node, uint8_t *pPacket)
+{
+    int32_t       playerNum = *pPacket++;
+
+    // To-Do: Make Net_CheckValidPlayerForNode.
+    if (playerNum != g_netNodes[node].playerIdx)
+    {
+        OSD_Printf("%s: Player index doesn't match client node!\n", __func__);
+        return true;  // Reject it.
+    }
+
+    vote.starter  = playerNum;
+    vote.episode  = *pPacket++;
+    vote.level    = *pPacket++;
+    vote.skill    = *pPacket++;
+    vote.gametype = *pPacket++;
+    vote.dmflags  = (int32_t)B_UNBUF32(pPacket);
+    pPacket += sizeof(int32_t);
+
+    for (int32_t ALL_PLAYERS(i)) g_player[i].gotvote = 0;
+
+    g_player[playerNum].gotvote = 1;
+
+    vote.yes_votes = 1;
+
+    Bsprintf(tempbuf, "%s^00 HAS CALLED A VOTE TO CHANGE MAP TO %s (E%dL%d)", g_player[playerNum].user_name, g_mapInfo[vote.episode * MAXLEVELS + vote.level].name,
+             vote.episode + 1, vote.level + 1);
+    G_AddUserQuote(tempbuf);
+
+    Bsprintf(tempbuf, "PRESS F1 TO ACCEPT, F2 TO DECLINE");
+    G_AddUserQuote(tempbuf);
+
+    return false;
+}
+
+void Net_CancelVote()
+{
+    OSD_Printf("Canceling vote.\n");
+
+    vote = votedata_t();
+    for (int32_t ALL_PLAYERS(i)) g_player[i].gotvote = 0;
+
+    uint8_t *pPacket = packbuf;
+    *pPacket++       = PACKET_TYPE_MAP_VOTE_CANCEL;
+    *pPacket++       = myconnectindex;
+
+    sendPacketToAll(NETCHAN_CLIENTDATA, packbuf, pPacket - packbuf, ENET_PACKET_FLAG_RELIABLE);
+}
+
+// Return true if we blocked the cancel vote.
+bool Net_GetCancelVote(int node, uint8_t *pPacket)
+{
+    int32_t       playerNum = *pPacket++;
+
+    // To-Do: Make Net_CheckValidPlayerForNode.
+    if (playerNum != g_netNodes[node].playerIdx)
+    {
+        OSD_Printf("%s: Player index doesn't match client node!\n", __func__);
+        return true;  // Reject it.
+    }
+
+    if (vote.starter == playerNum)
+    {
+        vote             = votedata_t();
+        int32_t numVotes = 0;
+
+        for (int ALL_PLAYERS(i)) numVotes += g_player[i].gotvote;
+
+        if (numVotes != numplayers)
+            Bsprintf(tempbuf, "%s^00 HAS CANCELED THE VOTE", g_player[playerNum].user_name);
+        else
+            Bsprintf(tempbuf, "VOTE FAILED");
+
+        G_AddUserQuote(tempbuf);
+
+        for (int ALL_PLAYERS(i)) g_player[i].gotvote = 0;
+    }
+
+    return false;
+}
+
+void Net_SendNewGame(uint32_t flags)
+{
+    if (numplayers < 2 || g_netMode != NET_SERVER)  // Only hosts should be allowed to do this.
+        return;
+
+    uint8_t *pPacket = packbuf;
+
+    *pPacket++ = PACKET_TYPE_NEW_GAME;
+    *pPacket++ = ud.m_level_number;
+    *pPacket++ = ud.m_volume_number;
+    *pPacket++ = ud.m_player_skill;
+    *pPacket++ = ud.m_coop;
+    B_BUF32(pPacket, ud.m_dmflags); pPacket += sizeof(int32_t);
+    B_BUF32(pPacket, flags); pPacket += sizeof(int32_t);
+
+    sendPacketToAll(NETCHAN_GAME, packbuf, pPacket - packbuf, ENET_PACKET_FLAG_RELIABLE);
+}
+
+static void Net_GetNewGame(uint8_t *pPacket)
+{
+    if (g_netMode == NET_SERVER)
+    {
+        OSD_Printf("PACKET_TYPE_NEW_GAME: SERVER SHOULDN'T GET THIS PACKET!\n");
+        return;
+    }
+
+    if (vote.level != -1 || vote.episode != -1 || vote.starter != -1)
+        G_AddUserQuote("VOTE SUCCEEDED");
+
+    // Non-menu versions of these variables are handled by G_EnterLevel
+    ud.m_level_number  = *pPacket++;
+    ud.m_volume_number = *pPacket++;
+    ud.m_player_skill  = *pPacket++;
+    ud.m_coop          = *pPacket++;
+    ud.m_dmflags       = (int32_t)B_UNBUF32(pPacket); pPacket += sizeof(int32_t);
+    uint32_t flags = (uint32_t)B_UNBUF32(pPacket); pPacket += sizeof(int32_t);
+
+    G_NewGame(flags | NEWGAME_FROMSERVER);
+}
+
+
+void Net_WaitForPlayers()
+{
+    int i;
+
+    if (numplayers < 2)
+        return;
+
+    g_player[myconnectindex].playerreadyflag++;
+    packbuf[0] = PACKET_TYPE_PLAYER_READY;
+    if (g_netMode == NET_CLIENT)
+        sendPacketToServer(NETCHAN_CLIENTDATA, packbuf, 1, ENET_PACKET_FLAG_RELIABLE);
+
+    auto oldPal = g_player[myconnectindex].ps->palette;
+    P_SetGamePalette(g_player[myconnectindex].ps, TITLEPAL, 11);
+
+    while (1)
+    {
+        //if (quitevent) G_GameExit(""); // This sucks
+        gameHandleEvents();
+
+        if (!engineFPSLimit())
+            continue;
+
+        G_DrawScreenWithText(BETASCREEN, NULL, NULL, "WAITING FOR PLAYERS");
+
+        rotatesprite(160 << 16, (104) << 16, 60 << 10, 0, DUKENUKEM, 0, 0, 2 + 8, 0, 0, xdim - 1, ydim - 1);
+        rotatesprite(160 << 16, (129) << 16, 30 << 11, 0, THREEDEE, 0, 0, 2 + 8, 0, 0, xdim - 1, ydim - 1);
+        if (PLUTOPAK)  // JBF 20030804
+            rotatesprite(160 << 16, (151) << 16, 30 << 11, 0, PLUTOPAKSPRITE + 1, 0, 0, 2 + 8, 0, 0, xdim - 1, ydim - 1);
+
+        gametext(160, 190, "WAITING FOR PLAYERS", 14, 2);
+
+        //if (myconnectindex == connecthead)
+        {
+            int ypos = 8;
+            gametext(8, ypos, "^12Player Status:", -127, 2);
+            for (ALL_CLIENTS(i))
+            {
+                ypos += 8;
+                gametext(8, ypos, g_player[i].user_name, -127, 2);
+
+                if (g_player[i].playerreadyflag >= g_player[myconnectindex].playerreadyflag)
+                    gametext(107, ypos, "^7- ^8Ready!", -127, 2);
+                else
+                    gametext(107, ypos, "^7- ^10Loading", -127, 2);
+            }
+        }
+
+        videoNextPage();
+
+        // Check if ready, if not, break from loop.
+        for (ALL_CLIENTS(i))
+        {
+            if (g_player[i].playerreadyflag < g_player[myconnectindex].playerreadyflag)
+                break;
+
+            //slaves in M/S mode only wait for master
+            if (myconnectindex != connecthead)
+            {
+                i = -1;  // we're a slave
+                break;
+            }
+        }
+
+        // -1 Means we iterated through all players without breaking in above loop. All players ready.
+        if (i <= -1)
+        {
+            // master sends ready packet once it hears from all slaves
+            if (g_netMode == NET_SERVER)
+            {
+                packbuf[0] = PACKET_TYPE_PLAYER_READY;
+                sendPacketToAll(NETCHAN_CLIENTDATA, packbuf, 1, ENET_PACKET_FLAG_RELIABLE);
+            }
+
+            P_SetGamePalette(g_player[myconnectindex].ps, oldPal, 11);
+            return;
+        }
+    }
+}
+
+void Net_AddUnlagTickToPacket(int *j, int playerNum, int tick)
+{
+    B_BUF32(&packbuf[(*j)], g_tickData[tick & (MOVEFIFOSIZ - 1)].unlagTick[playerNum]);
+    (*j) += sizeof(int32_t);
+}
+
+void Net_GetUnlagTickFromPacket(uint8_t *pPacket, int *j, int playerNum, int tick)
+{
+    if (playerNum != myconnectindex)
+        g_tickData[tick & (MOVEFIFOSIZ - 1)].unlagTick[playerNum] = (int32_t)B_UNBUF32(&pPacket[*j]);
+    
+    (*j) += sizeof(int32_t);
+}
+
+void Net_AddPlayerInputToPacket(int *j, int playerNum, input_t *osyn, input_t *nsyn)
+{
+    int inputFlagsPos = (*j)++;
+    int extFlagsPos   = (*j)++;
+
+    packbuf[inputFlagsPos] = 0;
+    packbuf[extFlagsPos]   = 0;
+
+    if (nsyn[playerNum].fvel != osyn[playerNum].fvel)
+    {
+        B_BUF16(&packbuf[(*j)], nsyn[playerNum].fvel);
+        (*j) += sizeof(int16_t);
+        packbuf[inputFlagsPos] |= 1;
+    }
+    if (nsyn[playerNum].svel != osyn[playerNum].svel)
+    {
+        B_BUF16(&packbuf[(*j)], nsyn[playerNum].svel);
+        (*j) += sizeof(int16_t);
+        packbuf[inputFlagsPos] |= 2;
+    }
+    if (nsyn[playerNum].q16avel != osyn[playerNum].q16avel)
+    {
+        B_BUF32(&packbuf[(*j)], nsyn[playerNum].q16avel);
+        (*j) += sizeof(fix16_t);
+        packbuf[inputFlagsPos] |= 4;
+    }
+    if (nsyn[playerNum].q16horz != osyn[playerNum].q16horz)
+    {
+        B_BUF32(&packbuf[(*j)], nsyn[playerNum].q16horz);
+        (*j) += sizeof(fix16_t);
+        packbuf[inputFlagsPos] |= 8;
+    }
+
+    if ((nsyn[playerNum].bits ^ osyn[playerNum].bits) & 0x000000ff)
+        packbuf[(*j)++] = (nsyn[playerNum].bits & 255), packbuf[inputFlagsPos] |= 16;
+    if ((nsyn[playerNum].bits ^ osyn[playerNum].bits) & 0x0000ff00)
+        packbuf[(*j)++] = ((nsyn[playerNum].bits >> 8) & 255), packbuf[inputFlagsPos] |= 32;
+    if ((nsyn[playerNum].bits ^ osyn[playerNum].bits) & 0x00ff0000)
+        packbuf[(*j)++] = ((nsyn[playerNum].bits >> 16) & 255), packbuf[inputFlagsPos] |= 64;
+    if ((nsyn[playerNum].bits ^ osyn[playerNum].bits) & 0xff000000)
+        packbuf[(*j)++] = ((nsyn[playerNum].bits >> 24) & 255), packbuf[inputFlagsPos] |= 128;
+
+    if ((nsyn[playerNum].extbits ^ osyn[playerNum].extbits) & 0x000000ff)
+        packbuf[(*j)++] = (nsyn[playerNum].extbits & 255), packbuf[extFlagsPos] |= 1;
+    if ((nsyn[playerNum].extbits ^ osyn[playerNum].extbits) & 0x0000ff00)
+        packbuf[(*j)++] = ((nsyn[playerNum].extbits >> 8) & 255), packbuf[extFlagsPos] |= 2;
+    if ((nsyn[playerNum].extbits ^ osyn[playerNum].extbits) & 0x00ff0000)
+        packbuf[(*j)++] = ((nsyn[playerNum].extbits >> 16) & 255), packbuf[extFlagsPos] |= 4;
+    if ((nsyn[playerNum].extbits ^ osyn[playerNum].extbits) & 0xff000000)
+        packbuf[(*j)++] = ((nsyn[playerNum].extbits >> 24) & 255), packbuf[extFlagsPos] |= 8;
+}
+
+void Net_GetPlayerInputFromPacket(uint8_t *pPacket, int *j, int playerNum, input_t *osyn, input_t *nsyn)
+{
+    char inputFlags = pPacket[(*j)++];
+    char extFlags   = pPacket[(*j)++];
+
+    if (playerNum == myconnectindex)
+    {
+        if (inputFlags & 1)
+            (*j) += sizeof(int16_t);
+        if (inputFlags & 2)
+            (*j) += sizeof(int16_t);
+        if (inputFlags & 4)
+            (*j) += sizeof(fix16_t);
+        if (inputFlags & 8)
+            (*j) += sizeof(fix16_t);
+
+        if (inputFlags & 16)
+            (*j)++;
+        if (inputFlags & 32)
+            (*j)++;
+        if (inputFlags & 64)
+            (*j)++;
+        if (inputFlags & 128)
+            (*j)++;
+
+        if (extFlags & 1)
+            (*j)++;
+        if (extFlags & 2)
+            (*j)++;
+        if (extFlags & 4)
+            (*j)++;
+        if (extFlags & 8)
+            (*j)++;
+
+        return;
+    }
+
+    nsyn[playerNum] = osyn[playerNum];
+
+    if (inputFlags & 1)
+    {
+        nsyn[playerNum].fvel = (short)B_UNBUF16(&pPacket[(*j)]);
+        (*j) += sizeof(int16_t);
+    }
+    if (inputFlags & 2)
+    {
+        nsyn[playerNum].svel = (short)B_UNBUF16(&pPacket[(*j)]);
+        (*j) += sizeof(int16_t);
+    }
+    if (inputFlags & 4)
+    {
+        nsyn[playerNum].q16avel = (fix16_t)B_UNBUF32(&pPacket[(*j)]);
+        (*j) += sizeof(fix16_t);
+    }
+    if (inputFlags & 8)
+    {
+        nsyn[playerNum].q16horz = (fix16_t)B_UNBUF32(&pPacket[(*j)]);
+        (*j) += sizeof(fix16_t);
+    }
+
+    if (inputFlags & 16)
+        nsyn[playerNum].bits = ((nsyn[playerNum].bits & 0xffffff00) | ((int)pPacket[(*j)++]));
+    if (inputFlags & 32)
+        nsyn[playerNum].bits = ((nsyn[playerNum].bits & 0xffff00ff) | ((int)pPacket[(*j)++]) << 8);
+    if (inputFlags & 64)
+        nsyn[playerNum].bits = ((nsyn[playerNum].bits & 0xff00ffff) | ((int)pPacket[(*j)++]) << 16);
+    if (inputFlags & 128)
+        nsyn[playerNum].bits = ((nsyn[playerNum].bits & 0x00ffffff) | ((int)pPacket[(*j)++]) << 24);
+
+    if (extFlags & 1)
+        nsyn[playerNum].extbits = ((nsyn[playerNum].extbits & 0xffffff00) | ((int)pPacket[(*j)++]));
+    if (extFlags & 2)
+        nsyn[playerNum].extbits = ((nsyn[playerNum].extbits & 0xffff00ff) | ((int)pPacket[(*j)++]) << 8);
+    if (extFlags & 4)
+        nsyn[playerNum].extbits = ((nsyn[playerNum].extbits & 0xff00ffff) | ((int)pPacket[(*j)++]) << 16);
+    if (extFlags & 8)
+        nsyn[playerNum].extbits = ((nsyn[playerNum].extbits & 0x00ffffff) | ((int)pPacket[(*j)++]) << 24);
+
+    g_player[playerNum].inputTick++;
+
+    if (TEST_SYNC_KEY(nsyn[playerNum].bits, SK_GAMEQUIT) && (playerNum == connecthead) && (playerNum != myconnectindex))
+        G_GameExit("Host has terminated the game.");
+}
+
+// Client data that must be relayed to other clients. (Ready status, names, votes, etc.)
+void Net_ParseClientData(ENetEvent &event)
+{
+    uint8_t      *pPacket = event.packet->data;
+    int32_t const length  = event.packet->dataLength;
+    int32_t       node    = pPacket[length - 1];
+
+    if (g_netMode == NET_SERVER)  // If the client tries to fuck on us by spoofing the node index, snap it back to where it should be.
+        node = pPacket[length - 1] = getNodeIndexFromPeer(event.peer);
+
+    bool cancelResend = false;
+
+    switch (*pPacket++)
+    {
+        case PACKET_TYPE_PLAYER_READY:
+            {
+                int32_t playerNum = g_netNodes[node].playerIdx;
+                if (g_player[playerNum].playerreadyflag == 0)
+                    LOG_F(INFO, "Player %d is ready", playerNum);
+
+                g_player[playerNum].playerreadyflag++;
+
+                break;
+            }
+
+        case PACKET_TYPE_PLAYER_NAME:
+            // Todo: Validate player index and node index, if they don't match, cancel retransmit and ignore the packet.
+            cancelResend = Net_GetPlayerName(node, event.packet->data, pPacket);
+            break;
+
+        case PACKET_TYPE_PLAYER_OPTIONS:
+            cancelResend = Net_GetPlayerOptions(node, pPacket);
+            break;
+
+        case PACKET_TYPE_WEAPON_CHOICE:
+            cancelResend = Net_GetWeaponChoice(node, pPacket);
+            break;
+
+        case PACKET_TYPE_MAP_VOTE_INITIATE:  // call map vote
+            cancelResend = Net_GetInitiateVote(node, pPacket);
+            break;
+
+        case PACKET_TYPE_MAP_VOTE_CANCEL:
+            cancelResend = Net_GetCancelVote(node, pPacket);
+            break;
+    }
+
+    if (g_netMode == NET_SERVER && !cancelResend)
+    {
+        event.peer->state = ENET_PEER_STATE_DISCONNECTED;  // Don't re-send to peer who gave us this packet.
+        sendPacketToAll_NoModify(event.channelID, event.packet->data, event.packet->dataLength, ENET_PACKET_FLAG_RELIABLE);
+        event.peer->state = ENET_PEER_STATE_CONNECTED;
+    }
+}
+
+void Net_ServerGetPackets(void)
+{
+    ENetEvent event;
+    while (enet_host_check_events(g_netHost, &event) > 0)
+    {
+        // -1 (or anything out of range) means this peer never got a node, so it has no valid g_netNodes entry.
+        const int32_t node      = getNodeIndexFromPeer(event.peer);
+        const bool    nodeValid = node >= 0 && node < MAXPLAYERS;
+        // If we add support for multiple players per node, this will need to be changed or removed.
+        const int other = nodeValid ? g_netNodes[node].playerIdx : -1;
+
+        switch (event.type)
+        {
+            case ENET_EVENT_TYPE_CONNECT: enet_peer_disconnect_now(event.peer, DISC_SERVER_NOJOIN); break;
+            case ENET_EVENT_TYPE_DISCONNECT:
+                // Insert disconnect handling code here for the server. This is where you would clean up any state associated with the player that disconnected.
+                break;
+            case ENET_EVENT_TYPE_RECEIVE:
+                {
+                    if (!nodeValid)
+                    {
+                        enet_packet_destroy(event.packet);
+                        break;
+                    }
+
+                    lastpackettime        = (int32_t)totalclock;
+
+                    uint8_t *pPacket      = (uint8_t *)event.packet->data;
+                    if (event.channelID == NETCHAN_GAME)
+                    {
+                        switch (*pPacket++)
+                        {
+                            // Todo: Handle game packets from clients here.
+                            case PACKET_TYPE_SLAVE_TO_MASTER:  //[1] (receive slave sync buffer)
+                                {
+                                    int j = 0;
+
+                                    input_t *osyn, *nsyn;
+                                    // Todo: inputTick should be part of the node, not the player.
+                                    osyn = (input_t *)&g_tickData[(g_player[other].inputTick - 1) & (MOVEFIFOSIZ - 1)].playerInput;
+                                    nsyn = (input_t *)&g_tickData[(g_player[other].inputTick) & (MOVEFIFOSIZ - 1)].playerInput;
+
+                                    if (!DMFLAGS_TEST(DMFLAG_DISABLEUNLAGGED))
+                                        Net_GetUnlagTickFromPacket(pPacket, &j, other, g_player[other].inputTick);
+
+                                    Net_GetPlayerInputFromPacket(pPacket, &j, other, osyn, nsyn);
+                                    Net_GetSyncInfoFromPacket(pPacket, &j, other);
+                                    break;
+                                }
+                        }
+                    }
+                    else if (event.channelID == NETCHAN_CLIENTDATA)
+                    {
+                        Net_ParseClientData(event);
+                    }
+
+                    enet_packet_destroy(event.packet);
+                    break;
+                }
+            case ENET_EVENT_TYPE_NONE: break;
+        }
+    }
+}
+
+static void Net_ClientGetPackets(void)
+{
+    ENetEvent event;
+    while (enet_host_check_events(g_netHost, &event) > 0)
+    {
+        switch (event.type)
+        {
+            case ENET_EVENT_TYPE_CONNECT: break;
+            case ENET_EVENT_TYPE_DISCONNECT:
+                initprintf("Disconnected from server, reason: %s\n", g_disconnectReasons[event.data]);
+                Net_Deinitialize();
+                Net_ResetToSinglePlayer();
+                return;
+            case ENET_EVENT_TYPE_RECEIVE:
+                {
+                    lastpackettime        = (int32_t)totalclock;
+
+                    uint8_t *pPacket      = (uint8_t *)event.packet->data;
+
+                    if (event.channelID == NETCHAN_GAME)
+                    {
+                        switch (*pPacket++)
+                        {
+                            case PACKET_TYPE_MASTER_TO_SLAVE:  //[0] (receive master sync buffer)
+                                {
+                                    if (myconnectindex == connecthead)
+                                    {
+                                        OSD_Printf("PACKET_TYPE_MASTER_TO_SLAVE: MASTER SHOULDN'T GET THIS PACKET!\n");
+                                        break;
+                                    }
+
+                                    input_t *osyn, *nsyn;
+                                    osyn = (input_t *)&g_tickData[(g_player[connecthead].inputTick - 1) & (MOVEFIFOSIZ - 1)].playerInput;
+                                    nsyn = (input_t *)&g_tickData[(g_player[connecthead].inputTick) & (MOVEFIFOSIZ - 1)].playerInput;
+
+                                    char playerCount = pPacket[0];
+                                    int  j           = 1;
+
+                                    for (int32_t i = 0; i < playerCount; i++)
+                                    {
+                                        int32_t playerNum = pPacket[j++];
+
+                                        //Fix timers and buffer/jitter value
+                                        int32_t minlag = (int32_t)((signed char)pPacket[j++]);
+
+                                        // TODO: Move server inputTick, minLag, and lastSyncTick into its own structure.
+                                        // This will be a neccessary change when we implement dedicated server support, since the server will have no player associated with it.
+                                        // not to mention a player will eventually be able to occupy node 0 aka connecthead, which is currently reserved for the server.
+                                        if (((g_player[connecthead].inputTick & (TIMERUPDATESIZ - 1)) == 0) && (playerNum == myconnectindex))
+                                            otherminlag = minlag;
+
+                                        if (!DMFLAGS_TEST(DMFLAG_DISABLEUNLAGGED))
+                                            Net_GetUnlagTickFromPacket(pPacket, &j, playerNum, g_player[playerNum].inputTick);
+
+                                        Net_GetPlayerInputFromPacket(pPacket, &j, playerNum, osyn, nsyn);
+                                    }
+
+                                    Net_GetSyncInfoFromPacket(pPacket, &j, connecthead);
+
+                                    sendTick++;
+
+                                    break;
+                                }
+
+                            case PACKET_TYPE_NEW_GAME:
+                                {
+                                    Net_GetNewGame(pPacket);
+                                    break;
+                                }
+                            case PACKET_TYPE_FRAGLIMIT_CHANGED:
+                                {
+                                    ud.fraglimit = pPacket[1];
+                                    Bsprintf(tempbuf, "FRAGLIMIT CHANGED TO %d", ud.fraglimit);
+                                    G_AddUserQuote(tempbuf);
+                                    break;
+                                }
+                            case PACKET_TYPE_EOL:
+                                {
+                                    ud.gm           = MODE_EOL;
+                                    ud.level_number = pPacket[1];
+                                    ud.from_bonus   = pPacket[2];
+                                    ud.secretlevel  = pPacket[3];
+                                    break;
+                                }
+                        }
+                    }
+                    else if (event.channelID == NETCHAN_CLIENTDATA)
+                    {
+                        Net_ParseClientData(event);
+                    }
+
+                    enet_packet_destroy(event.packet);
+                    break;
+                }
+            case ENET_EVENT_TYPE_NONE: break;
+        }
+    }
+}
+
+void Net_HandleInput(void)
+{
+    int i, j;
+    //    short who;
+    input_t *osyn, *nsyn;
+
+    if (quickExit == 0 && KB_KeyPressed(sc_LeftControl) && KB_KeyPressed(sc_LeftAlt) && KB_KeyPressed(sc_Delete))
+    {
+        quickExit = 1;
+        G_GameExit("Quick Exit.");
+    }
+
+    Net_GetPackets();
+
+    // Getting too far ahead of the game's tick, hold.
+    if (g_player[myconnectindex].inputTick - gameTick >= 100)
+        return;
+
+    // Put our local input into the FIFO to be processed by P_ProcessInput and such.
+    nsyn  = &g_tickData[g_player[myconnectindex].inputTick & (MOVEFIFOSIZ - 1)].playerInput[myconnectindex];
+    *nsyn = netInput;
+
+    // Insert gametick being witnessed into tick fifo here for hitscan rollback.
+    g_tickData[g_player[myconnectindex].inputTick & (MOVEFIFOSIZ - 1)].unlagTick[myconnectindex] = gameTick;
+
+    g_player[myconnectindex].inputTick++;
+
+#if 0
+    if (ud.multimode > 1 && (myconnectindex == connecthead))
+    {
+        for (ALL_PLAYERS(i))
+        {
+            if (g_player[i].isBot)
+            {
+                nsyn = &g_tickData[g_player[i].inputTick & (MOVEFIFOSIZ - 1)].playerInput[i];
+                DukeBot_GetInput(i, nsyn);
+                g_player[i].inputTick++;
+            }
+        }
+    }
+#endif
+
+    if (numplayers < 2)
+        return;
+
+    for (ALL_CLIENTS(i))
+        if (i != myconnectindex)
+        {
+            int32_t lag        = (g_player[myconnectindex].inputTick - 1) - g_player[i].inputTick;
+            g_player[i].minLag = min(g_player[i].minLag, lag);
+            mymaxlag           = max(mymaxlag, lag);
+        }
+
+    if (((g_player[myconnectindex].inputTick - 1) & (TIMERUPDATESIZ - 1)) == 0)
+    {
+        i        = mymaxlag - bufferjitter;
+        mymaxlag = 0;
+        if (i > 0)
+            bufferjitter += ((2 + i) >> 2);
+        else if (i < 0)
+            bufferjitter -= ((2 - i) >> 2);
+    }
+
+    // Master/Slave
+    if (g_netMode == NET_CLIENT)  //Slave
+    {
+        //Fix timers and buffer/jitter value
+        if (((g_player[myconnectindex].inputTick - 1) & (TIMERUPDATESIZ - 1)) == 0)
+        {
+            // [JM] I wish this wasn't so fucking cryptic.
+            i = g_player[connecthead].minLag - otherminlag;
+            if (klabs(i) > 2)
+            {
+                if (klabs(i) > 8)
+                {
+                    if (i < 0)
+                        i++;
+                    i >>= 1;
+                }
+                else
+                {
+                    if (i < 0)
+                        i = -1;
+                    if (i > 0)
+                        i = 1;
+                }
+                totalclock -= TICSPERFRAME * i;
+                otherminlag += i;
+            }
+
+            for (ALL_CLIENTS(i)) g_player[i].minLag = 0x7fffffff;
+        }
+
+        packbuf[0] = PACKET_TYPE_SLAVE_TO_MASTER;
+        j          = 1;
+
+        osyn = (input_t *)&g_tickData[(g_player[myconnectindex].inputTick - 2) & (MOVEFIFOSIZ - 1)].playerInput[myconnectindex];
+        nsyn = (input_t *)&g_tickData[(g_player[myconnectindex].inputTick - 1) & (MOVEFIFOSIZ - 1)].playerInput[myconnectindex];
+
+        if (!DMFLAGS_TEST(DMFLAG_DISABLEUNLAGGED))
+            Net_AddUnlagTickToPacket(&j, myconnectindex, g_player[myconnectindex].inputTick - 1);
+
+        Net_AddPlayerInputToPacket(&j, 0, osyn, nsyn);
+        Net_AddSyncInfoToPacket(&j);
+
+        sendPacketToServer(NETCHAN_GAME, packbuf, j, ENET_PACKET_FLAG_RELIABLE);
+        enet_host_flush(g_netHost);  // Send immediately instead of waiting for the next enet_host_service.
+        return;
+    }
+
+    while (1)  //Master
+    {
+        for (ALL_CLIENTS(i))
+            if (g_player[i].inputTick <= sendTick)
+                return;
+
+        osyn = (input_t *)&g_tickData[(sendTick - 1) & (MOVEFIFOSIZ - 1)].playerInput;
+        nsyn = (input_t *)&g_tickData[(sendTick) & (MOVEFIFOSIZ - 1)].playerInput;
+
+        //MASTER -> SLAVE packet
+        packbuf[0] = PACKET_TYPE_MASTER_TO_SLAVE;
+
+        j                = 2;
+        char playerCount = 0;
+        for (ALL_CLIENTS(i))
+        {
+            packbuf[j++] = i;  // Player Index
+
+            //Fix timers and buffer/jitter value
+            packbuf[j++] = min(max(g_player[i].minLag, -128), 127);
+            if ((sendTick & (TIMERUPDATESIZ - 1)) == 0)
+                g_player[i].minLag = 0x7fffffff;
+
+            if (!DMFLAGS_TEST(DMFLAG_DISABLEUNLAGGED))
+                Net_AddUnlagTickToPacket(&j, i, sendTick);
+
+            Net_AddPlayerInputToPacket(&j, i, osyn, nsyn);
+            playerCount++;
+        }
+        packbuf[1] = playerCount;
+
+        Net_AddSyncInfoToPacket(&j);  // Must always be at the end of the packet.
+
+        sendPacketToAll(NETCHAN_GAME, packbuf, j, ENET_PACKET_FLAG_RELIABLE);
+        enet_host_flush(g_netHost);  // Send immediately instead of waiting for the next enet_host_service.
+
+        sendTick++;
+
+        // We're the host, terminate the match after sending the packet.
+        if (TEST_SYNC_KEY(nsyn[myconnectindex].bits, SK_GAMEQUIT) && (myconnectindex == connecthead))
+            G_GameExit(" ");
+    }
+}
+
+void Net_ParsePackets_New()
+{
+    if ((g_netMode == NET_OFFLINE) || (g_netHost == NULL))
+        return;
+
+    // Pull in packets.
+    enet_host_service(g_netHost, NULL, 0);
+
+    if (g_netMode == NET_SERVER)
+        Net_ServerGetPackets();
+    else if (g_netMode == NET_CLIENT)
+        Net_ClientGetPackets();
+}

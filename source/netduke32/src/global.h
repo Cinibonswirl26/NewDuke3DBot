@@ -18,6 +18,7 @@
 G_EXTERN int quickExit;
 
 #define MAXINTERPOLATIONS MAXSPRITES
+#define PACKBUFSIZ        576
 
 typedef struct
 {
@@ -50,9 +51,6 @@ extern char g_skillNames[5][33];
 extern int16_t g_blimpSpawnItems[15];
 extern char CheatKeys[2];
 extern char g_setupFileName[BMAX_PATH];
-
-// Multiplayer
-extern int g_networkBroadcastMode; // 0: master/slave, 1: peer-to-peer
 #endif
 
 #ifdef __cplusplus
@@ -108,8 +106,9 @@ G_EXTERN int startofdynamicinterpolations;
 G_EXTERN short g_curViewscreen;
 G_EXTERN short g_mirrorWall[64], g_mirrorSector[64], g_mirrorCount;
 
-G_EXTERN char buf[1024], tempbuf[2048], packbuf[576], menutextbuf[128];
+G_EXTERN char buf[1024], tempbuf[2048], menutextbuf[128];
 G_EXTERN char typebuflen, typebuf[141];
+G_EXTERN uint8_t packbuf[PACKBUFSIZ];
 
 G_EXTERN short cyclers[MAXCYCLERS][6], g_numCyclers;
 

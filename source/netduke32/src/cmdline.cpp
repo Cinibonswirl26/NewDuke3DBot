@@ -421,29 +421,52 @@ void G_CheckCommandLine(int argc, char const* const* argv)
                     continue;
                 }
 #endif
-            }
-
-            if (firstnet > 0)
-            {
-                if (*c == '-' || *c == '/')
+                if (!Bstrcasecmp(c + 1, "port"))
                 {
-                    c++;
-                    if (((c[0] == 'n') || (c[0] == 'N')) && (c[1] == '0'))
+                    if (argc > i + 1)
                     {
-                        g_networkBroadcastMode = NETMODE_MASTERSLAVE;
-                        LOG_F(INFO, "Network mode: master/slave");
+                        g_netPort = Batoi(argv[i + 1]);
+                        i++;
                     }
-                    else if (((c[0] == 'n') || (c[0] == 'N')) && (c[1] == '1'))
+                    i++;
+                    continue;
+                }
+
+                if (!Bstrcasecmp(c + 1, "server"))
+                {
+                    if (argc > i + 1)
                     {
-                        //g_networkBroadcastMode = NETMODE_P2P;
-                        LOG_F(INFO, "Network mode: peer-to-peer");
-                        G_GameExit("Peer-To-Peer networking is no longer supported! Use master/slave.");
+                        g_netMode    = NET_SERVER;
+                        g_maxPlayers = clamp(Batoi(argv[i + 1]), 2, MAXPLAYERS);
+                        LOG_F(INFO, "Network mode: Client/Server (Server)");
+                        i++;
+                    }
+                    else
+                    {
+                        LOG_F(ERROR, "Must specify player count for server!");
                     }
 
+                    i++;
+                    continue;
                 }
-                netparam[i - firstnet - 1] = const_cast<char*>(argv[i]);
-                i++;
-                continue;
+
+                if (!Bstrcasecmp(c + 1, "client") || !Bstrcasecmp(c + 1, "connect"))
+                {
+                    if (argc > i + 1)
+                    {
+                        g_netMode = NET_CLIENT;
+                        Bstrncpy(g_netAddress, argv[i + 1], sizeof(g_netAddress));
+                        LOG_F(INFO, "Network mode: Client/Server (Client) - %s", g_netAddress);
+                        i++;
+                    }
+                    else
+                    {
+                        LOG_F(ERROR, "Missing IP Address!");
+                    }
+
+                    i++;
+                    continue;
+                }
             }
 
             if ((*c == '/') || (*c == '-'))

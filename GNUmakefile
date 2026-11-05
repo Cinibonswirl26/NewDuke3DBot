@@ -745,6 +745,7 @@ netduke32_game_objs := \
     hud.cpp \
     menus.cpp \
     net_predict.cpp \
+    net_shared.cpp \
     oldnet.cpp \
     osdcmds.cpp \
     osdfuncs.cpp \

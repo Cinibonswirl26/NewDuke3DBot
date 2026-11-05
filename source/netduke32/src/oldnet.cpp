@@ -2,9 +2,8 @@
 
 #include "duke3d.h"
 #include "oldnet.h"
+#include "net_shared.h"
 #include "net_predict.h"
-
-#define TIMERUPDATESIZ 32
 
 int netQuitSend  = 0;
 int quittimer = 0;
@@ -42,20 +41,6 @@ static void Net_AddPlayerPingToPacket(int* j, int playerNum)
 static void Net_GetPlayerPingFromPacket(int* j, int playerNum)
 {
     g_player[playerNum].ping = (uint32_t)B_UNBUF32(&packbuf[(*j)]);
-    (*j) += sizeof(int32_t);
-}
-
-static void Net_AddUnlagTickToPacket(int *j, int playerNum, int tick)
-{
-    B_BUF32(&packbuf[(*j)], g_tickData[tick & (MOVEFIFOSIZ - 1)].unlagTick[playerNum]);
-    (*j) += sizeof(int32_t);
-}
-
-static void Net_GetUnlagTickFromPacket(int *j, int playerNum, int tick)
-{
-    if(playerNum != myconnectindex)
-        g_tickData[tick & (MOVEFIFOSIZ - 1)].unlagTick[playerNum] = (int32_t)B_UNBUF32(&packbuf[(*j)]);
-
     (*j) += sizeof(int32_t);
 }
 
@@ -102,287 +87,14 @@ void Net_GetPackets(void)
 
     ChatPipe_Poll();
 
-    if (numplayers < 2 || g_networkBroadcastMode == NETMODE_OFFLINE)
+    if (numplayers < 2 || g_netMode == NET_OFFLINE)
         return;
 
-    Net_SendPing();
+    //Net_SendPing();
     Net_ParsePackets();
 }
 
-void Net_AddPlayerInputToPacket(int* j, int playerNum, input_t* osyn, input_t* nsyn)
-{
-    int inputFlagsPos = (*j)++;
-    int extFlagsPos = (*j)++;
-
-    packbuf[inputFlagsPos] = 0;
-    packbuf[extFlagsPos] = 0;
-
-    if (nsyn[playerNum].fvel != osyn[playerNum].fvel)
-    {
-        B_BUF16(&packbuf[(*j)], nsyn[playerNum].fvel);
-        (*j) += sizeof(int16_t);
-        packbuf[inputFlagsPos] |= 1;
-    }
-    if (nsyn[playerNum].svel != osyn[playerNum].svel)
-    {
-        B_BUF16(&packbuf[(*j)], nsyn[playerNum].svel);
-        (*j) += sizeof(int16_t);
-        packbuf[inputFlagsPos] |= 2;
-    }
-    if (nsyn[playerNum].q16avel != osyn[playerNum].q16avel)
-    {
-        B_BUF32(&packbuf[(*j)], nsyn[playerNum].q16avel);
-        (*j) += sizeof(fix16_t);
-        packbuf[inputFlagsPos] |= 4;
-    }
-    if (nsyn[playerNum].q16horz != osyn[playerNum].q16horz)
-    {
-        B_BUF32(&packbuf[(*j)], nsyn[playerNum].q16horz);
-        (*j) += sizeof(fix16_t);
-        packbuf[inputFlagsPos] |= 8;
-    }
-
-    if ((nsyn[playerNum].bits ^ osyn[playerNum].bits) & 0x000000ff) packbuf[(*j)++] = (nsyn[playerNum].bits & 255), packbuf[inputFlagsPos] |= 16;
-    if ((nsyn[playerNum].bits ^ osyn[playerNum].bits) & 0x0000ff00) packbuf[(*j)++] = ((nsyn[playerNum].bits >> 8) & 255), packbuf[inputFlagsPos] |= 32;
-    if ((nsyn[playerNum].bits ^ osyn[playerNum].bits) & 0x00ff0000) packbuf[(*j)++] = ((nsyn[playerNum].bits >> 16) & 255), packbuf[inputFlagsPos] |= 64;
-    if ((nsyn[playerNum].bits ^ osyn[playerNum].bits) & 0xff000000) packbuf[(*j)++] = ((nsyn[playerNum].bits >> 24) & 255), packbuf[inputFlagsPos] |= 128;
-
-    if ((nsyn[playerNum].extbits ^ osyn[playerNum].extbits) & 0x000000ff) packbuf[(*j)++] = (nsyn[playerNum].extbits & 255), packbuf[extFlagsPos] |= 1;
-    if ((nsyn[playerNum].extbits ^ osyn[playerNum].extbits) & 0x0000ff00) packbuf[(*j)++] = ((nsyn[playerNum].extbits >> 8) & 255), packbuf[extFlagsPos] |= 2;
-    if ((nsyn[playerNum].extbits ^ osyn[playerNum].extbits) & 0x00ff0000) packbuf[(*j)++] = ((nsyn[playerNum].extbits >> 16) & 255), packbuf[extFlagsPos] |= 4;
-    if ((nsyn[playerNum].extbits ^ osyn[playerNum].extbits) & 0xff000000) packbuf[(*j)++] = ((nsyn[playerNum].extbits >> 24) & 255), packbuf[extFlagsPos] |= 8;
-}
-
-void Net_GetPlayerInputFromPacket(int* j, int playerNum, input_t* osyn, input_t* nsyn)
-{
-    char inputFlags = packbuf[(*j)++];
-    char extFlags = packbuf[(*j)++];
-
-    if (playerNum == myconnectindex)
-    {
-        if (inputFlags & 1) (*j) += sizeof(int16_t);
-        if (inputFlags & 2) (*j) += sizeof(int16_t);
-        if (inputFlags & 4) (*j) += sizeof(fix16_t);
-        if (inputFlags & 8) (*j) += sizeof(fix16_t);
-
-        if (inputFlags & 16) (*j)++;
-        if (inputFlags & 32) (*j)++;
-        if (inputFlags & 64) (*j)++;
-        if (inputFlags & 128) (*j)++;
-
-        if (extFlags & 1) (*j)++;
-        if (extFlags & 2) (*j)++;
-        if (extFlags & 4) (*j)++;
-        if (extFlags & 8) (*j)++;
-
-        return;
-    }
-
-    nsyn[playerNum] = osyn[playerNum];
-
-    if (inputFlags & 1)
-    {
-        nsyn[playerNum].fvel = (short)B_UNBUF16(&packbuf[(*j)]);
-        (*j) += sizeof(int16_t);
-    }
-    if (inputFlags & 2)
-    {
-        nsyn[playerNum].svel = (short)B_UNBUF16(&packbuf[(*j)]);
-        (*j) += sizeof(int16_t);
-    }
-    if (inputFlags & 4)
-    {
-        nsyn[playerNum].q16avel = (fix16_t)B_UNBUF32(&packbuf[(*j)]);
-        (*j) += sizeof(fix16_t);
-    }
-    if (inputFlags & 8)
-    {
-        nsyn[playerNum].q16horz = (fix16_t)B_UNBUF32(&packbuf[(*j)]);
-        (*j) += sizeof(fix16_t);
-    }
-
-    if (inputFlags & 16)   nsyn[playerNum].bits = ((nsyn[playerNum].bits & 0xffffff00) | ((int)packbuf[(*j)++]));
-    if (inputFlags & 32)   nsyn[playerNum].bits = ((nsyn[playerNum].bits & 0xffff00ff) | ((int)packbuf[(*j)++]) << 8);
-    if (inputFlags & 64)   nsyn[playerNum].bits = ((nsyn[playerNum].bits & 0xff00ffff) | ((int)packbuf[(*j)++]) << 16);
-    if (inputFlags & 128)  nsyn[playerNum].bits = ((nsyn[playerNum].bits & 0x00ffffff) | ((int)packbuf[(*j)++]) << 24);
-
-    if (extFlags & 1)      nsyn[playerNum].extbits = ((nsyn[playerNum].extbits & 0xffffff00) | ((int)packbuf[(*j)++]));
-    if (extFlags & 2)      nsyn[playerNum].extbits = ((nsyn[playerNum].extbits & 0xffff00ff) | ((int)packbuf[(*j)++]) << 8);
-    if (extFlags & 4)      nsyn[playerNum].extbits = ((nsyn[playerNum].extbits & 0xff00ffff) | ((int)packbuf[(*j)++]) << 16);
-    if (extFlags & 8)      nsyn[playerNum].extbits = ((nsyn[playerNum].extbits & 0x00ffffff) | ((int)packbuf[(*j)++]) << 24);
-
-    g_player[playerNum].inputTick++;
-
-    if (TEST_SYNC_KEY(nsyn[playerNum].bits, SK_GAMEQUIT) &&
-        (playerNum == connecthead) && 
-        (playerNum != myconnectindex))
-    {
-        G_GameExit("Host has terminated the game.");
-    }
-}
-
 void faketimerhandler(void) { };
-
-void Net_HandleInput(void)
-{
-    int i, j;
-    //    short who;
-    input_t *osyn, *nsyn;
-
-    if (quickExit == 0 && KB_KeyPressed(sc_LeftControl) && KB_KeyPressed(sc_LeftAlt) && KB_KeyPressed(sc_Delete))
-    {
-        quickExit = 1;
-        G_GameExit("Quick Exit.");
-    }
-
-    Net_GetPackets();
-
-    // Getting too far ahead of the game's tick, hold.
-    if (g_player[myconnectindex].inputTick - gameTick >= 100)
-        return;
-
-    // Put our local input into the FIFO to be processed by P_ProcessInput and such.
-    nsyn = &g_tickData[g_player[myconnectindex].inputTick&(MOVEFIFOSIZ-1)].playerInput[myconnectindex];
-    *nsyn = netInput;
-
-    // Insert gametick being witnessed into tick fifo here for hitscan rollback.
-    g_tickData[g_player[myconnectindex].inputTick & (MOVEFIFOSIZ - 1)].unlagTick[myconnectindex] = gameTick;
-
-    g_player[myconnectindex].inputTick++;
-
-#if 0
-    if (ud.multimode > 1 && (myconnectindex == connecthead))
-    {
-        for (ALL_PLAYERS(i))
-        {
-            if (g_player[i].isBot)
-            {
-                nsyn = &g_tickData[g_player[i].inputTick & (MOVEFIFOSIZ - 1)].playerInput[i];
-                DukeBot_GetInput(i, nsyn);
-                g_player[i].inputTick++;
-            }
-        }
-    }
-#endif
-
-    if (numplayers < 2)
-        return;
-
-    for (ALL_CLIENTS(i))
-    if (i != myconnectindex)
-    {
-        int32_t lag = (g_player[myconnectindex].inputTick-1)-g_player[i].inputTick;
-        g_player[i].minLag = min(g_player[i].minLag, lag);
-        mymaxlag = max(mymaxlag, lag);
-    }
-
-    if (((g_player[myconnectindex].inputTick - 1) & (TIMERUPDATESIZ - 1)) == 0)
-    {
-        i = mymaxlag - bufferjitter;
-        mymaxlag = 0;
-        if (i > 0)
-            bufferjitter += ((2 + i) >> 2);
-        else if (i < 0)
-            bufferjitter -= ((2 - i) >> 2);
-    }
-
-    // Master/Slave
-    if (myconnectindex != connecthead)   //Slave
-    {
-        //Fix timers and buffer/jitter value
-        if (((g_player[myconnectindex].inputTick-1)&(TIMERUPDATESIZ-1)) == 0)
-        {
-            // [JM] I wish this wasn't so fucking cryptic.
-            i = g_player[connecthead].minLag - otherminlag;
-            if (klabs(i) > 2)
-            {
-                if (klabs(i) > 8)
-                {
-                    if (i < 0)
-                        i++;
-                    i >>= 1;
-                }
-                else
-                {
-                    if (i < 0)
-                        i = -1;
-                    if (i > 0)
-                        i = 1;
-                }
-                totalclock -= TICSPERFRAME * i;
-                otherminlag += i;
-            }
-
-            for (ALL_CLIENTS(i))
-            {
-                g_player[i].minLag = 0x7fffffff;
-            }
-        }
-
-        packbuf[0] = PACKET_TYPE_SLAVE_TO_MASTER;
-        j = 1;
-
-        osyn = (input_t *)&g_tickData[(g_player[myconnectindex].inputTick - 2) & (MOVEFIFOSIZ - 1)].playerInput[myconnectindex];
-        nsyn = (input_t *)&g_tickData[(g_player[myconnectindex].inputTick - 1) & (MOVEFIFOSIZ - 1)].playerInput[myconnectindex];
-
-        if (!DMFLAGS_TEST(DMFLAG_DISABLEUNLAGGED))
-            Net_AddUnlagTickToPacket(&j, myconnectindex, g_player[myconnectindex].inputTick-1);
-
-        Net_AddPlayerInputToPacket(&j, 0, osyn, nsyn);
-        Net_AddSyncInfoToPacket(&j);
-
-        mmulti_sendpacket(connecthead, (unsigned char*)packbuf,j);
-        return;
-    }
-
-    while (1)  //Master
-    {
-        for (ALL_CLIENTS(i))
-        {
-            if (g_player[i].inputTick <= sendTick)
-                return;
-        }
-
-        osyn = (input_t *)&g_tickData[(sendTick - 1) & (MOVEFIFOSIZ - 1)].playerInput;
-        nsyn = (input_t *)&g_tickData[(sendTick) & (MOVEFIFOSIZ - 1)].playerInput;
-
-        //MASTER -> SLAVE packet
-        packbuf[0] = PACKET_TYPE_MASTER_TO_SLAVE;
-
-        j = 2;
-        char playerCount = 0;
-        for (ALL_CLIENTS(i))
-        {
-            packbuf[j++] = i; // Player Index
-
-            //Fix timers and buffer/jitter value 
-            packbuf[j++] = min(max(g_player[i].minLag, -128), 127);
-            if ((sendTick & (TIMERUPDATESIZ - 1)) == 0)
-                g_player[i].minLag = 0x7fffffff;
-
-            if (!DMFLAGS_TEST(DMFLAG_DISABLEUNLAGGED))
-                Net_AddUnlagTickToPacket(&j, i, sendTick);
-
-            Net_AddPlayerInputToPacket(&j, i, osyn, nsyn);
-            playerCount++;
-        }
-        packbuf[1] = playerCount;
-
-        Net_AddSyncInfoToPacket(&j); // Must always be at the end of the packet.
-
-        for (ALL_CLIENTS(i))
-            mmulti_sendpacket(i, (unsigned char*)packbuf, j);
-
-        sendTick++;
-
-        // We're the host, terminate the match after sending the packet.
-        if (TEST_SYNC_KEY(nsyn[myconnectindex].bits, SK_GAMEQUIT) &&
-            (myconnectindex == connecthead))
-        {
-            G_GameExit(" ");
-        }
-    }
-}
 
 void Net_ParsePackets(void)
 {
@@ -391,10 +103,10 @@ void Net_ParsePackets(void)
     int packbufleng;
 
     input_t *osyn, *nsyn;
-    
-    if (numplayers < 2 || (g_networkBroadcastMode == NETMODE_OFFLINE))
-        return;
+   
+    Net_ParsePackets_New();
 
+#if 0
     while ((packbufleng = mmulti_getpacket(&other, (unsigned char*)packbuf)) > 0)
     {
 #if 0
@@ -412,121 +124,15 @@ void Net_ParsePackets(void)
         switch (packbuf[0])
         {
             // ****** Base master/slave packets ******
-            case PACKET_TYPE_MASTER_TO_SLAVE:  //[0] (receive master sync buffer)
-            {
-                if (myconnectindex == connecthead)
-                {
-                    OSD_Printf("PACKET_TYPE_MASTER_TO_SLAVE: MASTER SHOULDN'T GET THIS PACKET!\n");
-                    continue;
-                }
-
-                osyn = (input_t*)&g_tickData[(g_player[connecthead].inputTick - 1) & (MOVEFIFOSIZ - 1)].playerInput;
-                nsyn = (input_t *)&g_tickData[(g_player[connecthead].inputTick) & (MOVEFIFOSIZ - 1)].playerInput;
-
-                char playerCount = packbuf[1];
-                j = 2;
-                for(int32_t i = 0; i < playerCount; i++)
-                {
-                    int32_t playerNum = packbuf[j++];
-
-                    //Fix timers and buffer/jitter value 
-                    int32_t minlag = (int32_t)((signed char)packbuf[j++]);
-
-                    if (((g_player[other].inputTick & (TIMERUPDATESIZ - 1)) == 0) && (playerNum == myconnectindex))
-                        otherminlag = minlag;
-
-                    if (!DMFLAGS_TEST(DMFLAG_DISABLEUNLAGGED))
-                        Net_GetUnlagTickFromPacket(&j, playerNum, g_player[i].inputTick);
-
-                    Net_GetPlayerInputFromPacket(&j, playerNum, osyn, nsyn);
-                }
-
-                Net_GetSyncInfoFromPacket(packbuf, &j, other);
-
-                sendTick++;
-
-                break;
-            }
-            case PACKET_TYPE_SLAVE_TO_MASTER:  //[1] (receive slave sync buffer)
-            {
-                j = 1;
-
-                osyn = (input_t *)&g_tickData[(g_player[other].inputTick-1)&(MOVEFIFOSIZ-1)].playerInput;
-                nsyn = (input_t *)&g_tickData[(g_player[other].inputTick)&(MOVEFIFOSIZ-1)].playerInput;
-
-                if (!DMFLAGS_TEST(DMFLAG_DISABLEUNLAGGED))
-                    Net_GetUnlagTickFromPacket(&j, other, g_player[other].inputTick);
-
-                Net_GetPlayerInputFromPacket(&j, other, osyn, nsyn);
-                Net_GetSyncInfoFromPacket(packbuf, &j, other);
-                break;
-            }
+            
+            
 
             // ****** Misc packets ******
-            case PACKET_TYPE_INIT_SETTINGS:
-            {
-                if (myconnectindex == connecthead)
-                {
-                    OSD_Printf("PACKET_TYPE_INIT_SETTINGS: MASTER SHOULDN'T GET THIS PACKET!\n");
-                    continue;
-                }
-
-                j = 1;
-                ud.m_level_number = ud.level_number     = packbuf[j++];
-                ud.m_volume_number = ud.volume_number   = packbuf[j++];
-                ud.m_player_skill = ud.player_skill     = packbuf[j++];
-
-                // Non-menu variables handled by G_EnterLevel
-                ud.m_coop               = packbuf[j++];
-                ud.warp_on              = packbuf[j++];
-                ud.fraglimit            = packbuf[j++];
-                ud.multimode            = packbuf[j++];
-                ud.playerai             = packbuf[j++];
-                ud.m_dmflags            = (int32_t)B_UNBUF32(&packbuf[j]); j += sizeof(int32_t);
-                botNameSeed             = (int32_t)B_UNBUF32(&packbuf[j]); j += sizeof(int32_t);
-
-                if (M_DMFLAGS_TEST(DMFLAG_ALLOWVISIBILITYCHANGE))
-                    LOG_F(INFO, "Visibility adjustment enabled for multiplayer.");
-
-                if (M_DMFLAGS_TEST(DMFLAG_DISABLEUNLAGGED))
-                    LOG_F(INFO, "Unlagged disabled.");
-
-                oldnet_gotinitialsettings = true;
-
-                break;
-            }
-            case PACKET_TYPE_NEW_GAME:
-            {
-                if (myconnectindex == connecthead)
-                {
-                    OSD_Printf("PACKET_TYPE_NEW_GAME: MASTER SHOULDN'T GET THIS PACKET!\n");
-                    continue;
-                }
-
-                if (vote.level != -1 || vote.episode != -1 || vote.starter != -1)
-                    G_AddUserQuote("VOTE SUCCEEDED");
-
-                j = 1;
-                // Non-menu versions of these variables are handled by G_EnterLevel
-                ud.m_level_number   = packbuf[j++];
-                ud.m_volume_number  = packbuf[j++];
-                ud.m_player_skill   = packbuf[j++];
-                ud.m_coop           = packbuf[j++];
-                ud.m_dmflags        = (int32_t)B_UNBUF32(&packbuf[j]);  j += sizeof(int32_t);
-                uint32_t flags      = (uint32_t)B_UNBUF32(&packbuf[j]); j += sizeof(int32_t);
-                G_NewGame(flags | NEWGAME_FROMSERVER);
-                break;
-            }
+            
+            
             case PACKET_TYPE_NULL_PACKET:
             {
                 break;
-            }
-            case PACKET_TYPE_PLAYER_READY:
-            {
-                if (g_player[other].playerreadyflag == 0)
-                    LOG_F(INFO, "Player %d is ready", other);
-                g_player[other].playerreadyflag++;
-                return;
             }
             case PACKET_TYPE_PING:
             {
@@ -583,27 +189,7 @@ void Net_ParsePackets(void)
 
                 break;
             }
-            case PACKET_TYPE_FRAGLIMIT_CHANGED:
-            {
-                if (myconnectindex == connecthead)
-                {
-                    OSD_Printf("PACKET_TYPE_FRAGLIMIT_CHANGED: MASTER SHOULDN'T GET THIS PACKET!\n");
-                    continue;
-                }
-
-                ud.fraglimit = packbuf[1];
-                Bsprintf(tempbuf, "FRAGLIMIT CHANGED TO %d", ud.fraglimit);
-                G_AddUserQuote(tempbuf);
-                break;
-            }
-            case PACKET_TYPE_EOL:
-            {
-                ud.gm = MODE_EOL;
-                ud.level_number = packbuf[1];
-                ud.from_bonus = packbuf[2];
-                ud.secretlevel = packbuf[3];
-                break;
-            }
+            
 
             // ****** Re-transmittable packets ******
             default:
@@ -622,59 +208,6 @@ void Net_ParsePackets(void)
                             LOG_F(ERROR, "Player has version %d, expecting %d (%d, %d, %d)", packbuf[3], BYTEVERSION, BYTEVERSION_NETDUKE32, PLUTOPAK, VOLUMEONE);
                             G_GameExit("You cannot play Duke with different versions!");
                         }
-
-                        break;
-                    }
-                    case PACKET_TYPE_PLAYER_OPTIONS:
-                    {
-                        int32_t playerNum = packbuf[1];
-                        if ((myconnectindex == connecthead) && playerNum != other)
-                        {
-                            OSD_Printf("PACKET_TYPE_PLAYER_OPTIONS: Player index doesn't match client index!\n");
-                            playerNum = packbuf[1] = other; // Sanitize before re-transmit.
-                        }
-
-                        j = 2;
-                        g_player[playerNum].ps->auto_aim = packbuf[j++];
-                        g_player[playerNum].ps->weaponswitch = packbuf[j++];
-                        g_player[playerNum].ps->palookup = g_player[playerNum].pcolor = playerColor_getValidPal(packbuf[j++]);
-                        g_player[playerNum].pteam = packbuf[j++];
-
-                        break;
-                    }
-                    case PACKET_TYPE_PLAYER_NAME:
-                    {
-                        int32_t playerNum = packbuf[1];
-                        if ((myconnectindex == connecthead) && playerNum != other)
-                        {
-                            OSD_Printf("PACKET_TYPE_PLAYER_NAME: Player index doesn't match client index!\n");
-                            playerNum = packbuf[1] = other; // Sanitize before re-transmit.
-                        }
-
-                        for (i = 2; packbuf[i] && i < (int32_t)sizeof(g_player[0].user_name); i++)
-                        {
-                            g_player[playerNum].user_name[i - 2] = packbuf[i];
-                        }
-                        g_player[playerNum].user_name[i - 2] = 0;
-                        i++;
-
-                        LOG_F(INFO, "Player %d's name is now %s", playerNum, g_player[playerNum].user_name);
-
-                        break;
-                    }
-                    case PACKET_TYPE_WEAPON_CHOICE:
-                    {
-                        int32_t playerNum = packbuf[1];
-                        if ((myconnectindex == connecthead) && playerNum != other)
-                        {
-                            OSD_Printf("PACKET_TYPE_WEAPON_CHOICE: Player index doesn't match client index!\n");
-                            playerNum = packbuf[1] = other; // Sanitize before re-transmit.
-                        }
-
-                        i = 2;
-
-                        j = i; //This used to be Duke packet #9... now concatenated with Duke packet #6
-                        for (; i - j < 10; i++) g_player[playerNum].wchoice[i - j] = packbuf[i];
 
                         break;
                     }
@@ -736,73 +269,6 @@ void Net_ParsePackets(void)
                         }
                         break;
                     }
-                    case PACKET_TYPE_MAP_VOTE_INITIATE: // call map vote
-                    {
-                        int32_t playerNum = packbuf[1];
-                        if ((myconnectindex == connecthead) && playerNum != other)
-                        {
-                            OSD_Printf("PACKET_TYPE_MAP_VOTE_INITIATE: Player index doesn't match client index!\n");
-                            playerNum = packbuf[1] = other; // Sanitize before re-transmit.
-                        }
-
-                        j = 2;
-
-                        vote.starter            = playerNum;
-                        vote.episode            = packbuf[j++];
-                        vote.level              = packbuf[j++];
-                        vote.skill              = packbuf[j++];
-                        vote.gametype           = packbuf[j++];
-                        vote.dmflags            = (int32_t)B_UNBUF32(&packbuf[j]); j += sizeof(int32_t);
-
-                        Bsprintf(tempbuf, "%s^00 HAS CALLED A VOTE TO CHANGE MAP TO %s (E%dL%d)",
-                            g_player[playerNum].user_name,
-                            g_mapInfo[vote.episode * MAXLEVELS + vote.level].name,
-                            vote.episode + 1, vote.level + 1);
-                        G_AddUserQuote(tempbuf);
-
-                        Bsprintf(tempbuf, "PRESS F1 TO ACCEPT, F2 TO DECLINE");
-                        G_AddUserQuote(tempbuf);
-
-                        for (ALL_PLAYERS(i))
-                        {
-                            g_player[i].gotvote = 0;
-                        }
-
-                        g_player[vote.starter].gotvote = vote.yes_votes = 1;
-                        break;
-                    }
-                    case PACKET_TYPE_MAP_VOTE_CANCEL: // cancel map vote
-                    {
-                        int32_t playerNum = packbuf[1];
-                        if ((myconnectindex == connecthead) && playerNum != other)
-                        {
-                            OSD_Printf("PACKET_TYPE_MAP_VOTE_CANCEL: Player index doesn't match client index!\n");
-                            playerNum = packbuf[1] = other; // Sanitize before re-transmit.
-                        }
-
-                        if (vote.starter == playerNum)
-                        {
-                            vote = votedata_t();
-                            int32_t numVotes = 0;
-
-                            for(ALL_PLAYERS(i))
-                                numVotes += g_player[i].gotvote;
-
-                            if (numVotes != numplayers)
-                                Bsprintf(tempbuf, "%s^00 HAS CANCELED THE VOTE", g_player[playerNum].user_name);
-                            else
-                                Bsprintf(tempbuf, "VOTE FAILED");
-
-                            G_AddUserQuote(tempbuf);
-
-                            for (ALL_PLAYERS(i))
-                            {
-                                g_player[i].gotvote = 0;
-                            }
-                            
-                        }
-                        break;
-                    }
                     case PACKET_TYPE_LOAD_GAME:
                     {
                         multiflag = 2;
@@ -825,6 +291,7 @@ void Net_ParsePackets(void)
             }
         }
     }
+#endif
 }
 
 void Net_SendQuit(void)
@@ -865,27 +332,6 @@ void Net_SendQuit(void)
         G_GameExit("Timed out.");
 }
 
-void Net_SendWeaponChoice(void)
-{
-    int i,l;
-
-    buf[0] = PACKET_TYPE_WEAPON_CHOICE;
-    buf[1] = myconnectindex;
-    l = 2;
-
-    for (i=0;i<10;i++)
-    {
-        g_player[myconnectindex].wchoice[i] = g_player[0].wchoice[i];
-        buf[l++] = (char)g_player[0].wchoice[i];
-    }
-
-    for (ALL_CLIENTS(i))
-    {
-        if (i != myconnectindex) mmulti_sendpacket(i, (unsigned char*)&buf[0],l);
-        if (myconnectindex != connecthead) break; //slaves in M/S mode only send to master
-    }
-}
-
 void Net_SendVersion(void)
 {
     int i;
@@ -906,30 +352,6 @@ void Net_SendVersion(void)
     Net_WaitForPlayers();
 }
 
-void Net_SendPlayerOptions(void)
-{
-    int i,l;
-
-    buf[0] = PACKET_TYPE_PLAYER_OPTIONS;
-    buf[1] = myconnectindex;
-    l = 2;
-
-    //null terminated player name to send
-//    for (i=0;szPlayerName[i];i++) buf[l++] = Btoupper(szPlayerName[i]);
-//    buf[l++] = 0;
-
-    buf[l++] = g_player[myconnectindex].ps->auto_aim = ud.config.AutoAim;
-    buf[l++] = g_player[myconnectindex].ps->weaponswitch = ud.weaponswitch;
-    buf[l++] = g_player[myconnectindex].ps->palookup = g_player[myconnectindex].pcolor = playerColor_getValidPal(ud.color);
-    buf[l++] = g_player[myconnectindex].pteam = ud.team;
-
-    for (ALL_CLIENTS(i))
-    {
-        if (i != myconnectindex) mmulti_sendpacket(i, (unsigned char*)&buf[0],l);
-        if (myconnectindex != connecthead) break; //slaves in M/S mode only send to master
-    }
-}
-
 void Net_SendFragLimit(void)
 {
     if (myconnectindex != connecthead)
@@ -942,107 +364,6 @@ void Net_SendFragLimit(void)
     for (ALL_CLIENTS(i))
     {
         if (i != myconnectindex) mmulti_sendpacket(i, (unsigned char*)packbuf, 2);
-        if (myconnectindex != connecthead) break; //slaves in M/S mode only send to master
-    }
-}
-
-// TODO: Give player number parameter. (Useful for sending bot names)
-void Net_SendPlayerName(void)
-{
-    int i,l;
-
-    for (l=0;(unsigned)l<sizeof(szPlayerName)-1;l++)
-        g_player[myconnectindex].user_name[l] = Btoupper(szPlayerName[l]);
-
-    if (numplayers < 2)
-        return;
-
-    buf[0] = PACKET_TYPE_PLAYER_NAME;
-    buf[1] = myconnectindex;
-    l = 2;
-
-    //null terminated player name to send
-    for (i=0;szPlayerName[i];i++) buf[l++] = Btoupper(szPlayerName[i]);
-    buf[l++] = 0;
-
-    for (ALL_CLIENTS(i))
-    {
-        if (i != myconnectindex) mmulti_sendpacket(i, (unsigned char*)&buf[0],l);
-        if (myconnectindex != connecthead) break; //slaves in M/S mode only send to master
-    }
-}
-
-void Net_SendUserMapName(void)
-{
-    if (numplayers > 1)
-    {
-        int j;
-        int ch;
-
-        packbuf[0] = PACKET_TYPE_USER_MAP;
-        packbuf[1] = 0;
-
-        Bcorrectfilename(boardfilename,0);
-
-        j = Bstrlen(boardfilename);
-        boardfilename[j++] = 0;
-        Bstrcat(packbuf+1,boardfilename);
-
-        for (ALL_CLIENTS(ch))
-        {
-            if (ch != myconnectindex) mmulti_sendpacket(ch, (unsigned char*)packbuf,j);
-            if (myconnectindex != connecthead) break; //slaves in M/S mode only send to master
-        }
-    }
-}
-
-void Net_SendInitialSettings(void)
-{
-    if (myconnectindex != connecthead) // First player dictates initial settings.
-        return;
-
-    packbuf[0] = PACKET_TYPE_INIT_SETTINGS;
-
-    int32_t j = 1;
-    packbuf[j++] = ud.m_level_number;
-    packbuf[j++] = ud.m_volume_number;
-    packbuf[j++] = ud.m_player_skill;
-    packbuf[j++] = ud.m_coop;
-    packbuf[j++] = ud.warp_on;
-    packbuf[j++] = ud.fraglimit;
-    packbuf[j++] = ud.multimode;
-    packbuf[j++] = ud.playerai;
-    B_BUF32(&packbuf[j], ud.m_dmflags); j += sizeof(int32_t);
-    B_BUF32(&packbuf[j], botNameSeed); j += sizeof(int32_t);
-
-    int i;
-    for (ALL_CLIENTS(i))
-    {
-        if (i != myconnectindex)
-            mmulti_sendpacket(i, (unsigned char*)packbuf, j);
-        if (myconnectindex != connecthead) break; //slaves in M/S mode only send to master
-    }
-}
-
-void Net_SendNewGame(uint32_t flags)
-{
-    if (numplayers < 2 || myconnectindex != connecthead) // Only hosts should be allowed to do this.
-        return;
-
-    packbuf[0] = PACKET_TYPE_NEW_GAME;
-    
-    int32_t j = 1;
-    packbuf[j++] = ud.m_level_number;
-    packbuf[j++] = ud.m_volume_number;
-    packbuf[j++] = ud.m_player_skill;
-    packbuf[j++] = ud.m_coop;
-    B_BUF32(&packbuf[j], ud.m_dmflags); j += sizeof(int32_t);
-    B_BUF32(&packbuf[j], flags);        j += sizeof(int32_t);
-
-    int i;
-    for (ALL_CLIENTS(i))
-    {
-        if (i != myconnectindex) mmulti_sendpacket(i, (unsigned char*)packbuf,j);
         if (myconnectindex != connecthead) break; //slaves in M/S mode only send to master
     }
 }
@@ -1344,92 +665,6 @@ void Net_CheckPlayerQuit(int i)
     g_player[myconnectindex].ps->ftq = QUOTE_RESERVED2, g_player[myconnectindex].ps->fta = 180;
 }
 
-void Net_WaitForPlayers()
-{
-    int i;
-
-    if (numplayers < 2)
-        return;
-
-    g_player[myconnectindex].playerreadyflag++;
-    packbuf[0] = PACKET_TYPE_PLAYER_READY;
-    if (myconnectindex != connecthead)
-        mmulti_sendpacket(connecthead, (unsigned char*)packbuf, 1);
-
-    auto oldPal = g_player[myconnectindex].ps->palette;
-    P_SetGamePalette(g_player[myconnectindex].ps, TITLEPAL, 11);
-
-    while (1)
-    {
-        //if (quitevent) G_GameExit(""); // This sucks
-        gameHandleEvents();
-
-        if (!engineFPSLimit())
-            continue;
-
-        videoClearScreen(0);
-
-        rotatesprite(0, 0, 65536L, 0, BETASCREEN, 0, 0, 2 + 8 + 16 + 64, 0, 0, xdim - 1, ydim - 1);
-        rotatesprite(160 << 16, (104) << 16, 60 << 10, 0, DUKENUKEM, 0, 0, 2 + 8, 0, 0, xdim - 1, ydim - 1);
-        rotatesprite(160 << 16, (129) << 16, 30 << 11, 0, THREEDEE, 0, 0, 2 + 8, 0, 0, xdim - 1, ydim - 1);
-        if (PLUTOPAK)   // JBF 20030804
-            rotatesprite(160 << 16, (151) << 16, 30 << 11, 0, PLUTOPAKSPRITE + 1, 0, 0, 2 + 8, 0, 0, xdim - 1, ydim - 1);
-
-        gametext(160, 190, "WAITING FOR PLAYERS", 14, 2);
-
-        if (myconnectindex == connecthead)
-        {
-            int ypos = 8;
-            gametext(8, ypos, "^12Player Status:", -127, 2);
-            for (ALL_CLIENTS(i))
-            {
-                ypos += 8;
-                gametext(8, ypos, g_player[i].user_name, -127, 2);
-
-                if (g_player[i].playerreadyflag >= g_player[myconnectindex].playerreadyflag)
-                    gametext(107, ypos, "^7- ^8Ready!", -127, 2);
-                else
-                    gametext(107, ypos, "^7- ^10Loading", -127, 2);
-            }
-        }
-
-        videoNextPage();
-
-        // Check if ready, if not, break from loop.
-        for (ALL_CLIENTS(i))
-        {
-            if (g_player[i].playerreadyflag < g_player[myconnectindex].playerreadyflag)
-                break;
-
-            //slaves in M/S mode only wait for master
-            if (myconnectindex != connecthead)
-            {
-                i = -1; // we're a slave
-                break;
-            }
-        }
-
-        // -1 Means we iterated through all players without breaking in above loop. All players ready.
-        if (i <= -1)
-        {
-            // master sends ready packet once it hears from all slaves
-            if (myconnectindex == connecthead)
-            {
-                for (ALL_CLIENTS(i))
-                {
-                    packbuf[0] = PACKET_TYPE_PLAYER_READY;
-
-                    if (i != myconnectindex)
-                        mmulti_sendpacket(i, (unsigned char*)packbuf, 1);
-                }
-            }
-
-            P_SetGamePalette(g_player[myconnectindex].ps, oldPal, 11);
-            return;
-        }
-    }
-}
-
 void allowtimetocorrecterrorswhenquitting(void)
 {
     int i, j, oldtotalclock;
@@ -1462,7 +697,7 @@ void Net_Disconnect(bool showScores)
     allowtimetocorrecterrorswhenquitting();
     mmulti_uninitmultiplayers();
 
-    g_networkBroadcastMode = NETMODE_OFFLINE;
+    g_netMode = NET_OFFLINE;
 
     if (!quickExit && showScores)
     {
@@ -1475,54 +710,9 @@ void Net_Disconnect(bool showScores)
 
     numplayers = ud.multimode = playerswhenstarted = 1;
     myconnectindex = screenpeek = 0;
-    oldnet_gotinitialsettings = 0;
+    g_netGotInitialSettings = 0;
 
     G_BackToMenu();
-}
-
-void Net_InitiateVote()
-{
-    for (int32_t ALL_PLAYERS(i))
-        g_player[i].gotvote = 0;
-
-    g_player[myconnectindex].gotvote = vote.yes_votes = 1;
-    
-    packbuf[0] = PACKET_TYPE_MAP_VOTE_INITIATE;
-    int32_t j = 1;
-    packbuf[j++] = vote.starter           = myconnectindex;
-    packbuf[j++] = vote.episode           = ud.m_volume_number;
-    packbuf[j++] = vote.level             = ud.m_level_number;
-    packbuf[j++] = vote.skill             = ud.m_player_skill;
-    packbuf[j++] = vote.gametype          = ud.m_coop;
-    B_BUF32(&packbuf[j], ud.m_dmflags); j += sizeof(int32_t);
-
-    int32_t c = 0;
-    for (ALL_CLIENTS(c))
-    {
-        if (c != myconnectindex) mmulti_sendpacket(c, (unsigned char*)packbuf, j);
-        if (myconnectindex != connecthead) break; //slaves in M/S mode only send to master
-    }
-}
-
-void Net_CancelVote()
-{
-    OSD_Printf("Canceling vote.\n");
-
-    vote = votedata_t();
-    for (int32_t ALL_PLAYERS(i))
-    {
-        g_player[i].gotvote = 0;
-    }
-
-    packbuf[0] = PACKET_TYPE_MAP_VOTE_CANCEL;
-    packbuf[1] = myconnectindex;
-
-    int32_t c = 0;
-    for (ALL_CLIENTS(c))
-    {
-        if (c != myconnectindex) mmulti_sendpacket(c, (unsigned char*)packbuf, 2);
-        if (myconnectindex != connecthead) break; //slaves in M/S mode only send to master
-    }
 }
 
 void Unlag_SetState(int playerNum, int state)

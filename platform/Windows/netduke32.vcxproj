@@ -157,6 +157,7 @@
       <ExceptionHandling>SyncCThrow</ExceptionHandling>
       <BufferSecurityCheck>false</BufferSecurityCheck>
       <DiagnosticsFormat>Caret</DiagnosticsFormat>
+      <PreprocessorDefinitions>_DISABLE_STL_ANNOTATION;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
@@ -206,6 +207,7 @@
     <ClInclude Include="..\..\source\netduke32\src\mdump.h" />
     <ClInclude Include="..\..\source\netduke32\src\names.h" />
     <ClInclude Include="..\..\source\netduke32\src\net_predict.h" />
+    <ClInclude Include="..\..\source\netduke32\src\net_shared.h" />
     <ClInclude Include="..\..\source\netduke32\src\oldnet.h" />
     <ClInclude Include="..\..\source\netduke32\src\osdcmds.h" />
     <ClInclude Include="..\..\source\netduke32\src\osdfuncs.h" />
@@ -249,6 +251,7 @@
     <ClCompile Include="..\..\source\netduke32\src\mdump.cpp" />
     <ClCompile Include="..\..\source\netduke32\src\menus.cpp" />
     <ClCompile Include="..\..\source\netduke32\src\net_predict.cpp" />
+    <ClCompile Include="..\..\source\netduke32\src\net_shared.cpp" />
     <ClCompile Include="..\..\source\netduke32\src\oldnet.cpp" />
     <ClCompile Include="..\..\source\netduke32\src\osdcmds.cpp" />
     <ClCompile Include="..\..\source\netduke32\src\osdfuncs.cpp" />

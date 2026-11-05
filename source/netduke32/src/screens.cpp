@@ -30,6 +30,35 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 //#include "sbar.h"
 #include "screens.h"
 
+bool G_DrawScreenWithText(int tileNum, const char *headerText, const char *headerText2, const char *statusText, bool bigHeaderText2)
+{
+    if ((unsigned)tileNum < (MAXTILES << 1))
+    {
+        videoClearScreen(0);
+        rotatesprite_fs(320 << 15, 200 << 15, 65536L, 0, tileNum, 0, 0, 2 + 8 + 64);
+    }
+    else
+    {
+        return false;
+    }
+
+    if (headerText)
+        menutext(160, 90, 0, 0, headerText);
+
+    if (headerText2)
+    {
+        if (bigHeaderText2)
+            menutext(160, 90 + 16 + 8, 0, 0, headerText2);
+        else
+            gametextpal(160, 90 + 10, headerText2, 14, 2);
+    }
+
+    if (statusText)
+        gametext(160, 180, statusText, 0, 2 + 8 + 16);
+
+    return true;
+}
+
 void P_SetGamePalette(DukePlayer_t* player, uint32_t palid, int32_t set)
 {
     if (palid >= MAXBASEPALS)

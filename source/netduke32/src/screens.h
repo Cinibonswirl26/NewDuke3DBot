@@ -23,6 +23,8 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #ifndef SCREENS_H
 #define SCREENS_H
 
+bool G_DrawScreenWithText(int tileNum, const char *headerText, const char *headerText2, const char *footerText, bool bigHeaderText2 = false);
+
 static inline int G_LastMapInfoIndex(void)
 {
     Bassert(ud.last_level >= 1);  // NOTE: last_level is 1-based

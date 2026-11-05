@@ -8535,59 +8535,24 @@ bool G_InitMultiplayer()
     for (int32_t i = 0; i < MAXPLAYERS; i++)
         g_player[i].playerreadyflag = 0;
 
-    if (initmultiplayersparms(netparamcount, netparam))
-    {
-        LOG_F(INFO, "Waiting for players...");
-        while (initmultiplayerscycle())
-        {
-            handleevents();
-            if (quitevent)
-            {
-                G_Shutdown();
-                return false;
-            }
-        }
-    }
-
-    if (netparam)
-        Xfree(netparam);
-
-    netparam = NULL;
-    netparamcount = 0;
     botNameSeed = time(0);
+
+    // Copy player name into player structure, in uppercase. Needed so we can send the name to the server.
+    Net_SendPlayerName(); // Doesn't actually send anything at this point, just copies the name into the player structure.
+
+    Net_Initialize(true);
 
     if (numplayers > 1)
     {
         LOG_F(INFO, "Multiplayer initialized.");
 
-        // Init real players, making sure they aren't set as bots. Allows player/bot mix.
-        for (int32_t i = 1; i < numplayers; i++)
-        {
-            G_MaybeAllocPlayer(i);
-            g_player[i].connected = 1;
-            g_player[i].isBot     = 0;
-        }
-    }
-
-    Net_SendPlayerName();
-
-    if (numplayers > 1)
-    {
-        if (numplayers > ud.multimode)
-            ud.multimode = numplayers;
-        
-        Net_SendVersion();
-
-        if (myconnectindex == connecthead) // Host
-            Net_SendInitialSettings();
-        else while (!oldnet_gotinitialsettings)
-            gameHandleEvents();
-
-        Net_SendPlayerOptions();
-        Net_SendWeaponChoice();
         Net_SendUserMapName();
-
         Net_WaitForPlayers();
+    }
+    else
+    {
+        // Initialize bots for offline match.
+        //DukeBot_InitializeAll();
     }
 
     // Fill in base stats for bots. To-do: Move some of this into the bot init code.
@@ -8683,7 +8648,7 @@ int app_main(int32_t argc, char const* const* argv)
     addsearchpath("/Library/Application Support/EDuke32");
 #endif
 
-    ud.multimode = 1;
+    ud.multimode = numplayers = playerswhenstarted = g_maxPlayers = 1;
 
     initsynccrc();
 
