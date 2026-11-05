@@ -907,10 +907,13 @@ static int osdcmd_cvar_set_game(osdcmdptr_t parm)
                 {
                     int j = 0;
 
+                    // Built locally and queued. It's applied on a tick boundary on every peer, including us.
+                    int32_t newChoice[MAX_WEAPONS] = {};
+
                     // Only accept numbers from 0 to 9
                     while ((*c >= '0') && (*c <= '9') && j < min<int>(MAX_WEAPONS, 10))
                     {
-                        g_player[myconnectindex].wchoice[j] = *c - '0';
+                        newChoice[j] = *c - '0';
                         c++;
                         j++;
                     }
@@ -922,14 +925,14 @@ static int osdcmd_cvar_set_game(osdcmdptr_t parm)
                         while (j < 10)
                         {
                             if (j == 9)
-                                g_player[myconnectindex].wchoice[9] = 1;
+                                newChoice[9] = 1;
                             else
-                                g_player[myconnectindex].wchoice[j] = 2;
+                                newChoice[j] = 2;
 
                             j++;
                         }
-                        // Only send valid values to other players
-                        Net_SendWeaponChoice();
+                        // Only queue valid values.
+                        Net_QueuePlayerOptions(newChoice);
                     }
                 }
             }

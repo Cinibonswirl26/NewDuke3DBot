@@ -8290,7 +8290,7 @@ void G_UpdatePlayerFromMenu(void)
 
     if (numplayers > 1)
     {
-        Net_SendPlayerOptions();
+        Net_QueuePlayerOptions();
         if (sprite[g_player[myconnectindex].ps->i].picnum == APLAYER && sprite[g_player[myconnectindex].ps->i].pal != 1)
             sprite[g_player[myconnectindex].ps->i].pal = g_player[myconnectindex].pcolor;
     }
@@ -8300,6 +8300,9 @@ void G_UpdatePlayerFromMenu(void)
         g_player[myconnectindex].ps->weaponswitch = ud.weaponswitch;
         g_player[myconnectindex].ps->palookup = g_player[myconnectindex].pcolor = ud.color;
         g_player[myconnectindex].pteam = ud.team;
+
+        // Team changes are applied by the tick-aligned settings path, same as in multiplayer.
+        Net_QueuePlayerOptions();
 
         if (sprite[g_player[myconnectindex].ps->i].picnum == APLAYER && sprite[g_player[myconnectindex].ps->i].pal != 1)
             sprite[g_player[myconnectindex].ps->i].pal = g_player[myconnectindex].pcolor;
@@ -9601,16 +9604,11 @@ static int G_DoMoveThings(void)
 
     for (ALL_PLAYERS(i))
     { 
-        // P_HandleTeamChange
-        if (g_player[i].inputBits->extbits&(EXTBIT_CHANGETEAM))
-        {
-            g_player[i].ps->team = g_player[i].pteam;
-            if (Gametypes[ud.coop].flags & GAMETYPE_TDM)
-            {
-                actor[g_player[i].ps->i].htpicnum = APLAYERTOP;
-                P_QuickKill(g_player[i].ps);
-            }
-        }
+        // P_HandlePlayerSettings
+        // Settings changes (team, weapon order, weapon switch, etc) are attached to the tick they were made on, so all peers apply them identically.
+        // gameTick was already advanced above, so the tick we just consumed inputs from is GAMETICK_LAST.
+        if (g_player[i].inputBits->extbits & EXTBIT_SETTINGS)
+            Net_ApplyPlayerSettings(i, g_tickData[GAMETICK_LAST].settings[i]);
         // ---
 
         // P_HandlePlayerColor

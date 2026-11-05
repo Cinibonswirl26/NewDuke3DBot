@@ -223,6 +223,46 @@ void Net_ResetToSinglePlayer()
     G_BackToMenu();
 }
 
+void Net_Disconnect(bool showScores)
+{
+    if (g_netMode == NET_SERVER)
+    {
+        for (int i = 0; i < g_netHost->peerCount; ++i)
+        {
+            ENetPeer *peer = &g_netHost->peers[i];
+
+            // Only disconnect active peers (skip disconnected or uninitialized slots)
+            if (peer->state == ENET_PEER_STATE_CONNECTED)
+                enet_peer_disconnect(peer, DISC_SERVER_QUIT);
+        }
+    }
+    else
+    {
+        if (g_serverPeer != nullptr)
+            enet_peer_disconnect(g_serverPeer, DISC_CLIENT_QUIT);
+    }
+
+    enet_deinitialize();
+
+    g_netMode = NET_OFFLINE;
+
+    if (!quickExit && showScores)
+    {
+        if (playerswhenstarted > 1 && ud.gm & MODE_GAME && GTFLAGS(GAMETYPE_SCORESHEET))
+        {
+            G_BonusScreen(1);
+            videoSetGameMode(ud.config.ScreenMode, ud.config.ScreenWidth, ud.config.ScreenHeight, ud.config.ScreenBPP, ud.detail);
+        }
+    }
+
+    numplayers = ud.multimode = playerswhenstarted = 1;
+    myconnectindex = screenpeek = 0;
+    g_netGotInitialSettings     = 0;
+
+    G_BackToMenu();
+}
+
+
 static void Net_AddPlayerOptionsToPacket(uint8_t *&pPacket, int playerNum)
 {
     *pPacket++ = g_player[playerNum].ps->auto_aim;
@@ -251,7 +291,8 @@ static void Net_RefreshLocalPlayerOptions(int playerNum)
     p.ps->auto_aim     = ud.config.AutoAim;
     p.ps->weaponswitch = ud.weaponswitch;
     p.ps->palookup = p.pcolor = playerColor_getValidPal(ud.color);
-    // Only pteam: ps->team must change via the deterministic EXTBIT_CHANGETEAM path (see P_GetInput), which fires when pteam != ps->team.
+    // Join-time only (before any simulation runs). Mid-match changes go through Net_QueuePlayerOptions / Net_ApplyPlayerSettings.
+    // ps->team is deliberately left alone here; it's set from pteam when the player spawns.
     p.pteam = ud.team;
 }
 
@@ -500,58 +541,108 @@ static void Net_GetClientInfo(uint8_t *packetBase, uint8_t *pPacket, int nodeInd
     g_netNodes[nodeIndex].gotInfo = true;
 }
 
-void Net_SendPlayerOptions()
+// ---------------------------------------------------------------------------------------------------------------------
+// Tick-aligned player settings.
+//
+// Anything the simulation reads (weaponswitch, auto_aim, weapon order, team) must change on the same tick on every peer.
+// Instead of sending these as standalone packets, a settings change is queued here, attached to our next input tick,
+// and travels with that input through the server to every client. The simulation applies it when it consumes that tick.
+// ---------------------------------------------------------------------------------------------------------------------
+static bool    s_settingsQueued = false;                     // A change is waiting to be attached to the next input tick.
+static bool    s_wchoiceKnown   = false;                      // s_wchoice holds the latest weapon order we asked for.
+static uint8_t s_wchoice[MAX_WEAPONS];
+
+void Net_ResetLocalSettings(void)
 {
-    Net_RefreshLocalPlayerOptions(myconnectindex);
-
-    uint8_t *pPacket = packbuf;
-    *pPacket++ = PACKET_TYPE_PLAYER_OPTIONS;
-    *pPacket++ = myconnectindex;
-    Net_AddPlayerOptionsToPacket(pPacket, myconnectindex);
-
-    sendPacketClientOrServer(NETCHAN_CLIENTDATA, packbuf, pPacket - packbuf, ENET_PACKET_FLAG_RELIABLE);
+    s_settingsQueued = false;
+    s_wchoiceKnown   = false;
 }
 
-// True = block retransmit
-bool Net_GetPlayerOptions(int node, uint8_t *pPacket)
+// Queue our current menu/config options (auto-aim, weapon switch, color, team). Values are sampled when the change is attached.
+// newWchoice is a new, fully padded weapon order, or NULL to leave the weapon order as it is.
+void Net_QueuePlayerOptions(const int32_t *newWchoice)
 {
-    int playerNum = *pPacket++;
-    if(playerNum != g_netNodes[node].playerIdx)
+    if (newWchoice != NULL)
     {
-        LOG_F(ERROR, "Node %d sent player options for player %d, but they are assigned to player %d", node, playerNum, g_netNodes[node].playerIdx);
-        return true;
+        for (int i = 0; i < MAX_WEAPONS; i++)
+            s_wchoice[i] = (uint8_t)newWchoice[i];
+
+        s_wchoiceKnown = true;
     }
 
-    Net_GetPlayerOptionsFromPacket(pPacket, playerNum);
-    return false;
+    s_settingsQueued = true;
 }
 
-void Net_SendWeaponChoice(void)
+// If a settings change is queued, attach it to this tick's data for our own player and flag the input with EXTBIT_SETTINGS.
+// Must be called after the tick's input has been written, since that overwrites extbits.
+void Net_AttachQueuedSettingsToTick(tickData_t *tick, int playerNum)
 {
-    int i;
+    if (!s_settingsQueued)
+        return;
 
-    uint8_t *pPacket = packbuf;
+    s_settingsQueued = false;
 
-    *pPacket++ = PACKET_TYPE_WEAPON_CHOICE;
-    *pPacket++ = myconnectindex;
-
-    Net_AddWeaponChoiceToPacket(pPacket, myconnectindex);
-
-    sendPacketClientOrServer(NETCHAN_CLIENTDATA, packbuf, pPacket - packbuf, ENET_PACKET_FLAG_RELIABLE);
-}
-
-bool Net_GetWeaponChoice(int node, uint8_t *pPacket)
-{
-    int playerNum = *pPacket++;
-    if(playerNum != g_netNodes[node].playerIdx)
+    // Until the first weapon order change, the applied order is the latest one.
+    if (!s_wchoiceKnown)
     {
-        LOG_F(ERROR, "Node %d sent weapon choice for player %d, but they are assigned to player %d", node, playerNum, g_netNodes[node].playerIdx);
-        return true;
+        for (int i = 0; i < MAX_WEAPONS; i++)
+            s_wchoice[i] = (uint8_t)g_player[playerNum].wchoice[i];
+        s_wchoiceKnown = true;
     }
 
-    Net_GetWeaponChoiceFromPacket(pPacket, playerNum);
+    playerSettings_t &s = tick->settings[playerNum];
+    s.autoAim           = ud.config.AutoAim;
+    s.weaponSwitch      = ud.weaponswitch;
+    s.color             = playerColor_getValidPal(ud.color);
+    s.team              = ud.team;
+    for (int i = 0; i < MAX_WEAPONS; i++)
+        s.wchoice[i] = s_wchoice[i];
 
-    return false;
+    tick->playerInput[playerNum].extbits |= EXTBIT_SETTINGS;
+}
+
+// Called from the simulation (G_MoveLoop) on the tick the settings were attached to. Must be fully deterministic.
+void Net_ApplyPlayerSettings(int playerNum, const playerSettings_t &s)
+{
+    auto &p = g_player[playerNum];
+
+    p.ps->auto_aim     = s.autoAim;
+    p.ps->weaponswitch = s.weaponSwitch;
+    p.ps->palookup = p.pcolor = playerColor_getValidPal(s.color);
+
+    for (int i = 0; i < MAX_WEAPONS; i++)
+        p.wchoice[i] = s.wchoice[i];
+
+    p.pteam = s.team;
+    if (s.team != p.ps->team && s.team < MAXPLAYERS)
+    {
+        p.ps->team = s.team;
+        if (Gametypes[ud.coop].flags & GAMETYPE_TDM)
+        {
+            actor[p.ps->i].htpicnum = APLAYERTOP;
+            P_QuickKill(p.ps);
+        }
+    }
+}
+
+static void Net_AddSettingsToPacket(int *j, const playerSettings_t &s)
+{
+    packbuf[(*j)++] = s.autoAim;
+    packbuf[(*j)++] = s.weaponSwitch;
+    packbuf[(*j)++] = s.color;
+    packbuf[(*j)++] = s.team;
+    for (int i = 0; i < MAX_WEAPONS; i++)
+        packbuf[(*j)++] = s.wchoice[i];
+}
+
+static void Net_GetSettingsFromPacket(uint8_t *pPacket, int *j, playerSettings_t &s)
+{
+    s.autoAim      = pPacket[(*j)++];
+    s.weaponSwitch = pPacket[(*j)++];
+    s.color        = pPacket[(*j)++];
+    s.team         = pPacket[(*j)++];
+    for (int i = 0; i < MAX_WEAPONS; i++)
+        s.wchoice[i] = pPacket[(*j)++];
 }
 
 void Net_SendUserMapName(void)
@@ -1111,7 +1202,8 @@ void Net_GetUnlagTickFromPacket(uint8_t *pPacket, int *j, int playerNum, int tic
     (*j) += sizeof(int32_t);
 }
 
-void Net_AddPlayerInputToPacket(int *j, int playerNum, input_t *osyn, input_t *nsyn)
+// settings is this player's settings for the tick. It's only written if nsyn's extbits has EXTBIT_SETTINGS set, and is appended after the input.
+void Net_AddPlayerInputToPacket(int *j, int playerNum, input_t *osyn, input_t *nsyn, const playerSettings_t *settings)
 {
     int inputFlagsPos = (*j)++;
     int extFlagsPos   = (*j)++;
@@ -1161,12 +1253,17 @@ void Net_AddPlayerInputToPacket(int *j, int playerNum, input_t *osyn, input_t *n
         packbuf[(*j)++] = ((nsyn[playerNum].extbits >> 16) & 255), packbuf[extFlagsPos] |= 4;
     if ((nsyn[playerNum].extbits ^ osyn[playerNum].extbits) & 0xff000000)
         packbuf[(*j)++] = ((nsyn[playerNum].extbits >> 24) & 255), packbuf[extFlagsPos] |= 8;
+
+    // The receiver rebuilds our extbits from the deltas above, so it knows a settings block follows when it sees EXTBIT_SETTINGS set.
+    if (nsyn[playerNum].extbits & EXTBIT_SETTINGS)
+        Net_AddSettingsToPacket(j, *settings);
 }
 
-void Net_GetPlayerInputFromPacket(uint8_t *pPacket, int *j, int playerNum, input_t *osyn, input_t *nsyn)
+// tick is the tick data entry the input is being stored for. Its settings entry for playerNum is always overwritten.
+void Net_GetPlayerInputFromPacket(uint8_t *pPacket, int *j, int playerNum, input_t *osyn, input_t *nsyn, tickData_t *tick)
 {
-    char inputFlags = pPacket[(*j)++];
-    char extFlags   = pPacket[(*j)++];
+    uint8_t inputFlags = pPacket[(*j)++];
+    uint8_t extFlags   = pPacket[(*j)++];
 
     if (playerNum == myconnectindex)
     {
@@ -1188,14 +1285,21 @@ void Net_GetPlayerInputFromPacket(uint8_t *pPacket, int *j, int playerNum, input
         if (inputFlags & 128)
             (*j)++;
 
+        // Decode extbits the same way the receive path below does, so we know whether a settings block follows.
+        // The delta base for our own player is the previous tick's local input.
+        uint32_t extbits = osyn[playerNum].extbits;
         if (extFlags & 1)
-            (*j)++;
+            extbits = (extbits & 0xffffff00) | pPacket[(*j)++];
         if (extFlags & 2)
-            (*j)++;
+            extbits = (extbits & 0xffff00ff) | ((uint32_t)pPacket[(*j)++] << 8);
         if (extFlags & 4)
-            (*j)++;
+            extbits = (extbits & 0xff00ffff) | ((uint32_t)pPacket[(*j)++] << 16);
         if (extFlags & 8)
-            (*j)++;
+            extbits = (extbits & 0x00ffffff) | ((uint32_t)pPacket[(*j)++] << 24);
+
+        // Our own settings are already in our tick data (attached locally), so just skip past the echo.
+        if (extbits & EXTBIT_SETTINGS)
+            (*j) += PLAYERSETTINGS_PACKETSIZE;
 
         return;
     }
@@ -1241,6 +1345,11 @@ void Net_GetPlayerInputFromPacket(uint8_t *pPacket, int *j, int playerNum, input
     if (extFlags & 8)
         nsyn[playerNum].extbits = ((nsyn[playerNum].extbits & 0x00ffffff) | ((int)pPacket[(*j)++]) << 24);
 
+    // extbits is fully rebuilt at this point. If EXTBIT_SETTINGS is set, a settings block follows.
+    // When it isn't set, the settings slot is stale and is never read, since the simulation checks the bit first.
+    if (nsyn[playerNum].extbits & EXTBIT_SETTINGS)
+        Net_GetSettingsFromPacket(pPacket, j, tick->settings[playerNum]);
+
     g_player[playerNum].inputTick++;
 
     if (TEST_SYNC_KEY(nsyn[playerNum].bits, SK_GAMEQUIT) && (playerNum == connecthead) && (playerNum != myconnectindex))
@@ -1277,13 +1386,8 @@ void Net_ParseClientData(ENetEvent &event)
             cancelResend = Net_GetPlayerName(node, event.packet->data, pPacket);
             break;
 
-        case PACKET_TYPE_PLAYER_OPTIONS:
-            cancelResend = Net_GetPlayerOptions(node, pPacket);
-            break;
-
-        case PACKET_TYPE_WEAPON_CHOICE:
-            cancelResend = Net_GetWeaponChoice(node, pPacket);
-            break;
+        // PACKET_TYPE_PLAYER_OPTIONS and PACKET_TYPE_WEAPON_CHOICE no longer travel as standalone packets.
+        // They ride along with player input so they apply on the same tick everywhere. See Net_AttachQueuedSettingsToTick.
 
         case PACKET_TYPE_MAP_VOTE_INITIATE:  // call map vote
             cancelResend = Net_GetInitiateVote(node, pPacket);
@@ -1347,7 +1451,9 @@ void Net_ServerGetPackets(void)
                                     if (!DMFLAGS_TEST(DMFLAG_DISABLEUNLAGGED))
                                         Net_GetUnlagTickFromPacket(pPacket, &j, other, g_player[other].inputTick);
 
-                                    Net_GetPlayerInputFromPacket(pPacket, &j, other, osyn, nsyn);
+                                    // Must be taken before the call, since it advances inputTick.
+                                    tickData_t *tick = &g_tickData[g_player[other].inputTick & (MOVEFIFOSIZ - 1)];
+                                    Net_GetPlayerInputFromPacket(pPacket, &j, other, osyn, nsyn, tick);
                                     Net_GetSyncInfoFromPacket(pPacket, &j, other);
                                     break;
                                 }
@@ -1401,6 +1507,9 @@ static void Net_ClientGetPackets(void)
                                     osyn = (input_t *)&g_tickData[(g_player[connecthead].inputTick - 1) & (MOVEFIFOSIZ - 1)].playerInput;
                                     nsyn = (input_t *)&g_tickData[(g_player[connecthead].inputTick) & (MOVEFIFOSIZ - 1)].playerInput;
 
+                                    // Every player in this packet is for the same tick. Fixed here since connecthead's inputTick advances inside the loop.
+                                    tickData_t *tick = &g_tickData[g_player[connecthead].inputTick & (MOVEFIFOSIZ - 1)];
+
                                     char playerCount = pPacket[0];
                                     int  j           = 1;
 
@@ -1420,7 +1529,7 @@ static void Net_ClientGetPackets(void)
                                         if (!DMFLAGS_TEST(DMFLAG_DISABLEUNLAGGED))
                                             Net_GetUnlagTickFromPacket(pPacket, &j, playerNum, g_player[playerNum].inputTick);
 
-                                        Net_GetPlayerInputFromPacket(pPacket, &j, playerNum, osyn, nsyn);
+                                        Net_GetPlayerInputFromPacket(pPacket, &j, playerNum, osyn, nsyn, tick);
                                     }
 
                                     Net_GetSyncInfoFromPacket(pPacket, &j, connecthead);
@@ -1489,6 +1598,9 @@ void Net_HandleInput(void)
 
     // Insert gametick being witnessed into tick fifo here for hitscan rollback.
     g_tickData[g_player[myconnectindex].inputTick & (MOVEFIFOSIZ - 1)].unlagTick[myconnectindex] = gameTick;
+
+    // Attach any queued settings change (weapon order, team, etc) to this tick. Sets EXTBIT_SETTINGS on our input if there is one.
+    Net_AttachQueuedSettingsToTick(&g_tickData[g_player[myconnectindex].inputTick & (MOVEFIFOSIZ - 1)], myconnectindex);
 
     g_player[myconnectindex].inputTick++;
 
@@ -1567,7 +1679,9 @@ void Net_HandleInput(void)
         if (!DMFLAGS_TEST(DMFLAG_DISABLEUNLAGGED))
             Net_AddUnlagTickToPacket(&j, myconnectindex, g_player[myconnectindex].inputTick - 1);
 
-        Net_AddPlayerInputToPacket(&j, 0, osyn, nsyn);
+        // The tick we're sending is the one we just attached settings to (inputTick - 1).
+        tickData_t *sendTickData = &g_tickData[(g_player[myconnectindex].inputTick - 1) & (MOVEFIFOSIZ - 1)];
+        Net_AddPlayerInputToPacket(&j, 0, osyn, nsyn, &sendTickData->settings[myconnectindex]);
         Net_AddSyncInfoToPacket(&j);
 
         sendPacketToServer(NETCHAN_GAME, packbuf, j, ENET_PACKET_FLAG_RELIABLE);
@@ -1601,7 +1715,8 @@ void Net_HandleInput(void)
             if (!DMFLAGS_TEST(DMFLAG_DISABLEUNLAGGED))
                 Net_AddUnlagTickToPacket(&j, i, sendTick);
 
-            Net_AddPlayerInputToPacket(&j, i, osyn, nsyn);
+            tickData_t *masterTick = &g_tickData[sendTick & (MOVEFIFOSIZ - 1)];
+            Net_AddPlayerInputToPacket(&j, i, osyn, nsyn, &masterTick->settings[i]);
             playerCount++;
         }
         packbuf[1] = playerCount;

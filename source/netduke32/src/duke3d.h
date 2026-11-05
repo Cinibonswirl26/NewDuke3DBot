@@ -360,7 +360,7 @@ enum
     EXTBIT_TURNRIGHT    = (1 << 5),
     EXTBIT_ALTFIRE      = (1 << 6),
     EXTBIT_CHAT         = (1 << 7),
-    EXTBIT_CHANGETEAM   = (1 << 8),
+    EXTBIT_SETTINGS     = (1 << 8),  // A playerSettings_t was attached to this tick. See Net_AttachQueuedSettingsToTick. (Replaced EXTBIT_CHANGETEAM.)
 };
 
 typedef struct {

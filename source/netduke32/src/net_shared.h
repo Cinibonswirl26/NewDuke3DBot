@@ -123,6 +123,7 @@ NETSHARED_EXTERN bool g_netDedicated;
 extern char g_netAddress[32];
 extern enet_uint16 g_netPort;
 extern ENetHost *g_netHost;
+extern ENetPeer *g_serverPeer;
 
 int32_t getNodeIndexFromPeer(ENetPeer *peer);
 
@@ -134,12 +135,17 @@ void Net_ParsePackets_New();
 
 // Shared functions
 void Net_WaitForPlayers();
-void Net_SendPlayerOptions();
+void Net_QueuePlayerOptions(const int32_t *newWchoice = NULL);  // Queues a settings change, applied on a tick boundary on all peers.
+void Net_Disconnect(bool showScores);
+
+struct playerSettings_t;  // Defined in oldnet.h.
+struct tickData_t;        // Defined in oldnet.h.
 
 void Net_AddUnlagTickToPacket(int *j, int playerNum, int tick);
 void Net_GetUnlagTickFromPacket(uint8_t *pPacket, int *j, int playerNum, int tick);
-void Net_AddPlayerInputToPacket(int *j, int playerNum, input_t *osyn, input_t *nsyn);
-void Net_GetPlayerInputFromPacket(uint8_t *pPacket, int *j, int playerNum, input_t *osyn, input_t *nsyn);
+void Net_AddPlayerInputToPacket(int *j, int playerNum, input_t *osyn, input_t *nsyn, const playerSettings_t *settings);
+void Net_GetPlayerInputFromPacket(uint8_t *pPacket, int *j, int playerNum, input_t *osyn, input_t *nsyn, tickData_t *tick);
+void Net_AttachQueuedSettingsToTick(tickData_t *tick, int playerNum);
 
 // Client functions
 void Net_SendPlayerName(void);

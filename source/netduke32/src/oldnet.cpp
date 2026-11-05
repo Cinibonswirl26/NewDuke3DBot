@@ -589,6 +589,7 @@ void Net_ClearFIFO(void)
     gameTick = sendTick = predictTick = 0;
 
     Net_InitializePrediction();
+    Net_ResetLocalSettings();  // Queued settings were meant for ticks that no longer exist.
 
     for (int32_t i = 0; i < MAXPLAYERS; i++)
     {
@@ -690,29 +691,6 @@ void allowtimetocorrecterrorswhenquitting(void)
                 break; //slaves in M/S mode only send to master
         }
     }
-}
-
-void Net_Disconnect(bool showScores)
-{
-    allowtimetocorrecterrorswhenquitting();
-    mmulti_uninitmultiplayers();
-
-    g_netMode = NET_OFFLINE;
-
-    if (!quickExit && showScores)
-    {
-        if (playerswhenstarted > 1 && ud.gm & MODE_GAME && GTFLAGS(GAMETYPE_SCORESHEET))
-        {
-            G_BonusScreen(1);
-            videoSetGameMode(ud.config.ScreenMode, ud.config.ScreenWidth, ud.config.ScreenHeight, ud.config.ScreenBPP, ud.detail);
-        }
-    }
-
-    numplayers = ud.multimode = playerswhenstarted = 1;
-    myconnectindex = screenpeek = 0;
-    g_netGotInitialSettings = 0;
-
-    G_BackToMenu();
 }
 
 void Unlag_SetState(int playerNum, int state)

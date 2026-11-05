@@ -15,9 +15,22 @@
 #define GAMETICK_LAST ((gameTick - 1) & (MOVEFIFOSIZ - 1))
 #define GAMETICK_PREDICT (predictTick & (MOVEFIFOSIZ - 1))
 
+// Player settings that affect the simulation (weapon switching, weapon order, team, etc).
+// These travel inside the input stream so every peer applies them on the exact same tick.
+struct playerSettings_t
+{
+    uint8_t autoAim, weaponSwitch, color, team;
+    uint8_t wchoice[MAX_WEAPONS];
+};
+#define PLAYERSETTINGS_PACKETSIZE (4 + MAX_WEAPONS)
+
 struct tickData_t  // Input data, sync data, etc
 {
     input_t playerInput[MAXPLAYERS];  // Player input for this tick.
+
+    // Settings change a player made on this tick. Only valid if playerInput[player].extbits has EXTBIT_SETTINGS set.
+    // This is a ring buffer, so the slot is stale otherwise and must not be read.
+    playerSettings_t settings[MAXPLAYERS];
 
     int32_t unlagTick[MAXPLAYERS];  // Tick that's being observed by the player while predicting this tick.
     vec3_t  unlagPos[MAXPLAYERS];   // Player position for this tick. Used for unlagged.
@@ -55,7 +68,8 @@ void Net_HandleInput(void);
 void Net_GetPackets(void);
 void Net_ParsePackets(void);
 void Net_SendQuit(void);
-void Net_SendWeaponChoice(void);
+void Net_ResetLocalSettings(void);                    // Drops any queued settings changes. Called when the tick FIFO is cleared.
+void Net_ApplyPlayerSettings(int playerNum, const playerSettings_t &settings);  // Called by the simulation.
 void Net_SendVersion(void);
 void Net_SendFragLimit(void);
 void Net_SendPlayerName(void);
@@ -68,7 +82,6 @@ void Net_CancelVote();
 
 void Net_ClearFIFO(void);
 void Net_CheckPlayerQuit(int i);
-void Net_Disconnect(bool showScores);
 
 void Unlag_SetState(int playerNum, int state);
 
