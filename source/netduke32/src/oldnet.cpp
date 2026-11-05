@@ -312,16 +312,10 @@ void Net_SendQuit(void)
         }
         else
         {
-            int i;
-
-            tempbuf[0] = PACKET_TYPE_MENU_LEVEL_QUIT;
-            tempbuf[1] = myconnectindex;
-
-            for (ALL_CLIENTS(i))
-            {
-                if (i != myconnectindex) mmulti_sendpacket(i, (unsigned char*)tempbuf,2);
-                if (myconnectindex != connecthead) break; //slaves in M/S mode only send to master
-            }
+            // Not simulating (bonus screen, loading, etc), so there's no tick to align the quit to. Just leave.
+            // G_GameExit -> Net_Disconnect tells the other side:
+            //   - Client leaving: the server gets ENET_EVENT_TYPE_DISCONNECT and queues SK_GAMEQUIT for us (Net_QueuePlayerQuit).
+            //   - Host leaving: clients get DISCONNECT with DISC_SERVER_QUIT and drop back to single player.
             G_GameExit(" ");
         }
     }
@@ -666,32 +660,6 @@ void Net_CheckPlayerQuit(int i)
     g_player[myconnectindex].ps->ftq = QUOTE_RESERVED2, g_player[myconnectindex].ps->fta = 180;
 }
 
-void allowtimetocorrecterrorswhenquitting(void)
-{
-    int i, j, oldtotalclock;
-
-    ready2send = 0;
-
-    for (j=MAXPLAYERS-1;j>=0;j--)
-    {
-        oldtotalclock = (int32_t)totalclock;
-
-        while (totalclock < oldtotalclock+TICSPERFRAME)
-            gameHandleEvents();
-
-        if (KB_KeyPressed(sc_Escape))
-            return;
-
-        packbuf[0] = PACKET_TYPE_NULL_PACKET;
-        for (ALL_CLIENTS(i))
-        {
-            if (i != myconnectindex)
-                mmulti_sendpacket(i, (unsigned char*)packbuf,1);
-            if (myconnectindex != connecthead)
-                break; //slaves in M/S mode only send to master
-        }
-    }
-}
 
 void Unlag_SetState(int playerNum, int state)
 {

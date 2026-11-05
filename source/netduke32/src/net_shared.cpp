@@ -33,6 +33,8 @@ enet_uint16 g_netPort = 23513;
 ENetHost *g_netHost    = NULL;
 ENetPeer *g_serverPeer = NULL;
 
+static bool g_netHostLeft = false;  // The host's SK_GAMEQUIT was parsed. Handled by Net_ClientGetPackets once it's safe to tear down ENet.
+
 // KEEPINSYNC: NetDisconnect_t in net_shared.h.
 const char* g_disconnectReasons[] = {
     "Version Mismatch",
@@ -256,27 +258,73 @@ void Net_ResetToSinglePlayer()
     g_netGotInitialSettings                   = 0;
     g_netMode                                 = NET_OFFLINE;
 
+    const bool wasInLevel = (ud.gm & MODE_GAME) != 0;   // must be read before G_BackToMenu overwrites ud.gm
     G_BackToMenu();
+    if (wasInLevel)
+    {
+        ud.gm      = MODE_DEMO;   // same as "Quit to Title"
+        ready2send = 0;           // otherwise G_PlaybackDemo returns immediately
+    }
 }
 
-void Net_Disconnect(bool showScores)
+// Asks every connected peer to disconnect, and gives ENet a moment to actually put it on the wire.
+// enet_peer_disconnect_later (rather than enet_peer_disconnect) lets packets that are already queued go out first.
+// That matters: our own SK_GAMEQUIT input, or the host's final master packet carrying the quit tick, may still be waiting to be sent.
+static void Net_DisconnectPeersAndWait(enet_uint32 reason, uint32_t timeoutMs)
 {
+    if (g_netHost == NULL)
+        return;
+
     if (g_netMode == NET_SERVER)
     {
-        for (int i = 0; i < g_netHost->peerCount; ++i)
+        for (size_t i = 0; i < g_netHost->peerCount; ++i)
         {
             ENetPeer *peer = &g_netHost->peers[i];
 
             // Only disconnect active peers (skip disconnected or uninitialized slots)
             if (peer->state == ENET_PEER_STATE_CONNECTED)
-                enet_peer_disconnect(peer, DISC_SERVER_QUIT);
+                enet_peer_disconnect_later(peer, reason);
         }
     }
-    else
+    else if (g_serverPeer != NULL)
     {
-        if (g_serverPeer != nullptr)
-            enet_peer_disconnect(g_serverPeer, DISC_CLIENT_QUIT);
+        enet_peer_disconnect_later(g_serverPeer, reason);
     }
+
+    const uint32_t startTime = timerGetTicks();
+    ENetEvent      event;
+
+    while ((uint32_t)(timerGetTicks() - startTime) < timeoutMs)
+    {
+        bool anyActive = false;
+        for (size_t i = 0; i < g_netHost->peerCount; ++i)
+            if (g_netHost->peers[i].state != ENET_PEER_STATE_DISCONNECTED)
+                anyActive = true;
+
+        if (!anyActive)
+            break;
+
+        // Service the host so queued packets are sent and disconnects are acknowledged. Nothing received now matters.
+        while (enet_host_service(g_netHost, &event, 10) > 0)
+        {
+            if (event.type == ENET_EVENT_TYPE_RECEIVE)
+                enet_packet_destroy(event.packet);
+        }
+    }
+}
+
+void Net_Disconnect(bool showScores)
+{
+    Net_DisconnectPeersAndWait(g_netMode == NET_SERVER ? DISC_SERVER_QUIT : DISC_CLIENT_QUIT, 1000);
+
+    // Destroy the host as well. Net_Initialize refuses to start while g_netHost is set, so leaving it would block the next network game.
+    if (g_netHost != NULL)
+    {
+        enet_host_destroy(g_netHost);
+        g_netHost = NULL;
+    }
+    g_serverPeer = NULL;
+    memset(g_netNodes, 0, sizeof(g_netNodes));
 
     enet_deinitialize();
 
@@ -291,11 +339,7 @@ void Net_Disconnect(bool showScores)
         }
     }
 
-    numplayers = ud.multimode = playerswhenstarted = 1;
-    myconnectindex = screenpeek = 0;
-    g_netGotInitialSettings     = 0;
-
-    G_BackToMenu();
+    Net_ResetToSinglePlayer();
 }
 
 
@@ -717,6 +761,7 @@ void Net_Initialize(bool console)
 
     Net_ClearFIFO();
     memset(g_netNodes, 0, sizeof(g_netNodes));
+    g_netHostLeft = false;
 
     //if (!g_netDedicated)
     //{
@@ -1388,8 +1433,10 @@ void Net_GetPlayerInputFromPacket(uint8_t *pPacket, int *j, int playerNum, input
 
     g_player[playerNum].inputTick++;
 
+    // The host quit. Don't leave from here: we're in the middle of parsing a packet inside Net_ClientGetPackets' event loop, and leaving destroys g_netHost.
+    // Net_ClientGetPackets checks this once the packet is finished and leaves safely.
     if (TEST_SYNC_KEY(nsyn[playerNum].bits, SK_GAMEQUIT) && (playerNum == connecthead) && (playerNum != myconnectindex))
-        G_GameExit("Host has terminated the game.");
+        g_netHostLeft = true;
 }
 
 // Client data that must be relayed to other clients. (Ready status, names, votes, etc.)
@@ -1536,9 +1583,11 @@ static void Net_ClientGetPackets(void)
         {
             case ENET_EVENT_TYPE_CONNECT: break;
             case ENET_EVENT_TYPE_DISCONNECT:
-                initprintf("Disconnected from server, reason: %s\n", g_disconnectReasons[event.data]);
-                Net_Deinitialize();
-                Net_ResetToSinglePlayer();
+                initprintf("Disconnected from server, reason: %s\n", event.data < (sizeof(g_disconnectReasons) / sizeof(g_disconnectReasons[0])) ? g_disconnectReasons[event.data] : "Unknown");
+
+                // Same as the host quitting: show the scores and go back to the menu.
+                g_netHostLeft = false;
+                Net_Disconnect(true);
                 return;
             case ENET_EVENT_TYPE_RECEIVE:
                 {
@@ -1622,6 +1671,15 @@ static void Net_ClientGetPackets(void)
                     }
 
                     enet_packet_destroy(event.packet);
+
+                    // The host quit (parsed from their input). Now that the packet is done with, it's safe to tear down ENet.
+                    if (g_netHostLeft)
+                    {
+                        g_netHostLeft = false;
+                        initprintf("Host has terminated the game.\n");
+                        Net_Disconnect(true);  // Disconnects, shows the scores, and returns to the main menu.
+                        return;
+                    }
                     break;
                 }
             case ENET_EVENT_TYPE_NONE: break;
