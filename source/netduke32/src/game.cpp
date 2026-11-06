@@ -8531,7 +8531,6 @@ bool G_InitMultiplayer()
     {
         LOG_F(INFO, "Multiplayer initialized.");
 
-        Net_SendUserMapName();
         Net_WaitForPlayers();
     }
     else

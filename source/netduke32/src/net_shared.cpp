@@ -38,6 +38,9 @@ static bool g_netHostLeft = false;  // The host's SK_GAMEQUIT was parsed. Handle
 static int  g_chatPlayer = -1;
 static char recbuf[180];
 
+int netQuitSend = 0;
+int quittimer   = 0;
+
 // KEEPINSYNC: NetDisconnect_t in net_shared.h.
 const char* g_disconnectReasons[] = {
     "Version Mismatch",
@@ -549,6 +552,10 @@ void Net_SendInitialSettings(int nodeIndex)
 
     LOG_F(INFO, "Nodes on server: %d", *numNodes);
 
+    // The host's user map (-map, or picked from the menu), so clients don't each need the same -map on their command line.
+    // Last in the packet on purpose: if there's no room for it, clients just don't get a map and everything before it is still intact.
+    Net_AddBoardFileNameToPacket(packbuf, pPacket);
+
     sendPacketToClient(nodeIndex, NETCHAN_CONNECTINFO, packbuf, pPacket - packbuf, ENET_PACKET_FLAG_RELIABLE);
 }
 
@@ -595,6 +602,52 @@ void Net_GetInitialSettings(uint8_t *pPacketBase, int32_t packetLength, uint8_t 
             LOG_F(INFO, "My player index: %d", myconnectindex);
         }
 
+    }
+
+    // The host decides the user map. Whatever we had (e.g. our own -map) is replaced, even if the host has none.
+    // From here on it's treated the same as if -map had been passed on our command line. See the CommandMap handling in app_main.
+    char mapName[sizeof(boardfilename)];
+    Net_GetBoardFileNameFromPacket(pPacketBase, packetLength, pPacket, mapName, sizeof(mapName));
+    Bstrcpy(boardfilename, mapName);
+
+    if (boardfilename[0] != 0)
+    {
+        bool haveMap = false;
+
+        if (VOLUMEONE)
+        {
+            LOG_F(ERROR, "The host is using a user map, which is available in the registered version only!");
+        }
+        else
+        {
+            Bcorrectfilename(boardfilename, 0);
+
+            int fil = kopen4loadfrommod(boardfilename, 0);
+            if (fil != -1)
+            {
+                LOG_F(INFO, "Using level: '%s'.", boardfilename);
+                kclose(fil);
+                haveMap = true;
+            }
+            else
+            {
+                LOG_F(ERROR, "Level '%s' not found.", boardfilename);
+            }
+        }
+
+        if (haveMap)
+        {
+            ud.m_level_number  = 7;
+            ud.m_volume_number = 0;
+        }
+        else
+        {
+            boardfilename[0] = 0;
+
+            // Don't end up on E1L8 because the host was on a user map we can't load.
+            if (ud.m_level_number == 7 && ud.m_volume_number == 0)
+                ud.m_level_number = 0;
+        }
     }
 
     if (M_DMFLAGS_TEST(DMFLAG_ALLOWVISIBILITYCHANGE))
@@ -1392,12 +1445,32 @@ void Net_SendFragLimit(void)
     *pPacket++ = PACKET_TYPE_FRAGLIMIT_CHANGED;
     *pPacket++ = ud.fraglimit;
 
-    sendPacketToAll(NETCHAN_SERVERDATA, packbuf, pPacket - packbuf, ENET_PACKET_FLAG_RELIABLE);
+    sendPacketToAll(NETCHAN_SERVERDATA, packbuf, (int)(pPacket - packbuf), ENET_PACKET_FLAG_RELIABLE);
 }
 
 void Net_GetFragLimit(uint8_t *pPacket)
 {
     ud.fraglimit = *pPacket++;
+}
+
+void Net_SendLoadGame()
+{
+    uint8_t *pPacket = packbuf;
+    *pPacket++ = PACKET_TYPE_LOAD_GAME;
+    *pPacket++ = g_lastSaveSlot;
+    *pPacket++ = myconnectindex;
+
+    sendPacketClientOrServer(NETCHAN_CLIENTDATA, (uint8_t *)packbuf, (int)(pPacket-packbuf), ENET_PACKET_FLAG_RELIABLE);
+}
+
+void Net_GetLoadGame(uint8_t *pPacket)
+{
+    multiflag = 2;
+    multiwhat = 0;
+    multipos  = *pPacket++;
+    multiwho  = *pPacket++;  //other: need to send in m/s mode because of possible re-transmit
+    G_LoadPlayer(multipos);
+    multiflag = 0;
 }
 
 void Net_EnterMessage()
@@ -1572,6 +1645,129 @@ void Net_EnterMessage()
         else
             pub = NUMPAGES;
     }
+}
+
+void Net_SendQuit(void)
+{
+    if (netQuitSend)
+    {
+        //game.cpp@app_crashhandler() calls Net_SendQuit(). It has been called already when the crash has happen within Net_SendQuit().
+        //Abort the second call
+        return;
+    }
+    netQuitSend = 1;
+    if (g_gameQuit == 0 && (numplayers > 1))
+    {
+        if (ud.gm & MODE_GAME)
+        {
+            quittimer  = (int32_t)totalclock + (CLOCKTICKSPERSECOND * 2);
+            g_gameQuit = 1;
+        }
+        else
+        {
+            // Not simulating (bonus screen, loading, etc), so there's no tick to align the quit to. Just leave.
+            // G_GameExit -> Net_Disconnect tells the other side:
+            //   - Client leaving: the server gets ENET_EVENT_TYPE_DISCONNECT and queues SK_GAMEQUIT for us (Net_QueuePlayerQuit).
+            //   - Host leaving: clients get DISCONNECT with DISC_SERVER_QUIT and drop back to single player.
+            G_GameExit(" ");
+        }
+    }
+    else if (numplayers < 2)
+        G_GameExit(" ");
+}
+
+void Net_CheckPlayerQuit(int i)
+{
+    if (TEST_SYNC_KEY(g_player[i].inputBits->bits, SK_GAMEQUIT) == 0)
+        return;
+
+    G_CloseDemoWrite();
+
+    // If we're the master, keep executing until all slaves can get the packet.
+    if (i == connecthead)
+        return;
+
+    if (i == myconnectindex)
+        G_GameExit(" ");
+
+    if (screenpeek == i)
+    {
+        screenpeek = G_GetNextPlayer(i);
+        if (screenpeek < 0)
+            screenpeek = connecthead;
+    }
+
+    // Remove their connection
+    g_player[i].connected = 0;
+
+    numplayers--;
+    ud.multimode--;
+
+    if (numplayers < 2)
+        S_PlaySound(GENERIC_AMBIENCE17);
+
+    pub = NUMPAGES;
+    pus = NUMPAGES;
+    G_UpdateScreenArea();
+
+    P_QuickKill(g_player[i].ps);
+    A_DeleteSprite(g_player[i].ps->i);
+
+    VLOG_F(LOG_NET, "Player %d Disconnected. (%s)", i, g_player[i].user_name);
+    Bsprintf(buf, "%s^00 is history!", g_player[i].user_name);
+    G_AddUserQuote(buf);
+    Bstrcpy(apStrings[QUOTE_RESERVED2], buf);
+
+    if (vote.starter == i)
+    {
+        for (ALL_PLAYERS(i)) g_player[i].gotvote = 0;
+
+        vote = votedata_t();
+    }
+
+    g_player[myconnectindex].ps->ftq = QUOTE_RESERVED2, g_player[myconnectindex].ps->fta = 180;
+}
+
+void Net_EndOfLevel(bool secret)
+{
+    if (/*(myconnectindex != connecthead) ||*/ oldnet_predicting)
+        return;
+
+    ud.gm = MODE_EOL;
+
+    if (secret)
+    {
+        ud.from_bonus = ud.level_number + 1;
+
+        if (ud.secretlevel > 0 && ud.secretlevel < MAXLEVELS)
+            ud.level_number = ud.secretlevel - 1;
+    }
+    else if (ud.from_bonus)
+    {
+        ud.level_number = ud.from_bonus;
+        ud.from_bonus   = 0;
+    }
+    else
+    {
+        ud.level_number++;
+
+        if (ud.level_number > MAXLEVELS - 1)
+            ud.level_number = 0;
+    }
+
+#if 0  // [JM] Disabled for Duke64 TC compat. Might break other things, but here's hoping it does not.
+    packbuf[0] = PACKET_TYPE_EOL;
+    packbuf[1] = ud.level_number;
+    packbuf[2] = ud.from_bonus;
+    packbuf[3] = ud.secretlevel;
+
+    int i;
+    for (ALL_CLIENTS(i))
+    {
+        if (i != myconnectindex) mmulti_sendpacket(i, (unsigned char*)packbuf, 4);
+        if (myconnectindex != connecthead) break; //slaves in M/S mode only send to master
+    }
+#endif
 }
 
 void Net_WaitForPlayers()
@@ -1876,6 +2072,10 @@ void Net_ParseClientData(ENetEvent &event)
 
         case PACKET_TYPE_RTS:
             Net_GetRTS(pPacket);
+            break;
+
+        case PACKET_TYPE_LOAD_GAME:
+            Net_GetLoadGame(pPacket);
             break;
     }
 

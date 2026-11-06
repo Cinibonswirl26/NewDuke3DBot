@@ -1257,14 +1257,7 @@ void M_DisplayMenus(void)
                     }
                     else
                     {
-                        tempbuf[0] = PACKET_TYPE_LOAD_GAME;
-                        tempbuf[1] = g_lastSaveSlot;
-                        tempbuf[2] = myconnectindex;
-                        for (ALL_CLIENTS(x))
-                        {
-                            if (x != myconnectindex) mmulti_sendpacket(x, (unsigned char*)tempbuf, 3);
-                            if (myconnectindex != connecthead) break; //slaves in M/S mode only send to master
-                        }
+                        Net_SendLoadGame();
 
                         Net_GetPackets();
 

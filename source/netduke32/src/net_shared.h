@@ -37,6 +37,11 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #define TIMERUPDATESIZ 32
 
+// Forward Declarations
+struct playerSettings_t;  // Defined in oldnet.h.
+struct tickData_t;        // Defined in oldnet.h.
+// ---------------------------------
+
 enum NetMode_t
 {
     NET_OFFLINE,
@@ -124,6 +129,8 @@ extern enet_uint16 g_netPort;
 extern ENetHost *g_netHost;
 extern ENetPeer *g_serverPeer;
 
+extern int quittimer;
+
 int32_t getNodeIndexFromPeer(ENetPeer *peer);
 
 void Net_Initialize(bool console);  // Handles initialization of ENet, and gathers initial players.
@@ -137,11 +144,20 @@ void Net_WaitForPlayers();
 void Net_QueuePlayerOptions(const int32_t *newWchoice = NULL);  // Queues a settings change, applied on a tick boundary on all peers.
 void Net_Disconnect(bool showScores);
 void Net_EnterMessage(void);
-void Net_SubmitMapVote(bool vote_yes);
 void Net_SendRTS(int ridiculeNum);
+void Net_SendUserMapName(void);
 
-struct playerSettings_t;  // Defined in oldnet.h.
-struct tickData_t;        // Defined in oldnet.h.
+void Net_InitiateVote();
+void Net_CancelVote();
+void Net_SubmitMapVote(bool vote_yes);
+
+void Net_ResetLocalSettings(void); // Drops any queued settings changes. Called when the tick FIFO is cleared.
+void Net_ApplyPlayerSettings(int playerNum, const playerSettings_t &settings);  // Called by the simulation.
+
+void Net_SendQuit(void);
+void Net_CheckPlayerQuit(int i);
+
+void Net_SendLoadGame();
 
 void Net_AddUnlagTickToPacket(int *j, int playerNum, int tick);
 void Net_GetUnlagTickFromPacket(uint8_t *pPacket, int *j, int playerNum, int tick);
@@ -156,5 +172,6 @@ void Net_SendPlayerName(void);
 void Net_SendNewGame(uint32_t flags);
 void Net_SendFragLimit(void);
 void Net_QueuePlayerQuit(int node);  // Puts SK_GAMEQUIT for a node's player into the tick stream. Use for any in-game disconnect, timeout or kick.
+void Net_EndOfLevel(bool secret);
 
 #endif
