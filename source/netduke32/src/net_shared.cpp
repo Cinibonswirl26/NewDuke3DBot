@@ -26,7 +26,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "duke3d.h"
 
-char        g_netAddress[32];
+char        g_netAddress[130];
 ENetAddress g_netENetAddress;
 enet_uint16 g_netPort = 23513;
 
@@ -587,10 +587,8 @@ void Net_GetInitialSettings(uint8_t *pPacketBase, int32_t packetLength, uint8_t 
     }
 
     g_myNetNodeIdx                       = *pPacket++;
-    LOG_F(INFO, "Node: %d", g_myNetNodeIdx);
-
     int32_t numNodes = *pPacket++;
-    LOG_F(INFO, "Nodes on server: %d", numNodes);
+    LOG_F(INFO, "My Node: %d, Nodes on server: %d", g_myNetNodeIdx, numNodes);
     for (int i = 0; i < numNodes; i++)
     {
         int node = *pPacket++;
@@ -922,8 +920,6 @@ static void Net_SendPing(void)
     if (tics - lastPingTime >= 1000)
     {
         *pPacket++ = PACKET_TYPE_PING;
-        int j      = 1;
-
         lastPingTime = tics;
 
         for (int ALL_CLIENTS(i))
@@ -935,7 +931,6 @@ static void Net_SendPing(void)
 
 void Net_GetPing(uint8_t *pPacket)
 {
-    int j = 0;
     for (int ALL_CLIENTS(i))
         Net_GetPlayerPingFromPacket(pPacket, i);
 }
@@ -1131,7 +1126,7 @@ void Net_Initialize(bool console)
 
         if (!g_serverPeer)
         {
-            initprintf("No available peers for initiating an ENet connection.\n");
+            LOG_F(INFO, "No available peers for initiating an ENet connection.");
             Net_Deinitialize();
             Net_ResetToSinglePlayer();
             return;
@@ -1139,12 +1134,12 @@ void Net_Initialize(bool console)
 
         if (enet_host_service(g_netHost, &event, 5000) > 0 && event.type == ENET_EVENT_TYPE_CONNECT)
         {
-            initprintf("Connected to %s:%i\n", g_netAddress, g_netPort);
+            LOG_F(INFO, "Connected to %s:%i", g_netAddress, g_netPort);
             Net_SendClientInfo();  // Connection established, send our info to the server.
         }
         else
         {
-            initprintf("Could not connect to %s:%i\n", g_netAddress, g_netPort);
+            LOG_F(INFO, "Could not connect to %s:%i", g_netAddress, g_netPort);
             Net_Deinitialize();
             return;
         }
@@ -2118,7 +2113,7 @@ void Net_ParseClientData(ENetEvent &event)
 void Net_ParseServerData(ENetEvent &event)
 {
     uint8_t      *pPacket = event.packet->data;
-    int32_t const length  = event.packet->dataLength;
+    //int32_t const length  = event.packet->dataLength;
     switch (*pPacket++)
     {
         // To-Do: Handle server data packets here.
@@ -2213,6 +2208,15 @@ void Net_ServerGetPackets(void)
                 }
                 event.peer->data = (void *)(intptr_t)-1;
                 break;
+            case ENET_EVENT_TYPE_DISCONNECT_TIMEOUT:
+                if (nodeValid)
+                {
+                    OSD_Printf("%s timed out.\n", g_player[other].user_name);
+                    Net_QueuePlayerQuit(node);
+                    g_netNodes[node].peer = NULL;
+                }
+                event.peer->data = (void *)(intptr_t)-1;
+                break;
             case ENET_EVENT_TYPE_RECEIVE:
                 {
                     if (!nodeValid)
@@ -2284,12 +2288,18 @@ static void Net_ClientGetPackets(void)
         {
             case ENET_EVENT_TYPE_CONNECT: break;
             case ENET_EVENT_TYPE_DISCONNECT:
-                initprintf("Disconnected from server, reason: %s\n", event.data < (sizeof(g_disconnectReasons) / sizeof(g_disconnectReasons[0])) ? g_disconnectReasons[event.data] : "Unknown");
+                LOG_F(INFO, "Disconnected from server, reason: %s", event.data < (sizeof(g_disconnectReasons) / sizeof(g_disconnectReasons[0])) ? g_disconnectReasons[event.data] : "Unknown");
 
                 // Same as the host quitting: show the scores and go back to the menu.
                 g_netHostLeft = false;
                 Net_Disconnect(true);
                 return;
+            case ENET_EVENT_TYPE_DISCONNECT_TIMEOUT:
+                G_AddUserQuote("Connection to server timed out.");
+                g_netHostLeft = false;
+                Net_Disconnect(true);
+                return;
+
             case ENET_EVENT_TYPE_RECEIVE:
                 {
                     lastpackettime        = (int32_t)totalclock;

@@ -124,7 +124,7 @@ NETSHARED_EXTERN int32_t g_myNetNodeIdx;
 NETSHARED_EXTERN bool g_netGotInitialSettings;  // True if we got PACKET_TYPE_INIT_SETTINGS from the host.
 NETSHARED_EXTERN bool g_netDedicated;
 
-extern char g_netAddress[32];
+extern char g_netAddress[130];
 extern enet_uint16 g_netPort;
 extern ENetHost *g_netHost;
 extern ENetPeer *g_serverPeer;
