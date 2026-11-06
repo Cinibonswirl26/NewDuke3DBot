@@ -1,7 +1,7 @@
 #define NET_PREDICT_CPP_
 
 #include "duke3d.h"
-#include "oldnet.h"
+#include "net_tick.h"
 #include "net_predict.h"
 
 // Without initializing value as done here, menu sounds might be missing.

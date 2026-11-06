@@ -38,8 +38,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #define TIMERUPDATESIZ 32
 
 // Forward Declarations
-struct playerSettings_t;  // Defined in oldnet.h.
-struct tickData_t;        // Defined in oldnet.h.
+struct playerSettings_t;  // Defined in net_tick.h.
+struct tickData_t;        // Defined in net_tick.h.
 // ---------------------------------
 
 enum NetMode_t
@@ -118,6 +118,15 @@ struct netNode_t
 NETSHARED_EXTERN netNode_t g_netNodes[MAXPLAYERS];
 #define ALL_NODES(node) node = 0; node < MAXPLAYERS; node++
 
+struct votedata_t
+{
+    int32_t dmflags;
+    int8_t  starter = -1, level = -1, episode = -1;
+    int8_t  yes_votes;
+    int8_t  gametype, skill;
+};
+NETSHARED_EXTERN votedata_t vote;
+
 NETSHARED_EXTERN int g_netMode;
 NETSHARED_EXTERN int32_t g_maxPlayers;
 NETSHARED_EXTERN int32_t g_myNetNodeIdx;
@@ -130,6 +139,8 @@ extern ENetHost *g_netHost;
 extern ENetPeer *g_serverPeer;
 
 extern int quittimer;
+extern int lastpackettime;
+extern int mymaxlag, otherminlag, bufferjitter;
 
 int32_t getNodeIndexFromPeer(ENetPeer *peer);
 
@@ -159,11 +170,9 @@ void Net_CheckPlayerQuit(int i);
 
 void Net_SendLoadGame();
 
-void Net_AddUnlagTickToPacket(int *j, int playerNum, int tick);
-void Net_GetUnlagTickFromPacket(uint8_t *pPacket, int *j, int playerNum, int tick);
-void Net_AddPlayerInputToPacket(int *j, int playerNum, input_t *osyn, input_t *nsyn, const playerSettings_t *settings);
-void Net_GetPlayerInputFromPacket(uint8_t *pPacket, int *j, int playerNum, input_t *osyn, input_t *nsyn, tickData_t *tick);
-void Net_AttachQueuedSettingsToTick(tickData_t *tick, int playerNum);
+void Net_HandleInput(void);
+void Net_GetPackets(void);
+void Net_ClearFIFO(void);
 
 // Client functions
 void Net_SendPlayerName(void);

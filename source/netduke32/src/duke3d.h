@@ -714,7 +714,7 @@ enum loguru_verbosities_game
 #include "music.h"
 #include "net_predict.h"
 #include "net_shared.h"
-#include "oldnet.h"
+#include "net_tick.h"
 #include "player.h"
 #include "premap.h"
 #include "projectiles.h"

@@ -41,6 +41,9 @@ static char recbuf[180];
 int netQuitSend = 0;
 int quittimer   = 0;
 
+int lastpackettime = 0;
+int mymaxlag, otherminlag, bufferjitter = 1;
+
 // KEEPINSYNC: NetDisconnect_t in net_shared.h.
 const char* g_disconnectReasons[] = {
     "Version Mismatch",
@@ -756,7 +759,7 @@ void Net_QueuePlayerOptions(const int32_t *newWchoice)
 
 // If a settings change is queued, attach it to this tick's data for our own player and flag the input with EXTBIT_SETTINGS.
 // Must be called after the tick's input has been written, since that overwrites extbits.
-void Net_AttachQueuedSettingsToTick(tickData_t *tick, int playerNum)
+static void Net_AttachQueuedSettingsToTick(tickData_t *tick, int playerNum)
 {
     if (!s_settingsQueued)
         return;
@@ -1923,13 +1926,13 @@ void Net_WaitForPlayers()
     }
 }
 
-void Net_AddUnlagTickToPacket(int *j, int playerNum, int tick)
+static void Net_AddUnlagTickToPacket(int *j, int playerNum, int tick)
 {
     B_BUF32(&packbuf[(*j)], g_tickData[tick & (MOVEFIFOSIZ - 1)].unlagTick[playerNum]);
     (*j) += sizeof(int32_t);
 }
 
-void Net_GetUnlagTickFromPacket(uint8_t *pPacket, int *j, int playerNum, int tick)
+static void Net_GetUnlagTickFromPacket(uint8_t *pPacket, int *j, int playerNum, int tick)
 {
     if (playerNum != myconnectindex)
         g_tickData[tick & (MOVEFIFOSIZ - 1)].unlagTick[playerNum] = (int32_t)B_UNBUF32(&pPacket[*j]);
@@ -1938,7 +1941,7 @@ void Net_GetUnlagTickFromPacket(uint8_t *pPacket, int *j, int playerNum, int tic
 }
 
 // settings is this player's settings for the tick. It's only written if nsyn's extbits has EXTBIT_SETTINGS set, and is appended after the input.
-void Net_AddPlayerInputToPacket(int *j, int playerNum, input_t *osyn, input_t *nsyn, const playerSettings_t *settings)
+static void Net_AddPlayerInputToPacket(int *j, int playerNum, input_t *osyn, input_t *nsyn, const playerSettings_t *settings)
 {
     int inputFlagsPos = (*j)++;
     int extFlagsPos   = (*j)++;
@@ -1995,7 +1998,7 @@ void Net_AddPlayerInputToPacket(int *j, int playerNum, input_t *osyn, input_t *n
 }
 
 // tick is the tick data entry the input is being stored for. Its settings entry for playerNum is always overwritten.
-void Net_GetPlayerInputFromPacket(uint8_t *pPacket, int *j, int playerNum, input_t *osyn, input_t *nsyn, tickData_t *tick)
+static void Net_GetPlayerInputFromPacket(uint8_t *pPacket, int *j, int playerNum, input_t *osyn, input_t *nsyn, tickData_t *tick)
 {
     uint8_t inputFlags = pPacket[(*j)++];
     uint8_t extFlags   = pPacket[(*j)++];
@@ -2640,4 +2643,49 @@ void Net_ParsePackets()
         Net_ServerGetPackets();
     else if (g_netMode == NET_CLIENT)
         Net_ClientGetPackets();
+}
+
+void Net_GetPackets(void)
+{
+#if 1
+    if ((totalclock > quittimer) && (g_gameQuit == 1))
+    {
+        OSD_Printf("Timeout: Didn't get quit packet in time, exiting.\n");
+        G_GameExit(" ");
+        return;
+    }
+#endif
+
+    ChatPipe_Poll();
+
+    if (numplayers < 2 || g_netMode == NET_OFFLINE)
+        return;
+
+    Net_ParsePackets();
+}
+
+void Net_ClearFIFO(void)
+{
+    netInput = {};  // Clear all networked input.
+
+    Bmemset(&g_tickData, 0, sizeof(g_tickData));
+
+    Bmemset(&syncError, 0, sizeof(syncError));
+    Bmemset(&g_szfirstSyncMsg, 0, sizeof(g_szfirstSyncMsg));
+    g_foundSyncError = false;
+
+    bufferjitter = 1;
+    mymaxlag = otherminlag = 0;
+    gameTick = sendTick = predictTick = 0;
+
+    Net_InitializePrediction();
+    Net_ResetLocalSettings();  // Queued settings were meant for ticks that no longer exist.
+
+    for (int32_t i = 0; i < MAXPLAYERS; i++)
+    {
+        g_player[i].inputTick     = 0;
+        g_player[i].minLag        = 0;
+        g_player[i].lastSyncTick  = -1;
+        g_player[i].lastSpawnTick = 0;
+    }
 }

@@ -1,14 +1,14 @@
-#ifndef OLDNET_H
-#define OLDNET_H
+#ifndef NETTICK_H
+#define NETTICK_H
 
 #include "build.h"
 #include "player.h"
 #include "sync.h"
 
-#ifdef OLDNET_CPP_
-#define OLDNET_EXTERN
+#ifdef NETTICK_CPP_
+#define NETTICK_EXTERN
 #else
-#define OLDNET_EXTERN extern
+#define NETTICK_EXTERN extern
 #endif
 
 #define GAMETICK_CURRENT (gameTick & (MOVEFIFOSIZ - 1))
@@ -38,36 +38,19 @@ struct tickData_t  // Input data, sync data, etc
 
     int8_t syncData[MAX_SYNC_TYPES];  // Sync CRCs.
 };
-OLDNET_EXTERN tickData_t g_tickData[MOVEFIFOSIZ];
+NETTICK_EXTERN tickData_t g_tickData[MOVEFIFOSIZ];
 
-OLDNET_EXTERN vec3_t unlagOldPos[MAXPLAYERS]; // Old positions of players for unlag checks
-OLDNET_EXTERN int16_t unlagOldSect[MAXPLAYERS]; // Old sectors of players for unlag checks
-
-struct votedata_t
-{
-    int32_t dmflags;
-    int8_t starter = -1, level = -1, episode = -1;
-    int8_t yes_votes;
-    int8_t gametype, skill;
-};
-OLDNET_EXTERN votedata_t vote;
-
-extern int quittimer;
-extern int lastpackettime;
-extern int mymaxlag, otherminlag, bufferjitter;
+NETTICK_EXTERN vec3_t unlagOldPos[MAXPLAYERS];   // Old positions of players for unlag checks
+NETTICK_EXTERN int16_t unlagOldSect[MAXPLAYERS];  // Old sectors of players for unlag checks
 
 extern int sendTick;
 extern int gameTick;
 
-OLDNET_EXTERN input_t netInput;
+NETTICK_EXTERN input_t netInput;
 
 //OLDNET_EXTERN PredictBackup_t predictBackup[MOVEFIFOSIZ];
 
 void faketimerhandler(void);
-void Net_HandleInput(void);
-void Net_GetPackets(void);
-
-void Net_ClearFIFO(void);
 
 void Unlag_SetState(int playerNum, int state);
 

@@ -208,7 +208,7 @@
     <ClInclude Include="..\..\source\netduke32\src\names.h" />
     <ClInclude Include="..\..\source\netduke32\src\net_predict.h" />
     <ClInclude Include="..\..\source\netduke32\src\net_shared.h" />
-    <ClInclude Include="..\..\source\netduke32\src\oldnet.h" />
+    <ClInclude Include="..\..\source\netduke32\src\net_tick.h" />
     <ClInclude Include="..\..\source\netduke32\src\osdcmds.h" />
     <ClInclude Include="..\..\source\netduke32\src\osdfuncs.h" />
     <ClInclude Include="..\..\source\netduke32\src\player.h" />
@@ -252,7 +252,7 @@
     <ClCompile Include="..\..\source\netduke32\src\menus.cpp" />
     <ClCompile Include="..\..\source\netduke32\src\net_predict.cpp" />
     <ClCompile Include="..\..\source\netduke32\src\net_shared.cpp" />
-    <ClCompile Include="..\..\source\netduke32\src\oldnet.cpp" />
+    <ClCompile Include="..\..\source\netduke32\src\net_tick.cpp" />
     <ClCompile Include="..\..\source\netduke32\src\osdcmds.cpp" />
     <ClCompile Include="..\..\source\netduke32\src\osdfuncs.cpp" />
     <ClCompile Include="..\..\source\netduke32\src\player.cpp" />
