@@ -1463,6 +1463,18 @@ void Net_SendLoadGame()
     sendPacketClientOrServer(NETCHAN_CLIENTDATA, (uint8_t *)packbuf, (int)(pPacket-packbuf), ENET_PACKET_FLAG_RELIABLE);
 }
 
+// The slot and player come straight off the wire and end up in a filename, so don't trust them.
+// pPacket points just past the type byte.
+static bool Net_IsValidLoadGamePacket(const uint8_t *pPacket)
+{
+    const int slot = pPacket[0];
+    const int who  = pPacket[1];
+    return slot < (int)ARRAY_SIZE(ud.savegame) && who < MAXPLAYERS;
+}
+
+// Blocks in Net_WaitForPlayers via G_LoadPlayer, so on the server the packet must already have been relayed to the other clients
+// before this is called. Otherwise they never start loading, never become ready, and the server waits on them forever.
+// Only call with a packet that passed Net_IsValidLoadGamePacket.
 void Net_GetLoadGame(uint8_t *pPacket)
 {
     multiflag = 2;
@@ -2020,6 +2032,14 @@ void Net_GetPlayerInputFromPacket(uint8_t *pPacket, int *j, int playerNum, input
         g_netHostLeft = true;
 }
 
+// Server only. Passes a client's packet on to everyone else.
+static void Net_RelayClientData(ENetEvent &event)
+{
+    event.peer->state = ENET_PEER_STATE_DISCONNECTED;  // Don't re-send to peer who gave us this packet.
+    sendPacketToAll_NoModify(event.channelID, event.packet->data, event.packet->dataLength, ENET_PACKET_FLAG_RELIABLE);
+    event.peer->state = ENET_PEER_STATE_CONNECTED;
+}
+
 // Client data that must be relayed to other clients. (Ready status, names, votes, etc.)
 void Net_ParseClientData(ENetEvent &event)
 {
@@ -2075,16 +2095,23 @@ void Net_ParseClientData(ENetEvent &event)
             break;
 
         case PACKET_TYPE_LOAD_GAME:
-            Net_GetLoadGame(pPacket);
+            // type, slot, player, and the trailing node byte.
+            if (length >= 4 && Net_IsValidLoadGamePacket(pPacket))
+            {
+                // Relay first. Loading blocks in Net_WaitForPlayers, and the other clients have to get this before then.
+                if (g_netMode == NET_SERVER)
+                    Net_RelayClientData(event);
+
+                cancelResend = true;  // Already relayed (or invalid, in which case it shouldn't be).
+                Net_GetLoadGame(pPacket);
+            }
+            else
+                cancelResend = true;
             break;
     }
 
     if (g_netMode == NET_SERVER && !cancelResend)
-    {
-        event.peer->state = ENET_PEER_STATE_DISCONNECTED;  // Don't re-send to peer who gave us this packet.
-        sendPacketToAll_NoModify(event.channelID, event.packet->data, event.packet->dataLength, ENET_PACKET_FLAG_RELIABLE);
-        event.peer->state = ENET_PEER_STATE_CONNECTED;
-    }
+        Net_RelayClientData(event);
 }
 
 // Fraglimits, time limits, etc. from server to clients.

@@ -221,6 +221,26 @@ static void sv_postprojectileload()
 // hack
 static int different_user_map;
 
+// Called when this peer can't load the save, before it has reached either of G_LoadPlayer's Net_WaitForPlayers barriers.
+// Everyone who could load is sitting in those barriers waiting to hear from us. If we just return, they stay on the
+// "waiting for players" screen forever. So take part in both barriers (a successful load does exactly two) to let them through.
+// We're now out of step with them though, since we didn't load, so leave the game rather than carry on desynced.
+static void G_AbortMultiplayerLoad(void)
+{
+    if (numplayers < 2)
+        return;
+
+    Net_WaitForPlayers();
+    Net_WaitForPlayers();
+
+    LOG_F(ERROR, "Couldn't load the multiplayer save, so leaving the game.");
+
+    if (ud.gm & MODE_GAME)
+        Net_SendQuit();      // In a level: quit on a tick boundary so the others drop us without desyncing.
+    else
+        Net_Disconnect(false);  // Not in a level: just drop to single player at the menu.
+}
+
 int32_t G_LoadPlayer(int32_t spot)
 {
     int32_t k;
@@ -260,7 +280,12 @@ int32_t G_LoadPlayer(int32_t spot)
         fn[4] = spot + '0';
     }
 
-    if ((fil = kopen4loadfrommod(fnptr,0)) == -1) return(-1);
+    if ((fil = kopen4loadfrommod(fnptr,0)) == -1)
+    {
+        LOG_F(ERROR, "G_LoadPlayer: '%s' not found.", fnptr);
+        G_AbortMultiplayerLoad();
+        return(-1);
+    }
 
     ready2send = 0;
 
@@ -272,20 +297,24 @@ int32_t G_LoadPlayer(int32_t spot)
     if (kdfread(&bv,sizeof(bv),1,fil) != 1) goto corrupt;
     if (bv != BYTEVERSION)
     {
+        LOG_F(ERROR, "G_LoadPlayer: bad save version %d (want %d).", bv, BYTEVERSION);
         P_DoQuote(QUOTE_SAVE_BAD_VERSION,g_player[myconnectindex].ps);
         kclose(fil);
         ototalclock = (int32_t)totalclock;
         ready2send = 1;
+        G_AbortMultiplayerLoad();
         return 1;
     }
 
     if (kdfread(&nump,sizeof(nump),1,fil) != 1) goto corrupt;
     if (nump != ud.multimode)
     {
+        LOG_F(ERROR, "G_LoadPlayer: save has %d players but ud.multimode is %d.", nump, ud.multimode);
         kclose(fil);
         ototalclock = (int32_t)totalclock;
         ready2send = 1;
         P_DoQuote(QUOTE_SAVE_BAD_PLAYERS,g_player[myconnectindex].ps);
+        G_AbortMultiplayerLoad();
         return 1;
     }
     else ud.multimode = nump;
@@ -724,7 +753,15 @@ int32_t G_SavePlayer(int32_t spot)
         if (g_modDir[0] != '/')
             Bsnprintf(temp, sizeof(temp), "%s/%s", g_modDir,fnptr);
         else Bsnprintf(temp, sizeof(temp), "%s",fnptr);
-        if ((fil = fopen(temp,"wb")) == 0) return(-1);
+        if ((fil = fopen(temp,"wb")) == 0)
+        {
+            LOG_F(ERROR, "G_SavePlayer: couldn't open '%s' for writing: %s", temp, strerror(errno));
+
+            // Every peer must hit the same number of Net_WaitForPlayers barriers. The others will be waiting on the closing one below,
+            // and if we skip it nobody ever hears from us and they hang forever.
+            Net_WaitForPlayers();
+            return(-1);
+        }
     }
 
     ready2send = 0;

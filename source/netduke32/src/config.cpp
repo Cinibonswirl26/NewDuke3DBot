@@ -626,9 +626,15 @@ int32_t CONFIG_ReadSetup(void)
             struct stat st;
             SCRIPT_GetString(ud.config.scripthandle, "Setup","ModDir",&g_modDir[0]);
 
-            if (stat(g_modDir, &st) >= 0)
+            // "/" means no mod. Anything else has to be a directory that exists, otherwise we'd go on using (and saving to) a folder that isn't there.
+            if (g_modDir[0] != '/')
             {
-                if ((st.st_mode & S_IFDIR) != S_IFDIR)
+                if (stat(g_modDir, &st) < 0)
+                {
+                    LOG_F(ERROR, "Mod dir '%s' from cfg doesn't exist. Using no mod.", g_modDir);
+                    Bsprintf(g_modDir,"/");
+                }
+                else if ((st.st_mode & S_IFDIR) != S_IFDIR)
                 {
                     LOG_F(ERROR, "Invalid mod dir in cfg!");
                     Bsprintf(g_modDir,"/");
