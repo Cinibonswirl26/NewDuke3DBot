@@ -7152,21 +7152,7 @@ static void G_HandleLocalKeys(void)
 
                 G_AddUserQuote(ud.ridecule[ridiculeNum - 1]);
 
-                ch = 0;
-
-                tempbuf[ch] = PACKET_TYPE_MESSAGE;
-                tempbuf[ch+1] = 255;
-                tempbuf[ch+2] = 0;
-                Bstrcat(tempbuf+2,ud.ridecule[ridiculeNum -1]);
-
-                int packetLength = 2+strlen(ud.ridecule[ridiculeNum-1]);
-
-                if (ud.multimode > 1)
-                for (ALL_CLIENTS(ch))
-                {
-                    if (ch != myconnectindex) mmulti_sendpacket(ch,(unsigned char*)tempbuf, packetLength);
-                    if (myconnectindex != connecthead) break; //slaves in M/S mode only send to master
-                }
+                Net_SendRTSText(ridiculeNum);
 
                 pus = NUMPAGES;
                 pub = NUMPAGES;

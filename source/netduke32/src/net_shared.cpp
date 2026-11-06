@@ -942,6 +942,25 @@ void Net_GetRTS(uint8_t *pPacket)
     g_RTSPlaying = 7;
 }
 
+void Net_SendRTSText(int ridiculeNum)
+{
+    // Packet layout matches Net_EnterMessage: [0] type, [1] target (255 = everyone), [2...] text (not null terminated).
+    uint8_t *pPacket = packbuf;
+
+    *pPacket++ = PACKET_TYPE_MESSAGE;
+    *pPacket++ = 255;
+
+    size_t textLen = Bstrlen(ud.ridecule[ridiculeNum - 1]);
+    if (textLen > PACKBUFSIZ - 2)
+        textLen = PACKBUFSIZ - 2;
+
+    Bmemcpy(pPacket, ud.ridecule[ridiculeNum - 1], textLen);
+
+    int packetLength = (int)((pPacket - packbuf) + textLen);
+
+    sendPacketClientOrServer(NETCHAN_CHAT, packbuf, packetLength, ENET_PACKET_FLAG_RELIABLE);
+}
+
 void Net_Initialize(bool console)
 {
     if (g_netMode == NET_OFFLINE || g_netHost != NULL)

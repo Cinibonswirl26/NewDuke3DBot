@@ -156,6 +156,7 @@ void Net_QueuePlayerOptions(const int32_t *newWchoice = NULL);  // Queues a sett
 void Net_Disconnect(bool showScores);
 void Net_EnterMessage(void);
 void Net_SendRTS(int ridiculeNum);
+void Net_SendRTSText(int ridiculeNum);
 void Net_SendUserMapName(void);
 
 void Net_InitiateVote();
