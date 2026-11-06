@@ -132,12 +132,14 @@ void Net_Initialize(bool console);  // Handles initialization of ENet, and gathe
 void Net_Deinitialize();
 void Net_ResetToSinglePlayer();
 
-void Net_ParsePackets_New();
+void Net_ParsePackets();
 
 // Shared functions
 void Net_WaitForPlayers();
 void Net_QueuePlayerOptions(const int32_t *newWchoice = NULL);  // Queues a settings change, applied on a tick boundary on all peers.
 void Net_Disconnect(bool showScores);
+void Net_EnterMessage(void);
+void Net_SubmitMapVote(bool vote_yes);
 
 struct playerSettings_t;  // Defined in oldnet.h.
 struct tickData_t;        // Defined in oldnet.h.
@@ -153,6 +155,7 @@ void Net_SendPlayerName(void);
 
 // Server Functions
 void Net_SendNewGame(uint32_t flags);
+void Net_SendFragLimit(void);
 void Net_QueuePlayerQuit(int node);  // Puts SK_GAMEQUIT for a node's player into the tick stream. Use for any in-game disconnect, timeout or kick.
 
 #endif

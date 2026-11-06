@@ -35,6 +35,9 @@ ENetPeer *g_serverPeer = NULL;
 
 static bool g_netHostLeft = false;  // The host's SK_GAMEQUIT was parsed. Handled by Net_ClientGetPackets once it's safe to tear down ENet.
 
+static int  g_chatPlayer = -1;
+static char recbuf[180];
+
 // KEEPINSYNC: NetDisconnect_t in net_shared.h.
 const char* g_disconnectReasons[] = {
     "Version Mismatch",
@@ -54,6 +57,18 @@ int32_t getNodeIndexFromPeer(ENetPeer *peer)
     return (int32_t)(intptr_t)peer->data;
 }
 
+static int32_t getNodeIndexFromPlayerNum(int playerNum)
+{
+    for (int ALL_NODES(node))
+    {
+        if (g_netNodes[node].playerIdx == playerNum)
+            return node;
+    }
+
+    return -1;
+}
+
+
 // Find free player number. Returns -1 if none found.
 static int32_t findFreePlayerNum()
 {
@@ -71,7 +86,7 @@ static int32_t findFreePlayerNum()
 
 static void sendPacketToClient(int node, int channel, uint8_t *data, int length, ENetPacketFlag flags)
 {
-    if (data == NULL || length == 0 || length >= (int)sizeof(packbuf) || g_netNodes[node].peer == NULL || g_netMode != NET_SERVER)
+    if (node < 0 || data == NULL || length == 0 || length >= (int)sizeof(packbuf) || g_netNodes[node].peer == NULL || g_netMode != NET_SERVER)
         return;
 
     enet_peer_send(g_netNodes[node].peer, channel, enet_packet_create(data, length, flags));
@@ -754,6 +769,49 @@ void Net_SendUserMapName(void)
     }
 }
 
+static void Net_AddPlayerPingToPacket(uint8_t *&pPacket, int playerNum)
+{
+    B_BUF32(pPacket, g_player[playerNum].ping);
+    pPacket += sizeof(int32_t);
+}
+
+static void Net_GetPlayerPingFromPacket(uint8_t *&pPacket, int playerNum)
+{
+    g_player[playerNum].ping = (uint32_t)B_UNBUF32(pPacket);
+    pPacket += sizeof(int32_t);
+}
+
+static void Net_SendPing(void)
+{
+    if (g_netMode != NET_SERVER)
+        return;
+
+    static uint32_t lastPingTime;
+
+    uint32_t tics = timerGetTicks();
+
+    uint8_t *pPacket = packbuf;
+    if (tics - lastPingTime >= 1000)
+    {
+        *pPacket++ = PACKET_TYPE_PING;
+        int j      = 1;
+
+        lastPingTime = tics;
+
+        for (int ALL_CLIENTS(i))
+            Net_AddPlayerPingToPacket(pPacket, i);
+
+        sendPacketToAll(NETCHAN_SERVERDATA, packbuf, (int)(pPacket - packbuf), ENET_PACKET_FLAG_RELIABLE);
+    }
+}
+
+void Net_GetPing(uint8_t *pPacket)
+{
+    int j = 0;
+    for (int ALL_CLIENTS(i))
+        Net_GetPlayerPingFromPacket(pPacket, i);
+}
+
 void Net_Initialize(bool console)
 {
     if (g_netMode == NET_OFFLINE || g_netHost != NULL)
@@ -1148,6 +1206,44 @@ bool Net_GetCancelVote(int node, uint8_t *pPacket)
     return false;
 }
 
+
+void Net_SubmitMapVote(bool vote_yes)
+{
+    uint8_t *pPacket = packbuf;
+    *pPacket++       = PACKET_TYPE_MAP_VOTE;
+    *pPacket++       = myconnectindex;
+    *pPacket++       = vote_yes;
+
+    g_player[myconnectindex].gotvote = 1;
+    G_AddUserQuote("VOTE CAST");
+
+    sendPacketClientOrServer(NETCHAN_CLIENTDATA, packbuf, pPacket - packbuf, ENET_PACKET_FLAG_RELIABLE);
+}
+
+// Return true if we blocked a malformed vote packet.
+bool Net_GetMapVote(int node, uint8_t *pPacket)
+{
+    int32_t playerNum = *pPacket++;
+    if (playerNum != g_netNodes[node].playerIdx)
+    {
+        OSD_Printf("PACKET_TYPE_MAP_VOTE: Player index doesn't match client index!\n");
+        return true;  // Reject it.
+    }
+
+    if ((vote.starter == myconnectindex || myconnectindex == connecthead) && g_player[playerNum].gotvote == 0)
+    {
+        g_player[playerNum].gotvote = 1;
+        bool vote_yes               = pPacket++;
+        if (vote_yes)
+            vote.yes_votes++;
+
+        Bsprintf(tempbuf, "CONFIRMED VOTE FROM %s", g_player[playerNum].user_name);
+        G_AddUserQuote(tempbuf);
+    }
+
+    return false;
+}
+
 void Net_SendNewGame(uint32_t flags)
 {
     if (numplayers < 2 || g_netMode != NET_SERVER)  // Only hosts should be allowed to do this.
@@ -1188,6 +1284,196 @@ static void Net_GetNewGame(uint8_t *pPacket)
     G_NewGame(flags | NEWGAME_FROMSERVER);
 }
 
+void Net_SendFragLimit(void)
+{
+    if(g_netMode != NET_SERVER)
+        return;
+
+    uint8_t *pPacket = packbuf;
+    *pPacket++ = PACKET_TYPE_FRAGLIMIT_CHANGED;
+    *pPacket++ = ud.fraglimit;
+
+    sendPacketToAll(NETCHAN_SERVERDATA, packbuf, pPacket - packbuf, ENET_PACKET_FLAG_RELIABLE);
+}
+
+void Net_GetFragLimit(uint8_t *pPacket)
+{
+    ud.fraglimit = *pPacket++;
+}
+
+void Net_EnterMessage()
+{
+    short hitstate, i, l;
+
+    if (ud.gm & MODE_SENDTOWHOM)
+    {
+        if (g_chatPlayer != -1 || ud.multimode < 3)
+        {
+            int32_t j;
+
+            tempbuf[0] = PACKET_TYPE_MESSAGE;
+            tempbuf[1] = 0;  // Gets set to g_chatPlayer
+            tempbuf[2] = 0;
+            recbuf[0]  = 0;
+
+            if (ud.multimode < 3)
+                g_chatPlayer = 2;
+
+            if (typebuf[0] == '/' && Btoupper(typebuf[1]) == 'M' && Btoupper(typebuf[2]) == 'E')
+            {
+                char buffer[MAXCHATLEN];
+
+                i = 3, j = Bstrlen(typebuf);
+                Bstrcpy(buffer, typebuf);
+                while (i < j)
+                {
+                    typebuf[i - 3] = buffer[i];
+                    i++;
+                }
+                typebuf[i - 3] = '\0';
+                Bsprintf(recbuf, "^07* %s^07", g_player[myconnectindex].user_name);
+            }
+            else
+            {
+                Bsprintf(recbuf, "%s^07: ", g_player[myconnectindex].user_name);
+            }
+
+            Bstrcat(recbuf, typebuf);
+            j         = Bstrlen(recbuf);
+            recbuf[j] = 0;
+            Bstrcat(tempbuf + 2, recbuf);
+
+            if (g_chatPlayer >= ud.multimode)
+            {
+                ChatPipe_SendMessage(typebuf);
+                tempbuf[1] = 255;
+
+                sendPacketClientOrServer(NETCHAN_CHAT, (uint8_t *)&tempbuf[0], j + 2, ENET_PACKET_FLAG_RELIABLE);
+
+                G_AddUserQuote(recbuf);
+                quotebot += 8;
+                l = G_GameTextLen(USERQUOTE_LEFTOFFSET, OSD_StripColors(tempbuf, recbuf));
+                while (l > (ud.config.ScreenWidth - USERQUOTE_RIGHTOFFSET))
+                {
+                    l -= (ud.config.ScreenWidth - USERQUOTE_RIGHTOFFSET);
+                    quotebot += 8;
+                }
+                quotebotgoal = quotebot;
+            }
+            else if (g_chatPlayer >= 0)
+            {
+                tempbuf[1] = (char)g_chatPlayer;
+                sendPacketClientOrServer(NETCHAN_CHAT, (uint8_t *)&tempbuf[0], j + 2, ENET_PACKET_FLAG_RELIABLE);
+            }
+
+            g_chatPlayer = -1;
+            ud.gm &= ~(MODE_TYPE | MODE_SENDTOWHOM);
+        }
+        else if (g_chatPlayer == -1)
+        {
+            int32_t ypos = 50;
+            gametext(320 >> 1, ypos, "SEND MESSAGE TO...", 0, 2 + 8 + 16);
+            ypos += 8;
+
+            for (ALL_PLAYERS(i))
+            {
+                if (g_player[i].isBot)
+                    continue;
+
+                if (i == myconnectindex)
+                {
+                    minitextshade((320 >> 1) - 40 + 1, ypos + 1, "A/ENTER - ALL", 26, 0, 2 + 8 + 16);
+                    minitext((320 >> 1) - 40, ypos, "A/ENTER - ALL", 0, 2 + 8 + 16);
+                    ypos += 7;
+                }
+                else
+                {
+                    Bsprintf(buf, "      %d - %s", i + 1, g_player[i].user_name);
+                    minitextshade((320 >> 1) - 40 - 6 + 1, ypos + 1, buf, 26, 0, 2 + 8 + 16);
+                    minitext((320 >> 1) - 40 - 6, ypos, buf, 0, 2 + 8 + 16);
+                    ypos += 7;
+                }
+            }
+
+            minitextshade((320 >> 1) - 40 - 4 + 1, ypos + 1, "    ESC - Abort", 26, 0, 2 + 8 + 16);
+            minitext((320 >> 1) - 40 - 4, ypos, "    ESC - Abort", 0, 2 + 8 + 16);
+            ypos += 7;
+
+            if (ud.screen_size > 0)
+                ypos = 200 - 45;
+            else
+                ypos = 200 - 8;
+            mpgametext(ypos, typebuf, 0, 2 + 8 + 16);
+
+            if (KB_KeyWaiting())
+            {
+                i = KB_GetCh();
+
+                if (i == 'A' || i == 'a' || i == 13)
+                    g_chatPlayer = ud.multimode;
+                else if (i >= '1' || i <= (ud.multimode + '1'))
+                    g_chatPlayer = i - '1';
+                else
+                {
+                    g_chatPlayer = ud.multimode;
+                    if (i == 27)
+                    {
+                        ud.gm &= ~(MODE_TYPE | MODE_SENDTOWHOM);
+                        g_chatPlayer = -1;
+                    }
+                    else
+                        typebuf[0] = 0;
+                }
+
+                KB_ClearKeyDown(sc_1);
+                KB_ClearKeyDown(sc_2);
+                KB_ClearKeyDown(sc_3);
+                KB_ClearKeyDown(sc_4);
+                KB_ClearKeyDown(sc_5);
+                KB_ClearKeyDown(sc_6);
+                KB_ClearKeyDown(sc_7);
+                KB_ClearKeyDown(sc_8);
+                KB_ClearKeyDown(sc_A);
+                KB_ClearKeyDown(sc_Escape);
+                KB_ClearKeyDown(sc_Enter);
+            }
+        }
+    }
+    else
+    {
+        int32_t ypos;
+        if (ud.screen_size > 1)
+            ypos = 200 - 45;
+        else
+            ypos = 200 - 8;
+
+        if (xdim >= 640 && ydim >= 480)
+            ypos = scale(ypos, ydim, 200);
+        hitstate = Net_EnterText(320 >> 1, ypos, typebuf, MAXCHATLEN, 1);
+
+        if (hitstate == 1)
+        {
+            KB_ClearKeyDown(sc_Enter);
+            if (Bstrlen(typebuf) == 0)
+            {
+                ud.gm &= ~(MODE_TYPE | MODE_SENDTOWHOM);
+                return;
+            }
+            if (ud.automsg)
+            {
+                if (SHIFTS_IS_PRESSED)
+                    g_chatPlayer = -1;
+                else
+                    g_chatPlayer = ud.multimode;
+            }
+            ud.gm |= MODE_SENDTOWHOM;
+        }
+        else if (hitstate == -1)
+            ud.gm &= ~(MODE_TYPE | MODE_SENDTOWHOM);
+        else
+            pub = NUMPAGES;
+    }
+}
 
 void Net_WaitForPlayers()
 {
@@ -1479,6 +1765,10 @@ void Net_ParseClientData(ENetEvent &event)
         case PACKET_TYPE_MAP_VOTE_CANCEL:
             cancelResend = Net_GetCancelVote(node, pPacket);
             break;
+
+        case PACKET_TYPE_MAP_VOTE:
+            cancelResend = Net_GetMapVote(node, pPacket);
+            break;
     }
 
     if (g_netMode == NET_SERVER && !cancelResend)
@@ -1486,6 +1776,77 @@ void Net_ParseClientData(ENetEvent &event)
         event.peer->state = ENET_PEER_STATE_DISCONNECTED;  // Don't re-send to peer who gave us this packet.
         sendPacketToAll_NoModify(event.channelID, event.packet->data, event.packet->dataLength, ENET_PACKET_FLAG_RELIABLE);
         event.peer->state = ENET_PEER_STATE_CONNECTED;
+    }
+}
+
+// Fraglimits, time limits, etc. from server to clients.
+void Net_ParseServerData(ENetEvent &event)
+{
+    uint8_t      *pPacket = event.packet->data;
+    int32_t const length  = event.packet->dataLength;
+    switch (*pPacket++)
+    {
+        // To-Do: Handle server data packets here.
+        case PACKET_TYPE_PING:
+            Net_GetPing(pPacket);
+            break;
+        case PACKET_TYPE_FRAGLIMIT_CHANGED:
+            Net_GetFragLimit(pPacket);
+            break;
+    }
+}
+
+void Net_ParseChat(ENetEvent &event)
+{
+    // Packet layout: [0] PACKET_TYPE_MESSAGE, [1] target player (255 = everyone), [2...] text (not null terminated).
+    uint8_t      *pData  = event.packet->data;
+    int32_t const length = event.packet->dataLength;
+
+    if (length < 2)
+        return;
+
+    uint8_t *pPacket = pData;
+
+    switch (*pPacket++)
+    {
+        case PACKET_TYPE_MESSAGE:
+            {
+                // pPacket now points at the target byte, and the text starts at pPacket + 1.
+                const int target = pPacket[0];
+
+                // Clients should only send to server.
+                if (g_netMode == NET_SERVER)
+                {
+                    if (target == 255)
+                    {
+                        //Master re-transmits message to all others
+                        event.peer->state = ENET_PEER_STATE_DISCONNECTED;  // Don't re-send to peer who gave us this packet.
+                        sendPacketToAll(NETCHAN_CHAT, pData, length, ENET_PACKET_FLAG_RELIABLE);
+                        event.peer->state = ENET_PEER_STATE_CONNECTED;
+                    }
+                    else if (target != myconnectindex)
+                    {
+                        //Master re-transmits message not intended for master
+                        int node = getNodeIndexFromPlayerNum(target);
+                        if(node > -1)
+                            sendPacketToClient(node, NETCHAN_CHAT, pData, length, ENET_PACKET_FLAG_RELIABLE);
+                        break;
+                    }
+                }
+
+                // The text isn't null terminated on the wire, so copy exactly what was sent.
+                int32_t textLen = length - 2;
+                if (textLen > (int32_t)sizeof(recbuf) - 1)
+                    textLen = (int32_t)sizeof(recbuf) - 1;
+                Bmemcpy(recbuf, pPacket + 1, textLen);
+                recbuf[textLen] = 0;
+
+                G_AddUserQuote(recbuf);
+                S_PlaySound(EXITMENUSOUND);
+
+                pus = NUMPAGES;
+                pub = NUMPAGES;
+            }
     }
 }
 
@@ -1565,8 +1926,13 @@ void Net_ServerGetPackets(void)
                     {
                         Net_ParseClientData(event);
                     }
+                    else if (event.channelID == NETCHAN_CHAT)
+                    {
+                        Net_ParseChat(event);
+                    }
 
                     enet_packet_destroy(event.packet);
+                    g_player[other].ping = (event.peer->lastRoundTripTime + event.peer->roundTripTime) / 2;
                     break;
                 }
             case ENET_EVENT_TYPE_NONE: break;
@@ -1648,13 +2014,6 @@ static void Net_ClientGetPackets(void)
                                     Net_GetNewGame(pPacket);
                                     break;
                                 }
-                            case PACKET_TYPE_FRAGLIMIT_CHANGED:
-                                {
-                                    ud.fraglimit = pPacket[1];
-                                    Bsprintf(tempbuf, "FRAGLIMIT CHANGED TO %d", ud.fraglimit);
-                                    G_AddUserQuote(tempbuf);
-                                    break;
-                                }
                             case PACKET_TYPE_EOL:
                                 {
                                     ud.gm           = MODE_EOL;
@@ -1668,6 +2027,14 @@ static void Net_ClientGetPackets(void)
                     else if (event.channelID == NETCHAN_CLIENTDATA)
                     {
                         Net_ParseClientData(event);
+                    }
+                    else if (event.channelID == NETCHAN_SERVERDATA)
+                    {
+                        Net_ParseServerData(event);
+                    }
+                    else if (event.channelID == NETCHAN_CHAT)
+                    {
+                        Net_ParseChat(event);
                     }
 
                     enet_packet_destroy(event.packet);
@@ -1847,10 +2214,13 @@ void Net_HandleInput(void)
     }
 }
 
-void Net_ParsePackets_New()
+void Net_ParsePackets()
 {
     if ((g_netMode == NET_OFFLINE) || (g_netHost == NULL))
         return;
+
+    // Send periodic ping data to clients to measure latency.
+    Net_SendPing();
 
     // Pull in packets.
     enet_host_service(g_netHost, NULL, 0);

@@ -6962,18 +6962,7 @@ static void G_HandleVoteKeys(void)
             if(vote_yes)
                 vote.yes_votes++;
 
-            tempbuf[0] = PACKET_TYPE_MAP_VOTE;
-            tempbuf[1] = myconnectindex;
-            tempbuf[2] = vote_yes;
-            
-            player->gotvote = 1;
-            G_AddUserQuote("VOTE CAST");
-
-            for (ALL_CLIENTS(i))
-            {
-                if (i != myconnectindex) mmulti_sendpacket(i, (unsigned char*)tempbuf, 3);
-                if (myconnectindex != connecthead) break; //slaves in M/S mode only send to master
-            }
+            Net_SubmitMapVote(vote_yes);
     
             KB_ClearKeyDown(sc_F1);
             KB_ClearKeyDown(sc_F2);

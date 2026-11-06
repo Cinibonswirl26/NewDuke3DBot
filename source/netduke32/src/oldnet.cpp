@@ -13,66 +13,7 @@ int mymaxlag, otherminlag, bufferjitter = 1;
 int sendTick;
 int gameTick;
 
-static int g_chatPlayer = -1;
-static char recbuf[180];
-
 extern char *rtsptr; // game.c
-
-int pingTime;
-
-static void Net_AddPingTimeToPacket(int* j)
-{
-    B_BUF32(&packbuf[(*j)], pingTime);
-    (*j) += sizeof(int32_t);
-}
-
-static void Net_GetPingTimeFromPacket(int* j)
-{
-    pingTime = (int32_t)B_UNBUF32(&packbuf[(*j)]);
-    (*j) += sizeof(int32_t);
-}
-
-static void Net_AddPlayerPingToPacket(int* j, int playerNum)
-{
-    B_BUF32(&packbuf[(*j)], g_player[playerNum].ping);
-    (*j) += sizeof(int32_t);
-}
-
-static void Net_GetPlayerPingFromPacket(int* j, int playerNum)
-{
-    g_player[playerNum].ping = (uint32_t)B_UNBUF32(&packbuf[(*j)]);
-    (*j) += sizeof(int32_t);
-}
-
-static void Net_SendPing(void)
-{
-    if (myconnectindex != connecthead)
-        return;
-
-    static uint32_t lastPingTime;
-
-    uint32_t tics = timerGetTicks();
-    if (tics - lastPingTime >= 1000)
-    {
-        packbuf[0] = PACKET_TYPE_PING;
-        int j = 1;
-
-        lastPingTime = pingTime = tics;
-        Net_AddPingTimeToPacket(&j);
-
-        int i;
-        for (ALL_CLIENTS(i))
-        {
-            Net_AddPlayerPingToPacket(&j, i);
-        }
-
-        for (ALL_CLIENTS(i))
-        {
-            if (i != myconnectindex)
-                mmulti_sendpacket(i, (unsigned char*)packbuf, j);
-        }
-    }
-}
 
 void Net_GetPackets(void)
 {
@@ -90,21 +31,18 @@ void Net_GetPackets(void)
     if (numplayers < 2 || g_netMode == NET_OFFLINE)
         return;
 
-    //Net_SendPing();
     Net_ParsePackets();
 }
 
 void faketimerhandler(void) { };
 
-void Net_ParsePackets(void)
+void Net_ParsePackets_Old(void)
 {
     int i, j;
     int other;
     int packbufleng;
 
     input_t *osyn, *nsyn;
-   
-    Net_ParsePackets_New();
 
 #if 0
     while ((packbufleng = mmulti_getpacket(&other, (unsigned char*)packbuf)) > 0)
@@ -134,83 +72,12 @@ void Net_ParsePackets(void)
             {
                 break;
             }
-            case PACKET_TYPE_PING:
-            {
-                j = 1;
-                if (myconnectindex == connecthead) // We're the master, recieving from the client
-                {
-                    Net_GetPingTimeFromPacket(&j);
-                    uint32_t tics = timerGetTicks();
-                    g_player[other].ping = tics - pingTime;
-                }
-                else
-                {
-                    Net_GetPingTimeFromPacket(&j);
-                    for (ALL_CLIENTS(i))
-                    {
-                        Net_GetPlayerPingFromPacket(&j, i);
-                    }
-
-                    // Send ping time we got from master back to it, to calculate how long it took.
-                    j = 1;
-                    Net_AddPingTimeToPacket(&j);
-                    mmulti_sendpacket(connecthead, (unsigned char*)packbuf, j);
-                }
-                break;
-            }
-            case PACKET_TYPE_MESSAGE:
-            {
-                //slaves in M/S mode only send to master
-                if (myconnectindex == connecthead)
-                {
-                    if (packbuf[1] == 255)
-                    {
-                        //Master re-transmits message to all others
-                        for (ALL_CLIENTS(i))
-                            if (i != other)
-                                mmulti_sendpacket(i, (unsigned char*)packbuf, packbufleng);
-                    }
-                    else if (((int)packbuf[1]) != myconnectindex)
-                    {
-                        //Master re-transmits message not intended for master
-                        mmulti_sendpacket((int)packbuf[1], (unsigned char*)packbuf, packbufleng);
-                        break;
-                    }
-                }
-
-                Bstrcpy(recbuf, packbuf + 2);
-                recbuf[packbufleng - 2] = 0;
-
-                G_AddUserQuote(recbuf);
-                S_PlaySound(EXITMENUSOUND);
-
-                pus = NUMPAGES;
-                pub = NUMPAGES;
-
-                break;
-            }
-            
-
+           
             // ****** Re-transmittable packets ******
             default:
             {
                 switch (packbuf[0])
                 {
-                    case PACKET_TYPE_VERSION:
-                    {
-                        if (packbuf[2] != (char)atoi(VERSION))
-                        {
-                            LOG_F(ERROR, "Player has version %d, expecting %d", packbuf[2], (char)atoi(VERSION));
-                            G_GameExit("You cannot play with different versions of NetDuke32!");
-                        }
-                        if (packbuf[3] != (char)BYTEVERSION)
-                        {
-                            LOG_F(ERROR, "Player has version %d, expecting %d (%d, %d, %d)", packbuf[3], BYTEVERSION, BYTEVERSION_NETDUKE32, PLUTOPAK, VOLUMEONE);
-                            G_GameExit("You cannot play Duke with different versions!");
-                        }
-
-                        break;
-                    }
                     case PACKET_TYPE_RTS:
                     {
                         if (rts_numlumps == 0)
@@ -222,11 +89,6 @@ void Net_ParsePackets(void)
                         rtsptr = (char*)RTS_GetSound(packbuf[1] - 1);
                         FX_Play3D(rtsptr, RTS_SoundLength(packbuf[1] - 1), FX_ONESHOT, 0, 0, 1, 255, fix16_one, -packbuf[1]);
                         g_RTSPlaying = 7;
-                        break;
-                    }
-                    case PACKET_TYPE_MENU_LEVEL_QUIT:
-                    {
-                        G_GameExit("Game aborted from menu; disconnected.");
                         break;
                     }
                     case PACKET_TYPE_USER_MAP:
@@ -247,26 +109,6 @@ void Net_ParsePackets(void)
                         if (ud.m_level_number == 7 && ud.m_volume_number == 0 && boardfilename[0] == 0)
                             ud.m_level_number = 0;
 
-                        break;
-                    }
-                    case PACKET_TYPE_MAP_VOTE:
-                    {
-                        int32_t playerNum = packbuf[1];
-                        if ((myconnectindex == connecthead) && playerNum != other)
-                        {
-                            OSD_Printf("PACKET_TYPE_MAP_VOTE: Player index doesn't match client index!\n");
-                            playerNum = packbuf[1] = other; // Sanitize before re-transmit.
-                        }
-
-                        if ((vote.starter == myconnectindex || myconnectindex == connecthead) && g_player[playerNum].gotvote == 0)
-                        {
-                            g_player[playerNum].gotvote = 1;
-                            if (packbuf[2])
-                                vote.yes_votes++;
-
-                            Bsprintf(tempbuf, "CONFIRMED VOTE FROM %s", g_player[playerNum].user_name);
-                            G_AddUserQuote(tempbuf);
-                        }
                         break;
                     }
                     case PACKET_TYPE_LOAD_GAME:
@@ -326,42 +168,6 @@ void Net_SendQuit(void)
         G_GameExit("Timed out.");
 }
 
-void Net_SendVersion(void)
-{
-    int i;
-
-    if (numplayers < 2) return;
-
-    buf[0] = PACKET_TYPE_VERSION;
-    buf[1] = myconnectindex;
-    buf[2] = (char)atoi(s_buildRev);
-    buf[3] = BYTEVERSION;
-
-    for (ALL_CLIENTS(i))
-    {
-        if (i != myconnectindex) mmulti_sendpacket(i, (unsigned char*)&buf[0],4);
-        if (myconnectindex != connecthead) break; //slaves in M/S mode only send to master
-    }
-
-    Net_WaitForPlayers();
-}
-
-void Net_SendFragLimit(void)
-{
-    if (myconnectindex != connecthead)
-        return;
-
-    packbuf[0] = PACKET_TYPE_FRAGLIMIT_CHANGED;
-    packbuf[1] = ud.fraglimit;
-
-    int32_t i;
-    for (ALL_CLIENTS(i))
-    {
-        if (i != myconnectindex) mmulti_sendpacket(i, (unsigned char*)packbuf, 2);
-        if (myconnectindex != connecthead) break; //slaves in M/S mode only send to master
-    }
-}
-
 void Net_EndOfLevel(bool secret)
 {
     if (/*(myconnectindex != connecthead) ||*/ oldnet_predicting)
@@ -405,167 +211,6 @@ void Net_EndOfLevel(bool secret)
         if (myconnectindex != connecthead) break; //slaves in M/S mode only send to master
     }
 #endif
-}
-
-void Net_EnterMessage(void)
-{
-    short ch, hitstate, i, j, l;
-
-    if (ud.gm & MODE_SENDTOWHOM)
-    {
-        if (g_chatPlayer != -1 || ud.multimode < 3)
-        {
-            tempbuf[0] = PACKET_TYPE_MESSAGE;
-            tempbuf[2] = 0;
-            recbuf[0]  = 0;
-
-            if (ud.multimode < 3)
-                g_chatPlayer = 2;
-
-            if (typebuf[0] == '/' && Btoupper(typebuf[1]) == 'M' && Btoupper(typebuf[2]) == 'E')
-            {
-                i = 3, j = Bstrlen(typebuf);
-                Bstrcpy(tempbuf,typebuf);
-                while (i < j)
-                {
-                    typebuf[i-3] = tempbuf[i];
-                    i++;
-                }
-                typebuf[i-3] = '\0';
-                Bsprintf(recbuf, "^07* %s^07", g_player[myconnectindex].user_name);
-            }
-            else
-            {
-                Bsprintf(recbuf, "%s^07: ", g_player[myconnectindex].user_name);
-            }
-
-            Bstrcat(recbuf,typebuf);
-            j = Bstrlen(recbuf);
-            recbuf[j] = 0;
-            Bstrcat(tempbuf+2,recbuf);
-
-            if (g_chatPlayer >= ud.multimode)
-            {
-                ChatPipe_SendMessage(typebuf);
-                tempbuf[1] = 255;
-
-                for (ALL_CLIENTS(ch))
-                {
-                    if (ch != myconnectindex) mmulti_sendpacket(ch, (unsigned char*)tempbuf,j+2);
-                    if (myconnectindex != connecthead) break; //slaves in M/S mode only send to master
-                }
-
-                G_AddUserQuote(recbuf);
-                quotebot += 8;
-                l = G_GameTextLen(USERQUOTE_LEFTOFFSET,OSD_StripColors(tempbuf,recbuf));
-                while (l > (ud.config.ScreenWidth - USERQUOTE_RIGHTOFFSET))
-                {
-                    l -= (ud.config.ScreenWidth - USERQUOTE_RIGHTOFFSET);
-                    quotebot += 8;
-                }
-                quotebotgoal = quotebot;
-            }
-            else if (g_chatPlayer >= 0)
-            {
-                tempbuf[1] = (char)g_chatPlayer;
-                if (myconnectindex != connecthead)
-                    g_chatPlayer = connecthead;
-                mmulti_sendpacket(g_chatPlayer, (unsigned char*)tempbuf,j+2);
-            }
-
-            g_chatPlayer = -1;
-            ud.gm &= ~(MODE_TYPE|MODE_SENDTOWHOM);
-        }
-        else if (g_chatPlayer == -1)
-        {
-            j = 50;
-            gametext(320>>1,j,"SEND MESSAGE TO...",0,2+8+16);
-            j += 8;
-            for (ALL_CLIENTS(i))
-            {
-                if (i == myconnectindex)
-                {
-                    minitextshade((320>>1)-40+1,j+1,"A/ENTER - ALL",26,0,2+8+16);
-                    minitext((320>>1)-40,j,"A/ENTER - ALL",0,2+8+16);
-                    j += 7;
-                }
-                else
-                {
-                    Bsprintf(buf,"      %d - %s",i+1,g_player[i].user_name);
-                    minitextshade((320>>1)-40-6+1,j+1,buf,26,0,2+8+16);
-                    minitext((320>>1)-40-6,j,buf,0,2+8+16);
-                    j += 7;
-                }
-            }
-            minitextshade((320>>1)-40-4+1,j+1,"    ESC - Abort",26,0,2+8+16);
-            minitext((320>>1)-40-4,j,"    ESC - Abort",0,2+8+16);
-            j += 7;
-
-            if (ud.screen_size > 0) j = 200-45;
-            else j = 200-8;
-            mpgametext(j,typebuf,0,2+8+16);
-
-            if (KB_KeyWaiting())
-            {
-                i = KB_GetCh();
-
-                if (i == 'A' || i == 'a' || i == 13)
-                    g_chatPlayer = ud.multimode;
-                else if (i >= '1' || i <= (ud.multimode + '1'))
-                    g_chatPlayer = i - '1';
-                else
-                {
-                    g_chatPlayer = ud.multimode;
-                    if (i == 27)
-                    {
-                        ud.gm &= ~(MODE_TYPE|MODE_SENDTOWHOM);
-                        g_chatPlayer = -1;
-                    }
-                    else
-                        typebuf[0] = 0;
-                }
-
-                KB_ClearKeyDown(sc_1);
-                KB_ClearKeyDown(sc_2);
-                KB_ClearKeyDown(sc_3);
-                KB_ClearKeyDown(sc_4);
-                KB_ClearKeyDown(sc_5);
-                KB_ClearKeyDown(sc_6);
-                KB_ClearKeyDown(sc_7);
-                KB_ClearKeyDown(sc_8);
-                KB_ClearKeyDown(sc_A);
-                KB_ClearKeyDown(sc_Escape);
-                KB_ClearKeyDown(sc_Enter);
-            }
-        }
-    }
-    else
-    {
-        if (ud.screen_size > 1) j = 200-45;
-        else j = 200-8;
-        if (xdim >= 640 && ydim >= 480)
-            j = scale(j,ydim,200);
-        hitstate = Net_EnterText(320>>1,j,typebuf,120,1);
-
-        if (hitstate == 1)
-        {
-            KB_ClearKeyDown(sc_Enter);
-            if (Bstrlen(typebuf) == 0)
-            {
-                ud.gm &= ~(MODE_TYPE|MODE_SENDTOWHOM);
-                return;
-            }
-            if (ud.automsg)
-            {
-                if (SHIFTS_IS_PRESSED) g_chatPlayer = -1;
-                else g_chatPlayer = ud.multimode;
-            }
-            ud.gm |= MODE_SENDTOWHOM;
-        }
-        else if (hitstate == -1)
-            ud.gm &= ~(MODE_TYPE|MODE_SENDTOWHOM);
-        else pub = NUMPAGES;
-    }
 }
 
 void Net_ClearFIFO(void)

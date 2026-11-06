@@ -66,16 +66,12 @@ OLDNET_EXTERN input_t netInput;
 void faketimerhandler(void);
 void Net_HandleInput(void);
 void Net_GetPackets(void);
-void Net_ParsePackets(void);
 void Net_SendQuit(void);
 void Net_ResetLocalSettings(void);                    // Drops any queued settings changes. Called when the tick FIFO is cleared.
 void Net_ApplyPlayerSettings(int playerNum, const playerSettings_t &settings);  // Called by the simulation.
-void Net_SendVersion(void);
-void Net_SendFragLimit(void);
 void Net_SendPlayerName(void);
 void Net_SendUserMapName(void);
 void Net_EndOfLevel(bool secret);
-void Net_EnterMessage(void);
 
 void Net_InitiateVote();
 void Net_CancelVote();
