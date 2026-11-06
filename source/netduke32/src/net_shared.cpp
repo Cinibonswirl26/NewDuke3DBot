@@ -199,92 +199,6 @@ void Net_QueuePlayerQuit(int node)
     LOG_F(INFO, "Player %d (node %d) left. Queued SK_GAMEQUIT for tick %d.", playerNum, node, tickNum);
 }
 
-static void Net_ServerShutdown()
-{
-    ENetEvent event;
-    if (g_netMode != NET_SERVER || !g_netHost)
-        return;
-
-    for (int ALL_NODES(p))
-    {
-        if (g_netNodes[p].peer)
-        {
-            bool bDisconnectStatus = false;
-            enet_peer_disconnect_later(g_netNodes[p].peer, DISC_SERVER_QUIT);
-            if (enet_host_service(g_netHost, &event, 3000) > 0)
-            {
-                switch (event.type)
-                {
-                    case ENET_EVENT_TYPE_DISCONNECT: bDisconnectStatus = true; break;
-                    default: break;
-                }
-            }
-
-            if (!bDisconnectStatus)
-                enet_peer_reset(g_netNodes[p].peer);
-
-            g_netNodes[p].peer    = NULL;
-            g_netGotInitialSettings = false;
-        }
-    }
-}
-
-static void Net_ClientShutdown()
-{
-    ENetEvent event;
-    if (g_netMode != NET_CLIENT || !g_netHost || !g_serverPeer)
-        return;
-
-    bool bDisconnectStatus = false;
-    enet_peer_disconnect_later(g_serverPeer, DISC_CLIENT_QUIT);
-    if (enet_host_service(g_netHost, &event, 3000) > 0)
-    {
-        switch (event.type)
-        {
-            case ENET_EVENT_TYPE_DISCONNECT: bDisconnectStatus = true; break;
-            default: break;
-        }
-    }
-
-    if (!bDisconnectStatus)
-        enet_peer_reset(g_serverPeer);
-
-    g_serverPeer = NULL;
-}
-
-void Net_Deinitialize()
-{
-    if (g_netMode == NET_OFFLINE)
-        return;
-
-    if (g_netMode == NET_SERVER)
-        Net_ServerShutdown();
-    else if (g_netMode == NET_CLIENT)
-        Net_ClientShutdown();
-
-    enet_host_destroy(g_netHost);
-    enet_deinitialize();
-
-    g_netHost = NULL;
-    g_netMode = NET_OFFLINE;
-}
-
-void Net_ResetToSinglePlayer()
-{
-    numplayers = ud.multimode = playerswhenstarted = g_maxPlayers = 1;
-    myconnectindex = screenpeek = connecthead = 0;
-    g_netGotInitialSettings                   = 0;
-    g_netMode                                 = NET_OFFLINE;
-
-    const bool wasInLevel = (ud.gm & MODE_GAME) != 0;   // must be read before G_BackToMenu overwrites ud.gm
-    G_BackToMenu();
-    if (wasInLevel)
-    {
-        ud.gm      = MODE_DEMO;   // same as "Quit to Title"
-        ready2send = 0;           // otherwise G_PlaybackDemo returns immediately
-    }
-}
-
 // Asks every connected peer to disconnect, and gives ENet a moment to actually put it on the wire.
 // enet_peer_disconnect_later (rather than enet_peer_disconnect) lets packets that are already queued go out first.
 // That matters: our own SK_GAMEQUIT input, or the host's final master packet carrying the quit tick, may still be waiting to be sent.
@@ -328,6 +242,72 @@ static void Net_DisconnectPeersAndWait(enet_uint32 reason, uint32_t timeoutMs)
             if (event.type == ENET_EVENT_TYPE_RECEIVE)
                 enet_packet_destroy(event.packet);
         }
+    }
+}
+
+// Both shutdowns wait on peer *state*, not on a DISCONNECT event. A peer that never finished connecting (or was already reset)
+// never produces that event, so waiting for one just burns the whole timeout. The helper returns as soon as no peer is active.
+static void Net_ServerShutdown()
+{
+    if (g_netMode != NET_SERVER || !g_netHost)
+        return;
+
+    Net_DisconnectPeersAndWait(DISC_SERVER_QUIT, 3000);
+
+    // Anyone who didn't acknowledge in time gets dropped.
+    for (size_t i = 0; i < g_netHost->peerCount; ++i)
+        if (g_netHost->peers[i].state != ENET_PEER_STATE_DISCONNECTED)
+            enet_peer_reset(&g_netHost->peers[i]);
+
+    for (int ALL_NODES(p))
+        g_netNodes[p].peer = NULL;
+
+    g_netGotInitialSettings = false;
+}
+
+static void Net_ClientShutdown()
+{
+    if (g_netMode != NET_CLIENT || !g_netHost || !g_serverPeer)
+        return;
+
+    Net_DisconnectPeersAndWait(DISC_CLIENT_QUIT, 3000);
+
+    if (g_serverPeer->state != ENET_PEER_STATE_DISCONNECTED)
+        enet_peer_reset(g_serverPeer);
+
+    g_serverPeer = NULL;
+}
+
+void Net_Deinitialize()
+{
+    if (g_netMode == NET_OFFLINE)
+        return;
+
+    if (g_netMode == NET_SERVER)
+        Net_ServerShutdown();
+    else if (g_netMode == NET_CLIENT)
+        Net_ClientShutdown();
+
+    enet_host_destroy(g_netHost);
+    enet_deinitialize();
+
+    g_netHost = NULL;
+    g_netMode = NET_OFFLINE;
+}
+
+void Net_ResetToSinglePlayer()
+{
+    numplayers = ud.multimode = playerswhenstarted = g_maxPlayers = 1;
+    myconnectindex = screenpeek = connecthead = 0;
+    g_netGotInitialSettings                   = 0;
+    g_netMode                                 = NET_OFFLINE;
+
+    const bool wasInLevel = (ud.gm & MODE_GAME) != 0;   // must be read before G_BackToMenu overwrites ud.gm
+    G_BackToMenu();
+    if (wasInLevel)
+    {
+        ud.gm      = MODE_DEMO;   // same as "Quit to Title"
+        ready2send = 0;           // otherwise G_PlaybackDemo returns immediately
     }
 }
 
@@ -1119,20 +1099,98 @@ void Net_Initialize(bool console)
             videoNextPage();
         }
         g_netHost = enet_host_create(NULL, 1, NETCHAN_MAX, 0, 0);
-        enet_address_set_host(&g_netENetAddress, g_netAddress);
+        if (g_netHost == NULL)
+        {
+            LOG_F(ERROR, "Couldn't create an ENet host for the connection.");
+            enet_deinitialize();
+            Net_ResetToSinglePlayer();
+            return;
+        }
+
+        if (enet_address_set_host(&g_netENetAddress, g_netAddress) != 0)
+        {
+            LOG_F(ERROR, "Couldn't resolve host '%s'.", g_netAddress);
+            Net_Deinitialize();
+            Net_ResetToSinglePlayer();
+            return;
+        }
         g_netENetAddress.port = g_netPort;
 
-        g_serverPeer = enet_host_connect(g_netHost, &g_netENetAddress, NETCHAN_MAX, 0);
+        // The host might still be starting up, so keep trying for a while instead of giving up after one attempt.
+        // ENet retransmits the connect request itself, but with exponential backoff, so a host that comes up late in a long
+        // wait can still be missed. A fresh attempt every couple of seconds catches it much sooner.
+        const uint32_t connectAttemptMs = 2000;   // How long each attempt gets.
+        const uint32_t connectTotalMs   = 20000;  // How long we keep trying overall.
+        const uint32_t connectStart     = timerGetTicks();
 
-        if (!g_serverPeer)
+        bool connected = false;
+        bool cancelled = false;
+
+        for (int attempt = 1; !connected && !cancelled && (uint32_t)(timerGetTicks() - connectStart) < connectTotalMs; attempt++)
         {
-            LOG_F(INFO, "No available peers for initiating an ENet connection.");
+            if (!console)
+            {
+                Bsprintf(tempbuf, "Connecting to %s:%u (attempt %d, ESC to cancel)", g_netAddress, g_netPort, attempt);
+                G_DrawScreenWithText(LOADSCREEN, "Network Game", NULL, tempbuf);
+                videoNextPage();
+            }
+
+            g_serverPeer = enet_host_connect(g_netHost, &g_netENetAddress, NETCHAN_MAX, 0);
+
+            if (!g_serverPeer)
+            {
+                LOG_F(INFO, "No available peers for initiating an ENet connection.");
+                Net_Deinitialize();
+                Net_ResetToSinglePlayer();
+                return;
+            }
+
+            const uint32_t attemptStart = timerGetTicks();
+
+            // Service in short slices so the window stays responsive and the attempt can be cancelled.
+            while (!connected && !cancelled && (uint32_t)(timerGetTicks() - attemptStart) < connectAttemptMs)
+            {
+                handleevents();
+                if (quitevent)
+                {
+                    Net_ClientShutdown();
+                    G_Shutdown();
+                }
+                if (!console && KB_KeyPressed(sc_Escape))
+                {
+                    cancelled = true;
+                    break;
+                }
+
+                const int result = enet_host_service(g_netHost, &event, 100);
+                if (result < 0)
+                    break;  // Socket error. This attempt is dead.
+
+                if (result > 0)
+                {
+                    if (event.type == ENET_EVENT_TYPE_CONNECT)
+                        connected = true;
+                    else if (event.type == ENET_EVENT_TYPE_DISCONNECT || event.type == ENET_EVENT_TYPE_DISCONNECT_TIMEOUT)
+                        break;  // Refused or timed out. This attempt is dead.
+                    else if (event.type == ENET_EVENT_TYPE_RECEIVE)
+                        enet_packet_destroy(event.packet);
+                }
+            }
+
+            // Throw a failed attempt away so the next one starts clean (we only have the one peer slot).
+            if (!connected && g_serverPeer->state != ENET_PEER_STATE_DISCONNECTED)
+                enet_peer_reset(g_serverPeer);
+        }
+
+        if (cancelled)
+        {
+            LOG_F(INFO, "Connection to %s:%i cancelled.", g_netAddress, g_netPort);
             Net_Deinitialize();
             Net_ResetToSinglePlayer();
             return;
         }
 
-        if (enet_host_service(g_netHost, &event, 5000) > 0 && event.type == ENET_EVENT_TYPE_CONNECT)
+        if (connected)
         {
             LOG_F(INFO, "Connected to %s:%i", g_netAddress, g_netPort);
             Net_SendClientInfo();  // Connection established, send our info to the server.
@@ -1175,7 +1233,15 @@ void Net_Initialize(bool console)
                     case ENET_EVENT_TYPE_CONNECT:
                         break;
                     case ENET_EVENT_TYPE_DISCONNECT:
-                        initprintf("Lost connection to server, reason: %s\n", g_disconnectReasons[event.data]);
+                        // event.data comes from the other end, so don't index with it unchecked.
+                        initprintf("Lost connection to server, reason: %s\n", event.data < (sizeof(g_disconnectReasons) / sizeof(g_disconnectReasons[0])) ? g_disconnectReasons[event.data] : "Unknown");
+                        Net_Deinitialize();
+                        Net_ResetToSinglePlayer();
+                        bWaitServer = false;
+                        return;
+                    case ENET_EVENT_TYPE_DISCONNECT_TIMEOUT:
+                        // Connected, but the server went quiet before sending its settings. Without this the loop just spins on a dead peer forever.
+                        initprintf("Lost connection to server: timed out waiting for its settings.\n");
                         Net_Deinitialize();
                         Net_ResetToSinglePlayer();
                         bWaitServer = false;
