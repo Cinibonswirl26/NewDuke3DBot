@@ -403,9 +403,9 @@ static void Net_GetWeaponChoiceFromPacket(uint8_t *&pPacket, int playerNum)
         g_player[playerNum].wchoice[i] = *pPacket++;
 }
 
-static void Net_AddPlayerNameToPacket(uint8_t *pPacketStart, uint8_t *&pCurrentPos, int playerNum)
+static void Net_AddPlayerNameToPacket(uint8_t *pPacketBase, uint8_t *&pCurrentPos, int playerNum)
 {
-    ptrdiff_t bytesUsed       = pCurrentPos - pPacketStart;
+    ptrdiff_t bytesUsed       = pCurrentPos - pPacketBase;
     ptrdiff_t packetRemaining = PACKBUFSIZ - bytesUsed;
 
     // Is there even room for a single character and a null terminator?
@@ -424,30 +424,85 @@ static void Net_AddPlayerNameToPacket(uint8_t *pPacketStart, uint8_t *&pCurrentP
     pCurrentPos += actualBytesWritten + 1;
 }
 
-static void Net_GetPlayerNameFromPacket(uint8_t *pPacketStart, uint8_t *&pCurrentPos, int playerNum)
+// packetLength is the number of valid bytes in the received packet (from ENet's dataLength, minus any trailer the caller doesn't want read).
+// It must NOT be PACKBUFSIZ: received packets are only as big as the sender made them.
+static void Net_GetPlayerNameFromPacket(uint8_t *pPacketBase, int32_t packetLength, uint8_t *&pCurrentPos, int playerNum)
 {
     // Calculate exactly how far we are into the packet
-    ptrdiff_t bytesUsed       = pCurrentPos - pPacketStart;
-    ptrdiff_t packetRemaining = PACKBUFSIZ - bytesUsed;
+    ptrdiff_t bytesUsed       = pCurrentPos - pPacketBase;
+    ptrdiff_t packetRemaining = (ptrdiff_t)packetLength - bytesUsed;
 
     // Have we already exceeded the packet boundaries?
     if (packetRemaining <= 0)
         return;
 
+    // Find the end of the string without ever looking past the packet, even if the terminator is missing.
+    size_t len = 0;
+    while ((ptrdiff_t)len < packetRemaining && pCurrentPos[len] != 0)
+        len++;
+
     size_t maxTargetStorage = sizeof(g_player[0].user_name);
+    size_t copyLen          = (len < maxTargetStorage - 1) ? len : (maxTargetStorage - 1);
 
-    // "%.*s" stops snprintf from scanning past the PACKBUFSIZ boundary even if the incoming network packet is missing a null terminator.
-    int result = Bsnprintf(g_player[playerNum].user_name, maxTargetStorage, "%.*s", (int)packetRemaining, (char *)pCurrentPos);
+    Bmemcpy(g_player[playerNum].user_name, pCurrentPos, copyLen);
+    g_player[playerNum].user_name[copyLen] = 0;
 
-    // Account for standard snprintf return value.
-    size_t actualBytesRead = (result >= (int)maxTargetStorage) ? (maxTargetStorage - 1) : (size_t)result;
+    // Advance past the whole string on the wire (even if we truncated it) + the null terminator, but never past the end of the packet.
+    pCurrentPos += len;
+    if ((ptrdiff_t)len < packetRemaining)
+        pCurrentPos++;
+}
 
-    // If the packet was cut off mid-string on the wire, clamp to remaining packet size.
-    if (actualBytesRead >= (size_t)packetRemaining)
-        actualBytesRead = (size_t)packetRemaining - 1;
+// Writes boardfilename as a null terminated string. Never writes past the end of packbuf.
+// Reserves 1 byte at the end, since sendPacketToAll appends the node byte to NETCHAN_CLIENTDATA packets.
+static void Net_AddBoardFileNameToPacket(uint8_t *pPacketBase, uint8_t *&pCurrentPos)
+{
+    ptrdiff_t bytesUsed       = pCurrentPos - pPacketBase;
+    ptrdiff_t packetRemaining = (PACKBUFSIZ - 1) - bytesUsed;
+
+    // Not even room for the null terminator.
+    if (packetRemaining < 1)
+        return;
+
+    // We can only write up to the board filename size OR the remaining packet size, whichever is smaller
+    size_t maxWrite = (sizeof(boardfilename) < (size_t)packetRemaining) ? sizeof(boardfilename) : (size_t)packetRemaining;
+
+    // Always null terminates, even on truncation (maxWrite >= 1).
+    int result = Bsnprintf((char *)pCurrentPos, maxWrite, "%s", boardfilename);
+
+    // Clamp to physical bytes written if truncation occurred
+    size_t actualBytesWritten = (result >= (int)maxWrite) ? (maxWrite - 1) : (size_t)result;
 
     // Advance past the written string data + the null terminator
-    pCurrentPos += actualBytesRead + 1;
+    pCurrentPos += actualBytesWritten + 1;
+}
+
+// Reads a null terminated string from the packet into pDest, without ever reading past packetLength bytes from pPacketStart.
+// A string with no terminator inside the packet is truncated at the packet end.
+// packetLength is the number of valid bytes in the received packet (see Net_GetPlayerNameFromPacket).
+static void Net_GetBoardFileNameFromPacket(uint8_t *pPacketBase, int32_t packetLength, uint8_t *&pCurrentPos, char *pDest, size_t destSize)
+{
+    pDest[0] = 0;
+
+    ptrdiff_t bytesUsed       = pCurrentPos - pPacketBase;
+    ptrdiff_t packetRemaining = (ptrdiff_t)packetLength - bytesUsed;
+
+    // Have we already exceeded the packet boundaries?
+    if (packetRemaining <= 0)
+        return;
+
+    size_t len = 0;
+    while ((ptrdiff_t)len < packetRemaining && pCurrentPos[len] != 0)
+        len++;
+
+    size_t copyLen = (len < destSize - 1) ? len : (destSize - 1);
+    Bmemcpy(pDest, pCurrentPos, copyLen);
+    pDest[copyLen] = 0;
+
+    // Skip the whole string on the wire (even if we truncated it) plus the terminator, but never past the end.
+    pCurrentPos += len;
+    if ((ptrdiff_t)len < packetRemaining)
+        pCurrentPos++;
 }
 
 void Net_SendInitialSettings(int nodeIndex)
@@ -497,7 +552,7 @@ void Net_SendInitialSettings(int nodeIndex)
     sendPacketToClient(nodeIndex, NETCHAN_CONNECTINFO, packbuf, pPacket - packbuf, ENET_PACKET_FLAG_RELIABLE);
 }
 
-void Net_GetInitialSettings(uint8_t *pPacketBase, uint8_t *pPacket)
+void Net_GetInitialSettings(uint8_t *pPacketBase, int32_t packetLength, uint8_t *pPacket)
 {
     numplayers         = *pPacket++;
     ud.multimode       = *pPacket++;
@@ -520,7 +575,7 @@ void Net_GetInitialSettings(uint8_t *pPacketBase, uint8_t *pPacket)
         G_MaybeAllocPlayer(i);
         Net_GetPlayerOptionsFromPacket(pPacket, i);
         Net_GetWeaponChoiceFromPacket(pPacket, i);
-        Net_GetPlayerNameFromPacket(pPacketBase, pPacket, i);
+        Net_GetPlayerNameFromPacket(pPacketBase, packetLength, pPacket, i);
         g_player[i].connected = *pPacket++;
     }
 
@@ -570,7 +625,7 @@ static void Net_SendClientInfo()
     sendPacketToServer(NETCHAN_CONNECTINFO, packbuf, pPacket - packbuf, ENET_PACKET_FLAG_RELIABLE);
 }
 
-static void Net_GetClientInfo(uint8_t *packetBase, uint8_t *pPacket, int nodeIndex)
+static void Net_GetClientInfo(uint8_t *packetBase, int32_t packetLength, uint8_t *pPacket, int nodeIndex)
 {
     if (!g_netNodes[nodeIndex].peer || g_netMode != NET_SERVER)
         return;
@@ -598,7 +653,7 @@ static void Net_GetClientInfo(uint8_t *packetBase, uint8_t *pPacket, int nodeInd
         G_MaybeAllocPlayer(playerNum);
         Net_GetPlayerOptionsFromPacket(pPacket, playerNum);
         Net_GetWeaponChoiceFromPacket(pPacket, playerNum);
-        Net_GetPlayerNameFromPacket(packetBase, pPacket, playerNum);
+        Net_GetPlayerNameFromPacket(packetBase, packetLength, pPacket, playerNum);
         g_player[playerNum].connected = true;
         g_player[playerNum].isBot     = false;
         g_player[playerNum].ps->team  = g_player[playerNum].pteam;
@@ -742,31 +797,51 @@ static void Net_GetSettingsFromPacket(uint8_t *pPacket, int *j, playerSettings_t
 
 void Net_SendUserMapName(void)
 {
-    return; // Temporarily disabled until I can implement this in ENet.
+    // Anyone can set the user map (the host from the menu, clients when calling a vote). The server relays it to everyone else.
+    // An empty name means "no user map" and is also how a peer reports that it doesn't have the map.
+    if (g_netMode == NET_OFFLINE)
+        return;
 
-    if (numplayers > 1)
+    Bcorrectfilename(boardfilename, 0);
+
+    uint8_t *pPacket = packbuf;
+    *pPacket++       = PACKET_TYPE_USER_MAP;
+
+    Net_AddBoardFileNameToPacket(packbuf, pPacket);
+
+    sendPacketClientOrServer(NETCHAN_CLIENTDATA, packbuf, (int)(pPacket - packbuf), ENET_PACKET_FLAG_RELIABLE);
+}
+
+// Returns true if the server shouldn't relay this packet.
+static bool Net_GetUserMap(uint8_t *pPacketBase, int32_t packetLength, uint8_t *&pPacket)
+{
+    char name[sizeof(boardfilename)];
+    Net_GetBoardFileNameFromPacket(pPacketBase, packetLength, pPacket, name, sizeof(name));
+
+    Bstrcpy(boardfilename, name);
+    Bcorrectfilename(boardfilename, 0);
+
+    bool cleared = false;
+
+    if (boardfilename[0] != 0)
     {
-        int j;
-        int ch;
-
-        packbuf[0] = PACKET_TYPE_USER_MAP;
-        packbuf[1] = 0;
-
-        Bcorrectfilename(boardfilename, 0);
-
-        j                  = Bstrlen(boardfilename);
-        boardfilename[j++] = 0;
-        Bstrcat((char *)packbuf + 1, boardfilename);
-
-
-        for (ALL_CLIENTS(ch))
+        int fil;
+        if ((fil = kopen4loadfrommod(boardfilename, 0)) < 0)
         {
-            if (ch != myconnectindex)
-                mmulti_sendpacket(ch, (unsigned char *)packbuf, j);
-            if (myconnectindex != connecthead)
-                break;  //slaves in M/S mode only send to master
+            // We don't have this map. Clear it, and tell everyone it's unavailable.
+            Bmemset(boardfilename, 0, sizeof(boardfilename));
+            Net_SendUserMapName();
+            cleared = true;
         }
+        else
+            kclose(fil);
     }
+
+    if (ud.m_level_number == 7 && ud.m_volume_number == 0 && boardfilename[0] == 0)
+        ud.m_level_number = 0;
+
+    // If the server cleared it, it already told everyone (including the sender). Relaying the original would undo that.
+    return cleared && g_netMode == NET_SERVER;
 }
 
 static void Net_AddPlayerPingToPacket(uint8_t *&pPacket, int playerNum)
@@ -810,6 +885,30 @@ void Net_GetPing(uint8_t *pPacket)
     int j = 0;
     for (int ALL_CLIENTS(i))
         Net_GetPlayerPingFromPacket(pPacket, i);
+}
+
+void Net_SendRTS(int ridiculeNum)
+{
+    uint8_t *pPacket = packbuf;
+    *pPacket++ = PACKET_TYPE_RTS;
+    *pPacket++ = ridiculeNum;
+
+    sendPacketClientOrServer(NETCHAN_CLIENTDATA, packbuf, (int)(pPacket - packbuf), ENET_PACKET_FLAG_RELIABLE);
+}
+
+void Net_GetRTS(uint8_t *pPacket)
+{
+    if (rts_numlumps == 0)
+        return;
+
+    if (ud.config.SoundToggle == 0 || ud.lockout == 1 || ud.config.FXDevice < 0 || !(ud.config.VoiceToggle & 4))
+        return;
+
+    int ridiculeNum = (*pPacket++);
+
+    rtsptr = (char *)RTS_GetSound(ridiculeNum - 1);
+    FX_Play3D(rtsptr, RTS_SoundLength(ridiculeNum - 1), FX_ONESHOT, 0, 0, 1, 255, fix16_one, -ridiculeNum);
+    g_RTSPlaying = 7;
 }
 
 void Net_Initialize(bool console)
@@ -934,7 +1033,7 @@ void Net_Initialize(bool console)
                                     {
                                         case PACKET_TYPE_CLIENT_INFO:
                                             {
-                                                Net_GetClientInfo(event.packet->data, pPacket, node);
+                                                Net_GetClientInfo(event.packet->data, (int32_t)event.packet->dataLength, pPacket, node);
                                                 break;
                                             }
                                     }
@@ -1043,7 +1142,7 @@ void Net_Initialize(bool console)
                                 {
                                     case PACKET_TYPE_INIT_SETTINGS:
                                         {
-                                            Net_GetInitialSettings(event.packet->data, pPacket);
+                                            Net_GetInitialSettings(event.packet->data, (int32_t)event.packet->dataLength, pPacket);
                                             bWaitServer = false;
                                             break;
                                         }
@@ -1084,7 +1183,7 @@ void Net_SendPlayerName(void)
 }
 
 // Returns true if we blocked the name.
-bool Net_GetPlayerName(int node, uint8_t *pPacketBase, uint8_t *&pPacket)
+bool Net_GetPlayerName(int node, uint8_t *pPacketBase, int32_t packetLength, uint8_t *&pPacket)
 {
     int playerNum = *pPacket++;
 
@@ -1094,7 +1193,7 @@ bool Net_GetPlayerName(int node, uint8_t *pPacketBase, uint8_t *&pPacket)
         return true;
     }
 
-    Net_GetPlayerNameFromPacket(pPacketBase, pPacket, playerNum);
+    Net_GetPlayerNameFromPacket(pPacketBase, packetLength, pPacket, playerNum);
 
     LOG_F(INFO, "Player %d's name is now %s", playerNum, g_player[playerNum].user_name);
 
@@ -1750,9 +1849,14 @@ void Net_ParseClientData(ENetEvent &event)
                 break;
             }
 
+        case PACKET_TYPE_USER_MAP:
+            // length - 1: the last byte of the packet is the node index, not part of the map name.
+            cancelResend = Net_GetUserMap(event.packet->data, length - 1, pPacket);
+            break;
+
         case PACKET_TYPE_PLAYER_NAME:
             // Todo: Validate player index and node index, if they don't match, cancel retransmit and ignore the packet.
-            cancelResend = Net_GetPlayerName(node, event.packet->data, pPacket);
+            cancelResend = Net_GetPlayerName(node, event.packet->data, length - 1, pPacket);  // length - 1: the last byte is the node index.
             break;
 
         // PACKET_TYPE_PLAYER_OPTIONS and PACKET_TYPE_WEAPON_CHOICE no longer travel as standalone packets.
@@ -1768,6 +1872,10 @@ void Net_ParseClientData(ENetEvent &event)
 
         case PACKET_TYPE_MAP_VOTE:
             cancelResend = Net_GetMapVote(node, pPacket);
+            break;
+
+        case PACKET_TYPE_RTS:
+            Net_GetRTS(pPacket);
             break;
     }
 

@@ -85,8 +85,6 @@ enum DukePacket_t
     PACKET_TYPE_NEW_GAME,
     PACKET_TYPE_RTS,
     PACKET_TYPE_MENU_LEVEL_QUIT,
-    PACKET_TYPE_WEAPON_CHOICE,
-    PACKET_TYPE_PLAYER_OPTIONS,
     PACKET_TYPE_PLAYER_NAME,
     PACKET_TYPE_INIT_SETTINGS,
 
@@ -140,6 +138,7 @@ void Net_QueuePlayerOptions(const int32_t *newWchoice = NULL);  // Queues a sett
 void Net_Disconnect(bool showScores);
 void Net_EnterMessage(void);
 void Net_SubmitMapVote(bool vote_yes);
+void Net_SendRTS(int ridiculeNum);
 
 struct playerSettings_t;  // Defined in oldnet.h.
 struct tickData_t;        // Defined in oldnet.h.

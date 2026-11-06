@@ -149,6 +149,7 @@ extern char currentboardfilename[BMAX_PATH];
 extern int32_t MAXCACHE1DSIZE;
 extern int32_t playerswhenstarted;
 extern int32_t r_pr_defaultlights;
+extern char *rtsptr;  // game.c
 
 // Forward declarations
 const char* G_DefaultRtsFile(void);

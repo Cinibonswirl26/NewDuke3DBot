@@ -7185,14 +7185,7 @@ static void G_HandleLocalKeys(void)
 
                     if (ud.multimode > 1)
                     {
-                        tempbuf[0] = PACKET_TYPE_RTS;
-                        tempbuf[1] = ridiculeNum;
-
-                        for (ALL_CLIENTS(ch))
-                        {
-                            if (ch != myconnectindex) mmulti_sendpacket(ch,(unsigned char*)tempbuf,2);
-                            if (myconnectindex != connecthead) break; //slaves in M/S mode only send to master
-                        }
+                        Net_SendRTS(ridiculeNum);
                     }
 
                     pus = NUMPAGES;

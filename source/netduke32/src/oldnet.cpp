@@ -13,8 +13,6 @@ int mymaxlag, otherminlag, bufferjitter = 1;
 int sendTick;
 int gameTick;
 
-extern char *rtsptr; // game.c
-
 void Net_GetPackets(void)
 {
 #if 1
@@ -38,12 +36,6 @@ void faketimerhandler(void) { };
 
 void Net_ParsePackets_Old(void)
 {
-    int i, j;
-    int other;
-    int packbufleng;
-
-    input_t *osyn, *nsyn;
-
 #if 0
     while ((packbufleng = mmulti_getpacket(&other, (unsigned char*)packbuf)) > 0)
     {
@@ -61,36 +53,11 @@ void Net_ParsePackets_Old(void)
 
         switch (packbuf[0])
         {
-            // ****** Base master/slave packets ******
-            
-            
-
-            // ****** Misc packets ******
-            
-            
-            case PACKET_TYPE_NULL_PACKET:
-            {
-                break;
-            }
-           
             // ****** Re-transmittable packets ******
             default:
             {
                 switch (packbuf[0])
                 {
-                    case PACKET_TYPE_RTS:
-                    {
-                        if (rts_numlumps == 0)
-                            continue;
-
-                        if (ud.config.SoundToggle == 0 || ud.lockout == 1 || ud.config.FXDevice < 0 || !(ud.config.VoiceToggle & 4))
-                            break;
-
-                        rtsptr = (char*)RTS_GetSound(packbuf[1] - 1);
-                        FX_Play3D(rtsptr, RTS_SoundLength(packbuf[1] - 1), FX_ONESHOT, 0, 0, 1, 255, fix16_one, -packbuf[1]);
-                        g_RTSPlaying = 7;
-                        break;
-                    }
                     case PACKET_TYPE_USER_MAP:
                     {
                         Bstrcpy(boardfilename, packbuf + 1);
