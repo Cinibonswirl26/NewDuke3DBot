@@ -156,11 +156,12 @@ static void Net_CloseNode(int node)
     if (node < 0 || node >= MAXPLAYERS)
         return;
 
-    int playerIdx = g_netNodes[node].playerIdx;
-    g_player[playerIdx].connected = 0;
-
+    // A node that never sent its client info has no player (playerIdx is still 0, which is the host), so leave players alone.
     if (g_netNodes[node].gotInfo)
+    {
+        g_player[g_netNodes[node].playerIdx].connected = 0;
         numplayers--;
+    }
 
     g_netNodes[node].peer = NULL;
 }
@@ -676,7 +677,7 @@ static void Net_GetClientInfo(uint8_t *packetBase, int32_t packetLength, uint8_t
         int32_t playerNum = findFreePlayerNum();
         if (playerNum == -1)
         {
-            initprintf("ERROR: Couldn't find free slot for client!\n");
+            LOG_F(ERROR, "Couldn't find free slot for client!");
             enet_peer_disconnect_now(g_netNodes[nodeIndex].peer, DISC_SERVER_FULL);
             return;
         }
@@ -699,24 +700,24 @@ static void Net_GetClientInfo(uint8_t *packetBase, int32_t packetLength, uint8_t
     char    serverRevision = (char)atoi(s_buildRev);
     if (clientRevision != serverRevision)
     {
-        initprintf("%s: Client revision mismatch! Got %d, expected %d.\n", g_player[firstPlayer].user_name, clientRevision, serverRevision);
+        LOG_F(WARNING, "%s: Client revision mismatch! Got %d, expected %d.", g_player[firstPlayer].user_name, clientRevision, serverRevision);
         enet_peer_disconnect_now(g_netNodes[nodeIndex].peer, DISC_VERSION_MISMATCH);
         return;
     }
     else if (clientByteVer != BYTEVERSION)
     {
-        initprintf("%s: Game version mismatch! Got %d, expected %d.\n", g_player[firstPlayer].user_name, clientByteVer, BYTEVERSION);
+        LOG_F(WARNING, "%s: Game version mismatch! Got %d, expected %d.", g_player[firstPlayer].user_name, clientByteVer, BYTEVERSION);
         enet_peer_disconnect_now(g_netNodes[nodeIndex].peer, DISC_VERSION_MISMATCH);
         return;
     }
     else if ((numplayers + localPlayers) > g_maxPlayers)
     {
-        initprintf("%s: Client tried to connect with too many local players! Maximum is %d\n", g_player[firstPlayer].user_name, g_maxPlayers);
+        LOG_F(WARNING, "%s: Client tried to connect with too many local players! Maximum is %d", g_player[firstPlayer].user_name, g_maxPlayers);
         enet_peer_disconnect_now(g_netNodes[nodeIndex].peer, DISC_SERVER_FULL);
         return;
     }
 
-    initprintf("%s: connected with %d local players!\n", g_player[firstPlayer].user_name, 1);
+    LOG_F(INFO, "%s: connected with %d local players!", g_player[firstPlayer].user_name, 1);
 
     numplayers += localPlayers;
     if (numplayers > ud.multimode)  // If we have more players than bots
@@ -978,11 +979,11 @@ void Net_Initialize(bool console)
 
     if (enet_initialize() != 0)
     {
-        initprintf("An error occurred while initializing ENet.\n");
+        LOG_F(ERROR, "An error occurred while initializing ENet.");
         return;
     }
 
-    initprintf("Gathering players...\n");
+    LOG_F(INFO, "Gathering players...");
 
     if (g_netMode == NET_SERVER)
     {
@@ -994,7 +995,7 @@ void Net_Initialize(bool console)
         g_netHost             = enet_host_create(&g_netENetAddress, MAXPLAYERS, NETCHAN_MAX, 0, 0);
         if (!g_netHost)
         {
-            initprintf("An error occurred while trying to create an ENet server host.\n");
+            LOG_F(ERROR, "An error occurred while trying to create an ENet server host.");
             Net_Deinitialize();
             return;
         }
@@ -1034,7 +1035,7 @@ void Net_Initialize(bool console)
                                 char ipaddr[32];
 
                                 enet_address_get_host_ip(&event.peer->address, ipaddr, sizeof(ipaddr));
-                                initprintf("Client connected: %s:%u\n", ipaddr, event.peer->address.port);
+                                LOG_F(INFO, "Client connected: %s:%u", ipaddr, event.peer->address.port);
                                 event.peer->data = (void *)(intptr_t)-1;
 
                                 // NOTE: Maybe move peer out of g_netNodes, find free node via seeking through peer data.
@@ -1051,7 +1052,7 @@ void Net_Initialize(bool console)
                                 else
                                 {
                                     enet_peer_disconnect_now(event.peer, DISC_SERVER_FULL);
-                                    initprintf("Server is full, disconnecting client: %s:%u\n", ipaddr, event.peer->address.port);
+                                    LOG_F(WARNING, "Server is full, disconnecting client: %s:%u", ipaddr, event.peer->address.port);
                                 }
                                 break;
                             }
@@ -1059,7 +1060,7 @@ void Net_Initialize(bool console)
                             {
                                 char ipaddr[32];
                                 enet_address_get_host_ip(&event.peer->address, ipaddr, sizeof(ipaddr));
-                                initprintf("Client disconnected: %s:%u\n", ipaddr, event.peer->address.port);
+                                LOG_F(INFO, "Client disconnected: %s:%u", ipaddr, event.peer->address.port);
 
                                 int32_t const node = getNodeIndexFromPeer(event.peer);
                                 if (node != -1)
@@ -1096,7 +1097,7 @@ void Net_Initialize(bool console)
                 }
             }
 
-            initprintf("All clients connected\n");
+            LOG_F(INFO, "All clients connected");
 
             //DukeBot_InitializeAll();
 
@@ -1114,7 +1115,7 @@ void Net_Initialize(bool console)
     {
         ENetEvent event;
         sprintf(tempbuf, "Connecting to %s:%u", g_netAddress, g_netPort);
-        initprintf("%s\n", tempbuf);
+        LOG_F(INFO, "%s", tempbuf);
         if (!console)
         {
             G_DrawScreenWithText(LOADSCREEN, "Network Game", NULL, tempbuf);
@@ -1141,7 +1142,10 @@ void Net_Initialize(bool console)
         // The host might still be starting up, so keep trying for a while instead of giving up after one attempt.
         // ENet retransmits the connect request itself, but with exponential backoff, so a host that comes up late in a long
         // wait can still be missed. A fresh attempt every couple of seconds catches it much sooner.
-        const uint32_t connectAttemptMs = 2000;   // How long each attempt gets.
+        // Don't make this short. Abandoning an attempt whose handshake is merely slow (long distance, packet loss) is harmful:
+        // the host may have completed it, and a late reply to the abandoned attempt can then be mistaken for the reply to the
+        // next one. ENet ends a truly dead attempt on its own with a DISCONNECT event, so this is only a backstop.
+        const uint32_t connectAttemptMs = 8000;   // How long each attempt gets.
         const uint32_t connectTotalMs   = 20000;  // How long we keep trying overall.
         const uint32_t connectStart     = timerGetTicks();
 
@@ -1200,8 +1204,14 @@ void Net_Initialize(bool console)
             }
 
             // Throw a failed attempt away so the next one starts clean (we only have the one peer slot).
+            // Tell the server too (best effort), otherwise a handshake it already completed lingers there as a ghost peer
+            // that holds a node until it times out.
             if (!connected && g_serverPeer->state != ENET_PEER_STATE_DISCONNECTED)
-                enet_peer_reset(g_serverPeer);
+            {
+                enet_peer_disconnect_now(g_serverPeer, DISC_CLIENT_QUIT);
+                if (g_serverPeer->state != ENET_PEER_STATE_DISCONNECTED)
+                    enet_peer_reset(g_serverPeer);
+            }
         }
 
         if (cancelled)
@@ -1256,14 +1266,14 @@ void Net_Initialize(bool console)
                         break;
                     case ENET_EVENT_TYPE_DISCONNECT:
                         // event.data comes from the other end, so don't index with it unchecked.
-                        initprintf("Lost connection to server, reason: %s\n", event.data < (sizeof(g_disconnectReasons) / sizeof(g_disconnectReasons[0])) ? g_disconnectReasons[event.data] : "Unknown");
+                        LOG_F(INFO, "Lost connection to server, reason: %s", event.data < (sizeof(g_disconnectReasons) / sizeof(g_disconnectReasons[0])) ? g_disconnectReasons[event.data] : "Unknown");
                         Net_Deinitialize();
                         Net_ResetToSinglePlayer();
                         bWaitServer = false;
                         return;
                     case ENET_EVENT_TYPE_DISCONNECT_TIMEOUT:
                         // Connected, but the server went quiet before sending its settings. Without this the loop just spins on a dead peer forever.
-                        initprintf("Lost connection to server: timed out waiting for its settings.\n");
+                        LOG_F(INFO, "Lost connection to server: timed out waiting for its settings.");
                         Net_Deinitialize();
                         Net_ResetToSinglePlayer();
                         bWaitServer = false;
@@ -1293,7 +1303,7 @@ void Net_Initialize(bool console)
         }
 
         enet_host_service(g_netHost, NULL, 0);
-        initprintf("Successfully connected to server\n");
+        LOG_F(INFO, "Successfully connected to server");
     }
 }
 
@@ -2476,7 +2486,7 @@ static void Net_ClientGetPackets(void)
                     if (g_netHostLeft)
                     {
                         g_netHostLeft = false;
-                        initprintf("Host has terminated the game.\n");
+                        LOG_F(INFO, "Host has terminated the game.");
                         Net_Disconnect(true);  // Disconnects, shows the scores, and returns to the main menu.
                         return;
                     }
