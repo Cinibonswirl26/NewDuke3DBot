@@ -8321,8 +8321,8 @@ static int G_EndOfLevel(void)
     {
         G_CloseDemoWrite();
 
-        if (p.player_par > 0 && (p.player_par < ud.playerbest || ud.playerbest < 0) && ud.display_bonus_screen == 1)
-            CONFIG_SetMapBestTime(g_loadedMapHack.md4, p.player_par);
+        if (ud.level_time > 0 && (ud.level_time < ud.playerbest || ud.playerbest < 0) && ud.display_bonus_screen == 1)
+            CONFIG_SetMapBestTime(g_loadedMapHack.md4, ud.level_time);
 
         if (ud.display_bonus_screen == 1)
         {
@@ -9448,6 +9448,123 @@ static int G_MoveLoop()
     return 0;
 }
 
+static void G_HandleLevelTimer()
+{
+    ud.level_time++;
+
+    if (!GTFLAGS(GAMETYPE_COOP))
+    {
+        int real_timelimit = ud.timelimit * (REALGAMETICSPERSEC * 60);
+        if (!ud.limit_hit && (ud.timelimit > 0) && (ud.level_time >= real_timelimit))
+        {
+            ud.limit_hit = 1;
+            ud.winner    = -1;
+            S_PlaySound(PIPEBOMB_EXPLODE);
+            // Won't work in dedicated servers in the future, keep note of this.
+            // Timebeforeexit really should be moved to userdefs like player_par -> ud.level_time was.
+            g_player[0].ps->timebeforeexit = GAMETICSPERSEC * 8;
+
+            if (GTFLAGS(GAMETYPE_TDM))
+            {
+                int  winning_team          = -1;
+                int  max_frags             = -999999;
+                bool is_tie                = false;
+                int  populated_teams_count = 0;
+
+                for (int32_t team = 0; team < numTeams; team++)
+                {
+                    // Is this team populated?
+                    int32_t numTeamMembers = 0;
+                    for (int ALL_PLAYERS(pNum))
+                    {
+                        auto const plr = &g_player[pNum];
+
+                        if (plr->pteam == team)
+                            numTeamMembers++;
+                    }
+
+                    if (numTeamMembers > 0)  // Yes
+                    {
+                        populated_teams_count++;
+                        int total_frags = teams[team].frags - teams[team].suicides;
+
+                        // If this is the first populated team, or they beat the current max
+                        if (populated_teams_count == 1 || total_frags > max_frags)
+                        {
+                            max_frags    = total_frags;
+                            winning_team = team;
+                            is_tie       = false;  // New clear winner
+                        }
+                        // If they tie with the current max score
+                        else if (total_frags == max_frags)
+                        {
+                            is_tie = true;
+                        }
+                    }
+                }
+
+                if (!is_tie)
+                {
+                    ud.winner = winning_team;
+
+                    // Flash the screens of the winners.
+                    for(int ALL_PLAYERS(pNum))
+                    {
+                        if (g_player[pNum].pteam == ud.winner)
+                            P_PalFrom(g_player[pNum].ps, 48, 64, 64, 64);
+                    }
+                }
+                else
+                {
+                    Bsprintf(tempbuf, "^02Draw Game!");
+                    G_AddUserQuote(tempbuf);
+                }
+
+            }
+            else
+            {
+                int  winning_player     = -1;
+                int  max_frags          = -999999;
+                bool is_tie             = false;
+                int  players_processed  = 0;
+                for (int ALL_PLAYERS(pNum))
+                {
+                    auto const plr = &g_player[pNum];
+                    players_processed++;
+
+                    int total_frags = plr->ps->frag - plr->ps->fraggedself;
+                    if (players_processed == 1 || (total_frags > max_frags))
+                    {
+                        max_frags      = total_frags;
+                        winning_player = pNum;
+                        is_tie         = false;
+                    }
+                    else if (total_frags == max_frags)
+                    {
+                        is_tie = true;
+                    }
+                }
+
+                if (!is_tie)
+                {
+                    ud.winner = winning_player;
+
+                    // Flash the winner's screen.
+                    P_PalFrom(g_player[ud.winner].ps, 48, 64, 64, 64);
+
+                    Bsprintf(tempbuf, "^08%s ^08wins!", &g_player[ud.winner].user_name[0]);
+                    G_AddUserQuote(tempbuf);
+                }
+                else
+                {
+                    Bsprintf(tempbuf, "^02Draw Game!");
+                    G_AddUserQuote(tempbuf);
+                }
+            }
+        }
+    }
+}
+
 static int G_DoMoveThings(void)
 {
     int i, j;
@@ -9595,7 +9712,10 @@ static int G_DoMoveThings(void)
     }
 
     if (ud.pause_on == 0)
+    {
+        G_HandleLevelTimer(); // [JM]
         G_MoveWorld();
+    }
 
     // G_DoWorldSim() -------------------------
 

@@ -676,7 +676,6 @@ static void P_ResetStatus(int snum)
     p->q16horizoff      = 0;
     p->bobcounter       = 0;
     p->on_ground        = 0;
-    p->player_par       = 0;
     p->return_to_center = 9;
     p->airleft          = 15*26;
     p->rapid_fire_hold  = 0;
@@ -1853,6 +1852,7 @@ int G_EnterLevel(int g)
     g_globalRandom = 0;
 
     ud.last_level = ud.level_number+1;
+    ud.level_time = 0; // [JM]
 
     G_BackupInterpolations();
 

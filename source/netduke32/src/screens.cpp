@@ -304,7 +304,7 @@ static int32_t G_PrintTime_ClockPad(void)
     int32_t clockpad = 2;
     int32_t ii, ij;
 
-    for (ii = g_player[myconnectindex].ps->player_par / (REALGAMETICSPERSEC * 60), ij = 1; ii > 9; ii /= 10, ij++) {}
+    for (ii = ud.level_time / (REALGAMETICSPERSEC * 60), ij = 1; ii > 9; ii /= 10, ij++) {}
     clockpad = max(clockpad, ij);
     if (!(ud.volume_number == 0 && ud.last_level - 1 == 7 && boardfilename[0]))
     {
@@ -335,7 +335,7 @@ static const char* G_PrintTime3(int32_t time)
 
 const char* G_PrintYourTime(void)
 {
-    return G_PrintTime3(g_player[myconnectindex].ps->player_par);
+    return G_PrintTime3(ud.level_time);
 }
 const char* G_PrintParTime(void)
 {
@@ -836,7 +836,7 @@ FRAGBONUS:
                     }
                     if (ud.playerbest > 0)
                     {
-                        gametext(10, yy + 9, g_player[myconnectindex].ps->player_par < ud.playerbest ? "Prev Best Time:" : "Your Best Time:", 0, 2 + 8 + 16);
+                        gametext(10, yy + 9, ud.level_time < ud.playerbest ? "Prev Best Time:" : "Your Best Time:", 0, 2 + 8 + 16);
                         yy += 10;
                     }
 
@@ -852,11 +852,11 @@ FRAGBONUS:
                             S_PlaySound(PIPEBOMB_EXPLODE);
                         }
 
-                        if (g_player[myconnectindex].ps->player_par > 0)
+                        if (ud.level_time > 0)
                         {
                             G_PrintYourTime();
                             gametext((320 >> 2) + 71, yy + 9, tempbuf, 0, 2 + 8 + 16);
-                            if (g_player[myconnectindex].ps->player_par < ud.playerbest)
+                            if (ud.level_time < ud.playerbest)
                                 gametext((320 >> 2) + 89 + (clockpad * 24), yy + 9, "New record!", 0, 2 + 8 + 16);
                         }
                         else

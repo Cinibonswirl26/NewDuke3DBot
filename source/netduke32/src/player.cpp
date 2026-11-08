@@ -2479,8 +2479,6 @@ static int P_HandleSpecialTimers(int playerNum) // Ret: 0 = Pass, 1 = Halt Proce
 
     DukePlayer_t* p = g_player[playerNum].ps;
 
-    p->player_par++;
-
     if (p->timebeforeexit > 1 && ((p->last_extra > 0) || ud.limit_hit == 1))
     {
         p->timebeforeexit--;

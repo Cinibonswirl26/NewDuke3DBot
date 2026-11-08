@@ -63,7 +63,6 @@ typedef struct {
     int32_t invdisptime;
     int32_t bobposx, bobposy, pyoff, opyoff;
     int32_t last_pissed_time, truefz, truecz;
-    int32_t player_par;
     int32_t bobcounter, weapon_sway;
     int32_t randomflamex, crack_time;
 

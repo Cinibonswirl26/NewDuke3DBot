@@ -491,6 +491,8 @@ const memberlabel_t UserdefsLabels[] =
     { "monsters_killed",        USERDEFS_MONSTERS_KILLED,       0, 0, -1 },
     { "limit_hit",              USERDEFS_LIMIT_HIT,             0, 0, -1 },
     { "winner",                 USERDEFS_WINNER,                0, 0, -1 },
+    { "got_access",             USERDEFS_GOT_ACCESS,            0, 0, -1 },
+    { "level_time",             USERDEFS_LEVEL_TIME,            0, 0, -1 },
     { "",                       -1,                             0, 0, -1 } // END OF LIST
 };
 
@@ -762,6 +764,8 @@ int32_t __fastcall VM_GetUserdef(int32_t labelNum, int const lParm2)
         case USERDEFS_MONSTERS_KILLED:      return ud.monsters_killed;
         case USERDEFS_LIMIT_HIT:            return ud.limit_hit;
         case USERDEFS_WINNER:               return ud.winner;
+        case USERDEFS_GOT_ACCESS:           return ud.got_access;
+        case USERDEFS_LEVEL_TIME:           return ud.level_time;
 
         default: EDUKE32_UNREACHABLE_SECTION(return -1);
     }
@@ -917,6 +921,8 @@ void __fastcall VM_SetUserdef(int const labelNum, int const lParm2, int32_t cons
         case USERDEFS_MONSTERS_KILLED:  ud.monsters_killed      = newValue; return;
         case USERDEFS_LIMIT_HIT:        ud.limit_hit            = newValue; return;
         case USERDEFS_WINNER:           ud.winner               = newValue; return;
+        case USERDEFS_GOT_ACCESS:       ud.got_access           = newValue; return;
+        case USERDEFS_LEVEL_TIME:       ud.level_time           = newValue; return;
 
         default: return;
     }
@@ -1065,7 +1071,7 @@ int32_t __fastcall VM_GetPlayer(int const playerNum, int32_t labelNum, int const
         case PLAYER_TRUEFZ:             return ps.truefz;
         case PLAYER_TRUECZ:             return ps.truecz;
 
-        case PLAYER_PLAYER_PAR:         return ps.player_par;
+        case PLAYER_PLAYER_PAR:         return ud.level_time;
         case PLAYER_VISIBILITY:         return thisPlayer.display.visibility;
         case PLAYER_BOBCOUNTER:         return ps.bobcounter;
         case PLAYER_WEAPON_SWAY:        return ps.weapon_sway;
@@ -1108,7 +1114,7 @@ int32_t __fastcall VM_GetPlayer(int const playerNum, int32_t labelNum, int const
         case PLAYER_ACCESS_WALLNUM:         return ps.access_wallnum;
         case PLAYER_ACCESS_SPRITENUM:       return ps.access_spritenum;
         case PLAYER_KICKBACK_PIC:           return ps.kickback_pic;
-        case PLAYER_GOT_ACCESS:             return ud.got_access; // MAKE ALIAS IN UD!
+        case PLAYER_GOT_ACCESS:             return ud.got_access;
         case PLAYER_WEAPON_ANG:             return ps.weapon_ang;
         case PLAYER_FIRSTAID_AMOUNT:        return ps.inv_amount[GET_FIRSTAID];
         case PLAYER_SOMETHINGONPLAYER:      return ps.somethingonplayer;
@@ -1268,7 +1274,7 @@ void __fastcall VM_SetPlayer(int const playerNum, int const labelNum, int const 
         case PLAYER_TRUEFZ:             ps.truefz               = newValue; return;
         case PLAYER_TRUECZ:             ps.truecz               = newValue; return;
 
-        case PLAYER_PLAYER_PAR:         ps.player_par           = newValue; return;
+        case PLAYER_PLAYER_PAR:         ud.level_time           = newValue; return;
         case PLAYER_VISIBILITY:         thisPlayer.display.visibility = newValue; return;
         case PLAYER_BOBCOUNTER:         ps.bobcounter           = newValue; return;
         case PLAYER_WEAPON_SWAY:        ps.weapon_sway          = newValue; return;
@@ -1315,7 +1321,7 @@ void __fastcall VM_SetPlayer(int const playerNum, int const labelNum, int const 
         case PLAYER_ACCESS_WALLNUM:         ps.access_wallnum           = newValue; return;
         case PLAYER_ACCESS_SPRITENUM:       ps.access_spritenum         = newValue; return;
         case PLAYER_KICKBACK_PIC:           ps.kickback_pic             = newValue; return;
-        case PLAYER_GOT_ACCESS:             ud.got_access               = newValue; return; // SHOULD MAKE ALIAS IN UD LABELS!
+        case PLAYER_GOT_ACCESS:             ud.got_access               = newValue; return;
         case PLAYER_WEAPON_ANG:             ps.weapon_ang               = newValue; return;
         case PLAYER_FIRSTAID_AMOUNT:        ps.inv_amount[GET_FIRSTAID] = newValue; return;
         case PLAYER_SOMETHINGONPLAYER:      ps.somethingonplayer        = newValue; return;

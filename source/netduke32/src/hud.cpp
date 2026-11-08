@@ -46,6 +46,21 @@ void G_SetStatusBarScale(int sc)
     G_UpdateScreenArea();
 }
 
+static void G_DrawTimeLimit()
+{
+    if (ud.timelimit > 0)
+    {
+        int time_remaining = (ud.timelimit * (REALGAMETICSPERSEC * 60) - ud.level_time);
+        if (time_remaining > 0)
+        {
+            Bsprintf(tempbuf, "%d:%02d", (time_remaining / (REALGAMETICSPERSEC * 60)), (time_remaining / REALGAMETICSPERSEC) % 60);
+
+            G_ScreenText(STARTALPHANUM, 160, 24, 65536, 0, 0, tempbuf, -127, 10, RS_AUTO | RS_NOCLIP | RS_TOPLEFT, 128, 3, 5, 1, 1, TEXT_UPPERCASE | TEXT_XCENTER, 0, 0,
+                         xdim, ydim);
+        }
+    }
+}
+
 // For compact fragbar style.
 static void G_DrawFragbarCell(const char* text, uint8_t pal, int32_t ypos, int32_t value)
 {
@@ -583,6 +598,8 @@ void G_DrawStatusBar(int snum)
 
     if (videoGetRenderMode() >= REND_POLYMOST)
         pus = NUMPAGES;   // JBF 20040101: always redraw in GL
+
+    G_DrawTimeLimit();
 
     if (ss == 4) // DRAW MINI STATUS BAR:
     {
@@ -1190,15 +1207,23 @@ void G_DisplayPlayerId(void)
             int pal = 0;
             rotatesprite_(0, 0, 65536L, 0, BETASCREEN, 0, 4, RS_AUTO | RS_TOPLEFT, 128, 0, get_xdim(160 - 120), get_ydim(ID_YPOS - 37), get_xdim(160 + 120), get_ydim(ID_YPOS - 28));
 
-            if (GTFLAGS(GAMETYPE_TDM))
+            if (ud.winner == -1)
             {
-                pal = teams[ud.winner].palnum;
-                Bsprintf(tempbuf, "%s Team ^8Wins!", teams[ud.winner].name);
+                pal = 2;
+                Bsprintf(tempbuf, "Draw Game!");
             }
             else
             {
-                pal = g_player[ud.winner].ps->palookup;
-                Bsprintf(tempbuf, "%s ^8Wins!", g_player[ud.winner].user_name);
+                if (GTFLAGS(GAMETYPE_TDM))
+                {
+                    pal = teams[ud.winner].palnum;
+                    Bsprintf(tempbuf, "%s Team ^8Wins!", teams[ud.winner].name);
+                }
+                else
+                {
+                    pal = g_player[ud.winner].ps->palookup;
+                    Bsprintf(tempbuf, "%s ^8Wins!", g_player[ud.winner].user_name);
+                }
             }
 
             G_ScreenText(STARTALPHANUM, 160, ID_YPOS - 36, 65536, 0, 0, tempbuf, -127, pal, RS_AUTO | RS_NOCLIP | RS_TOPLEFT, 0, 4, 8, 0, 1, TEXT_XCENTER | TEXT_UPPERCASE, 0, 0, xdim, ydim);
@@ -1261,9 +1286,9 @@ void G_DrawLevelStats()
     x = scale(2, ud.config.ScreenWidth, 320);
 
     Bsprintf(tempbuf, "T:^15%d:%02d.%02d",
-        (ps->player_par / (REALGAMETICSPERSEC * 60)),
-        (ps->player_par / REALGAMETICSPERSEC) % 60,
-        ((ps->player_par % REALGAMETICSPERSEC) * 33) / 10
+        (ud.level_time / (REALGAMETICSPERSEC * 60)),
+        (ud.level_time / REALGAMETICSPERSEC) % 60,
+        ((ud.level_time % REALGAMETICSPERSEC) * 33) / 10
     );
     G_PrintGameText(13, STARTALPHANUM, x, scale(200 - y, ud.config.ScreenHeight, 200) - textsc(21), tempbuf, 0, 10, 26, 0, 0, xdim - 1, ydim - 1, 65536);
 

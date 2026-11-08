@@ -53,10 +53,14 @@ typedef struct {
     int32_t fov;
 
     int32_t fraglimit;
+    int32_t timelimit;
+    int32_t level_time;
 
     int32_t got_access;
 
     int32_t m_dmflags, dmflags;
+
+    int32_t winner;
 
     int32_t playerid_time;
     int8_t playerid_num;
@@ -79,7 +83,7 @@ typedef struct {
     char display_bonus_screen;
     char show_level_text;
     char wchoice[MAX_WEAPONS];
-    char limit_hit, winner;
+    char limit_hit;
 
     int32_t returnvar[MAX_RETURN_VALUES - 1];
 

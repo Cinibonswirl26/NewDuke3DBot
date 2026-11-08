@@ -181,6 +181,7 @@ void Net_SendPlayerName(void);
 // Server Functions
 void Net_SendNewGame(uint32_t flags);
 void Net_SendFragLimit(void);
+void Net_SendTimeLimit(void);
 void Net_QueuePlayerQuit(int node);  // Puts SK_GAMEQUIT for a node's player into the tick stream. Use for any in-game disconnect, timeout or kick.
 void Net_EndOfLevel(bool secret);
 

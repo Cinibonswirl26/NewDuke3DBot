@@ -80,6 +80,7 @@ static void G_ShowParameterHelp(void)
         "-setup/nosetup\tEnables/disables startup window\n"
 #endif
         "-t#\t\tSet respawn mode: 1 = Monsters, 2 = Items, 3 = Inventory, x = All\n"
+        "-timelimit #\t\tSet time limit for DM matches.\n"
 #if !defined(_WIN32)
         "-usecwd\t\tRead game data and configuration file from working directory\n"
 #endif
@@ -463,6 +464,23 @@ void G_CheckCommandLine(int argc, char const* const* argv)
                     else
                     {
                         LOG_F(ERROR, "Missing IP Address!");
+                    }
+
+                    i++;
+                    continue;
+                }
+
+                if (!Bstrcasecmp(c + 1, "timelimit"))
+                {
+                    if (argc > i + 1)
+                    {
+                        ud.timelimit = clamp(Batoi(argv[i + 1]), 1, INT_MAX);
+                        LOG_F(INFO, "Time Limit set to %d minutes.", ud.timelimit);
+                        i++;
+                    }
+                    else
+                    {
+                        LOG_F(ERROR, "Timelimit value missing!");
                     }
 
                     i++;

@@ -383,6 +383,39 @@ static int osdcmd_fraglimit(const osdfuncparm_t *parm)
     return OSDCMD_OK;
 }
 
+static int osdcmd_timelimit(const osdfuncparm_t *parm)
+{
+    int i;
+
+    if (parm->numparms == 0)
+    {
+        OSD_Printf("\"timelimit\" is \"%d\"\n", ud.timelimit);
+        return OSDCMD_SHOWHELP;
+    }
+    else if (parm->numparms != 1)
+        return OSDCMD_SHOWHELP;
+
+    if (myconnectindex != connecthead)
+    {
+        OSD_Printf("timelimit: can only be set by the host!\n");
+        return OSDCMD_OK;
+    }
+
+    i = Batol(parm->parms[0]);
+
+    if (i != ud.timelimit)
+    {
+        ud.timelimit = i;
+        OSD_Printf("timelimit set to %d\n", ud.timelimit);
+
+        Net_SendTimeLimit();
+    }
+    else
+        OSD_Printf("timelimit: must be different than current value!\n");
+    UNREFERENCED_PARAMETER(parm);
+    return OSDCMD_OK;
+}
+
 static int osdcmd_debugplayer(const osdfuncparm_t *parm)
 {
     int i;
@@ -1594,6 +1627,7 @@ int registerosdcommands(void)
     OSD_RegisterFunction("vidmode","vidmode <xdim> <ydim> <bpp> <fullscreen>: change the video mode",osdcmd_vidmode);
 
     OSD_RegisterFunction("fraglimit", "fraglimit <value>: sets a frag limit for DukeMatch", osdcmd_fraglimit);
+    OSD_RegisterFunction("timelimit", "timelimit <value>: sets a time limit for DukeMatch", osdcmd_timelimit);
     OSD_RegisterFunction("debugplayer", "debugplayer <value>: gets some limited debugging info for a player", osdcmd_debugplayer);
 //    OSD_RegisterFunction("savestate","",osdcmd_savestate);
 //    OSD_RegisterFunction("restorestate","",osdcmd_restorestate);

@@ -504,6 +504,7 @@ void Net_SendInitialSettings(int nodeIndex)
     *pPacket++       = ud.m_coop;
     *pPacket++       = ud.warp_on;
     *pPacket++       = ud.fraglimit;
+    *pPacket++       = ud.timelimit;
     *pPacket++       = ud.playerai;
     B_BUF32(pPacket, ud.m_dmflags);
     pPacket += sizeof(int32_t);
@@ -553,6 +554,7 @@ void Net_GetInitialSettings(uint8_t *pPacketBase, int32_t packetLength, uint8_t 
     ud.m_coop          = *pPacket++;
     ud.warp_on         = *pPacket++;
     ud.fraglimit       = *pPacket++;
+    ud.timelimit       = *pPacket++;
     ud.playerai        = *pPacket++;
     ud.m_dmflags       = (int32_t)B_UNBUF32(pPacket);
     pPacket += sizeof(int32_t);
@@ -1544,6 +1546,27 @@ void Net_SendFragLimit(void)
 void Net_GetFragLimit(uint8_t *pPacket)
 {
     ud.fraglimit = *pPacket++;
+    Bsprintf(tempbuf, "FRAGLIMIT CHANGED TO %d", ud.fraglimit);
+    G_AddUserQuote(tempbuf);
+}
+
+void Net_SendTimeLimit(void)
+{
+    if (g_netMode != NET_SERVER)
+        return;
+
+    uint8_t *pPacket = packbuf;
+    *pPacket++       = PACKET_TYPE_TIMELIMIT_CHANGED;
+    *pPacket++       = ud.timelimit;
+
+    sendPacketToAll(NETCHAN_SERVERDATA, packbuf, (int)(pPacket - packbuf), ENET_PACKET_FLAG_RELIABLE);
+}
+
+void Net_GetTimeLimit(uint8_t *pPacket)
+{
+    ud.timelimit = *pPacket++;
+    Bsprintf(tempbuf, "TIMELIMIT CHANGED TO %d", ud.timelimit);
+    G_AddUserQuote(tempbuf);
 }
 
 void Net_SendLoadGame()
@@ -2220,6 +2243,9 @@ void Net_ParseServerData(ENetEvent &event)
             break;
         case PACKET_TYPE_FRAGLIMIT_CHANGED:
             Net_GetFragLimit(pPacket);
+            break;
+        case PACKET_TYPE_TIMELIMIT_CHANGED:
+            Net_GetTimeLimit(pPacket);
             break;
     }
 }
