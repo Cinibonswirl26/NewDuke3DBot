@@ -158,6 +158,7 @@ extern char *rtsptr;  // game.c
 // Forward declarations
 const char* G_DefaultRtsFile(void);
 void P_DoQuote(int q, DukePlayer_t* p);
+void G_PrintGameQuotes(void);
 
 #ifdef __cplusplus
 extern "C" {

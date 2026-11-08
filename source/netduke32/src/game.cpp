@@ -1410,11 +1410,25 @@ static void G_PrintCoords(int snum)
 
 // this handles both multiplayer and item pickup message type text
 // both are passed on to gametext
-
-static void G_PrintGameQuotes(void)
+static uint32_t quoteclock = 0;
+void G_PrintGameQuotes(void)
 {
     int i, j, k, l;
 
+    while (timer120() >= (quoteclock + TICSPERFRAME))
+    {
+        for (i = 0; i < MAXUSERQUOTES; i++)
+            if (user_quote_time[i])
+            {
+                user_quote_time[i]--;
+                if (user_quote_time[i] > ud.msgdisptime)
+                    user_quote_time[i] = ud.msgdisptime;
+                if (!user_quote_time[i])
+                    pub = NUMPAGES;
+            }
+
+        quoteclock = timer120();
+    }
     
     k = 1;
     k += G_GetFragbarOffset();
@@ -7017,7 +7031,7 @@ static void G_HandleVoteKeys(void)
 
 static void G_HandleLocalKeys(void)
 {
-    int i,ch;
+    int i;
     int j;
 
     CONTROL_ProcessBinds();
@@ -8511,7 +8525,7 @@ bool G_InitMultiplayer()
     // Copy player name into player structure, in uppercase. Needed so we can send the name to the server.
     Net_SendPlayerName(); // Doesn't actually send anything at this point, just copies the name into the player structure.
 
-    Net_Initialize(true);
+    Net_Initialize();
 
     if (numplayers > 1)
     {
@@ -8772,20 +8786,10 @@ int app_main(int32_t argc, char const* const* argv)
     if (quitevent)
         return 4;
 
-    if (!G_InitMultiplayer())
-    {
-        if (boardfilename[0] != 0)
-        {
-            ud.m_level_number = 7;
-            ud.m_volume_number = 0;
-            ud.warp_on = 1;
-        }
-    }
-
     ChatPipe_Create();
 
-    auto& myplayer = *g_player[myconnectindex].ps;
-    myplayer.palette = BASEPAL;
+    // Before joining, our player is still index 0. The reference to our own player is bound after the join, once myconnectindex is final.
+    g_player[myconnectindex].ps->palette = BASEPAL;
 
     // [JM] I'll need to make sure this doesn't fuck up a few command lines.
     CONFIG_WriteSetup(1);
@@ -8871,6 +8875,20 @@ int app_main(int32_t argc, char const* const* argv)
     S_SoundStartup();
 
     FX_StopAllSounds();
+
+    if (!G_InitMultiplayer())
+    {
+        if (boardfilename[0] != 0)
+        {
+            ud.m_level_number  = 7;
+            ud.m_volume_number = 0;
+            ud.warp_on         = 1;
+        }
+    }
+
+    // Bound only now: joining a game as a client changes myconnectindex, so an earlier reference would point at the wrong player.
+    auto& myplayer = *g_player[myconnectindex].ps;
+    myplayer.palette = BASEPAL;
 
     if (ud.warp_on > 1 && ud.multimode < 2)
     {
@@ -9626,16 +9644,6 @@ static int G_DoMoveThings(void)
     lockclock += TICSPERFRAME;
     
     if (g_RTSPlaying > 0) g_RTSPlaying--;
-
-    // TO-DO: Move this somewhere that it can tick down while in menus. Perhaps G_MoveLoop.
-    for (i=0;i<MAXUSERQUOTES;i++)
-        if (user_quote_time[i])
-        {
-            user_quote_time[i]--;
-            if (user_quote_time[i] > ud.msgdisptime)
-                user_quote_time[i] = ud.msgdisptime;
-            if (!user_quote_time[i]) pub = NUMPAGES;
-        }
 
     if (g_showShareware > 0)
     {

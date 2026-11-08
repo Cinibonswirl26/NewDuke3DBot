@@ -1559,6 +1559,11 @@ void clearfifo(void)
     localInput = {};
     //Bmemset(&inputfifo, 0, sizeof(inputfifo)); // Cleared in Net_ClearFIFO now.
 
+    // Net_ClearFIFO just dropped any queued weapon order change, and no ticks have run yet, so an offline player's order can be taken
+    // from the config directly. In a network game this is done at join time instead, so every peer agrees on it. Never during a demo.
+    if (numplayers < 2 && ud.recstat != 2)
+        Net_ApplyConfigWeaponChoice(myconnectindex);
+
     for (ALL_PLAYERS(i))
     {
         if (g_player[i].inputBits != NULL)

@@ -62,6 +62,7 @@ enum NetChannel_t
 // KEEPINSYNC: g_disconnectReasons in net_shared.cpp
 enum NetDisconnect_t
 {
+    DISC_UNKNOWN,
     DISC_VERSION_MISMATCH,
     DISC_WRONG_PASSWORD,
     DISC_INVALID,
@@ -103,6 +104,7 @@ enum DukePacket_t
     PACKET_TYPE_NULL_PACKET,
     PACKET_TYPE_PLAYER_READY,
     PACKET_TYPE_FRAGLIMIT_CHANGED,
+    PACKET_TYPE_TIMELIMIT_CHANGED,
     PACKET_TYPE_EOL,
     PACKET_TYPE_PING,
     PACKET_END,  // Should remain last in list.
@@ -144,7 +146,7 @@ extern int mymaxlag, otherminlag, bufferjitter;
 
 int32_t getNodeIndexFromPeer(ENetPeer *peer);
 
-void Net_Initialize(bool console);  // Handles initialization of ENet, and gathers initial players.
+void Net_Initialize();  // Handles initialization of ENet, and gathers initial players.
 void Net_Deinitialize();
 void Net_ResetToSinglePlayer();
 
@@ -152,6 +154,7 @@ void Net_ParsePackets();
 
 // Shared functions
 void Net_WaitForPlayers();
+void Net_ApplyConfigWeaponChoice(int playerNum);  // Writes ud.wchoice straight into the player. Only safe while nothing is simulating (join time, offline level start).
 void Net_QueuePlayerOptions(const int32_t *newWchoice = NULL);  // Queues a settings change, applied on a tick boundary on all peers.
 void Net_Disconnect(bool showScores);
 void Net_EnterMessage(void);

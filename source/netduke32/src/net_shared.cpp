@@ -46,6 +46,7 @@ int mymaxlag, otherminlag, bufferjitter = 1;
 
 // KEEPINSYNC: NetDisconnect_t in net_shared.h.
 const char* g_disconnectReasons[] = {
+    "Unknown Reason",
     "Version Mismatch",
     "Wrong Password",
     "Invalid Packet",
@@ -363,11 +364,30 @@ static void Net_GetPlayerOptionsFromPacket(uint8_t *&pPacket, int playerNum)
     g_player[playerNum].isBot                                     = *pPacket++;
 }
 
+// Copies the weapon order from the config string (ud.wchoice) straight into the player.
+//
+// The wchoice command only queues a tick-aligned change, and that queue is dropped when the tick FIFO is cleared at level start. So an
+// order that was set before a level (loaded from the settings file, or changed at the title screen) never reaches g_player[].wchoice
+// by itself. This writes it directly, which is only safe while nothing is simulating: at join time, or at level start when offline.
+// Same parsing and padding as the wchoice command: digits only, up to 10, with the rest padded. An empty string changes nothing.
+void Net_ApplyConfigWeaponChoice(int playerNum)
+{
+    int         j = 0;
+    const char *c = ud.wchoice;
+
+    while ((*c >= '0') && (*c <= '9') && j < 10 && j < MAX_WEAPONS)
+        g_player[playerNum].wchoice[j++] = *c++ - '0';
+
+    if (j > 0)
+        for (; j < 10 && j < MAX_WEAPONS; j++)
+            g_player[playerNum].wchoice[j] = (j == 9) ? 1 : 2;
+}
+
 // Copies the local config into the player structure, so what we send is what this machine actually simulates with.
 // Must be called before building any packet containing our own options, since ps values are otherwise only set later in app_main.
 static void Net_RefreshLocalPlayerOptions(int playerNum)
 {
-    G_MaybeAllocPlayer(playerNum);
+    Net_ApplyConfigWeaponChoice(playerNum);
 
     auto &p = g_player[playerNum];
     p.ps->auto_aim     = ud.config.AutoAim;
@@ -719,7 +739,11 @@ static void Net_GetClientInfo(uint8_t *packetBase, int32_t packetLength, uint8_t
         return;
     }
 
-    LOG_F(INFO, "%s: connected with %d local players!", g_player[firstPlayer].user_name, 1);
+    Bsnprintf(tempbuf, sizeof(tempbuf), "%s connected! (x%d)", g_player[firstPlayer].user_name, 1);
+    if (!g_netDedicated)
+        G_AddUserQuote(tempbuf);
+    else
+        LOG_F(INFO, tempbuf);
 
     numplayers += localPlayers;
     if (numplayers > ud.multimode)  // If we have more players than bots
@@ -964,7 +988,7 @@ void Net_SendRTSText(int ridiculeNum)
     sendPacketClientOrServer(NETCHAN_CHAT, packbuf, packetLength, ENET_PACKET_FLAG_RELIABLE);
 }
 
-void Net_Initialize(bool console)
+void Net_Initialize()
 {
     if (g_netMode == NET_OFFLINE || g_netHost != NULL)
         return;
@@ -1004,14 +1028,6 @@ void Net_Initialize(bool console)
 
         // Skip this segment if we're in Client/Server Asynchronous. (Not yet implemented)
         {
-            // Wait for clients
-            if (!console)
-            {
-                sprintf(tempbuf, "Waiting for players (%i\\%i)", numplayers, g_maxPlayers);
-                G_DrawScreenWithText(LOADSCREEN, "Network Game", NULL, tempbuf);
-                videoNextPage();
-            }
-
             while (numplayers < g_maxPlayers)
             {
                 handleevents();
@@ -1020,11 +1036,20 @@ void Net_Initialize(bool console)
                     Net_Deinitialize();
                     G_Shutdown();
                 }
-                if (!console && KB_KeyPressed(sc_Escape))
+                if (!g_netDedicated && KB_KeyPressed(sc_Escape))
                 {
                     Net_Deinitialize();
                     Net_ResetToSinglePlayer();
                     return;
+                }
+
+                // Wait for clients
+                if (!g_netDedicated)
+                {
+                    sprintf(tempbuf, "Waiting for players (%i\\%i)", numplayers, g_maxPlayers);
+                    G_DrawScreenWithText(LOADSCREEN, "Network Game", NULL, tempbuf);
+                    G_PrintGameQuotes();
+                    videoNextPage();
                 }
 
                 enet_host_service(g_netHost, NULL, 0);
@@ -1039,6 +1064,9 @@ void Net_Initialize(bool console)
                                 enet_address_get_host_ip(&event.peer->address, ipaddr, sizeof(ipaddr));
                                 LOG_F(INFO, "Client connected: %s:%u", ipaddr, event.peer->address.port);
                                 event.peer->data = (void *)(intptr_t)-1;
+
+                                if(event.data != BYTEVERSION)
+                                    enet_peer_disconnect_now(event.peer, DISC_VERSION_MISMATCH);
 
                                 // NOTE: Maybe move peer out of g_netNodes, find free node via seeking through peer data.
                                 //       This might be a good idea anyway, since peer is irrelevant to clients.
@@ -1068,12 +1096,6 @@ void Net_Initialize(bool console)
                                 if (node != -1)
                                     Net_CloseNode(node);
 
-                                if (!console)
-                                {
-                                    sprintf(tempbuf, "Waiting for players (%i\\%i)", numplayers, g_maxPlayers);
-                                    G_DrawScreenWithText(LOADSCREEN, "Network Game", NULL, tempbuf);
-                                    videoNextPage();
-                                }
                                 break;
                             }
                         case ENET_EVENT_TYPE_RECEIVE:
@@ -1118,7 +1140,7 @@ void Net_Initialize(bool console)
         ENetEvent event;
         sprintf(tempbuf, "Connecting to %s:%u", g_netAddress, g_netPort);
         LOG_F(INFO, "%s", tempbuf);
-        if (!console)
+        if (!g_netDedicated)
         {
             G_DrawScreenWithText(LOADSCREEN, "Network Game", NULL, tempbuf);
             videoNextPage();
@@ -1156,14 +1178,14 @@ void Net_Initialize(bool console)
 
         for (int attempt = 1; !connected && !cancelled && (uint32_t)(timerGetTicks() - connectStart) < connectTotalMs; attempt++)
         {
-            if (!console)
+            if (!g_netDedicated)
             {
                 Bsprintf(tempbuf, "Connecting to %s:%u (attempt %d, ESC to cancel)", g_netAddress, g_netPort, attempt);
                 G_DrawScreenWithText(LOADSCREEN, "Network Game", NULL, tempbuf);
                 videoNextPage();
             }
 
-            g_serverPeer = enet_host_connect(g_netHost, &g_netENetAddress, NETCHAN_MAX, 0);
+            g_serverPeer = enet_host_connect(g_netHost, &g_netENetAddress, NETCHAN_MAX, BYTEVERSION);
 
             if (!g_serverPeer)
             {
@@ -1184,7 +1206,7 @@ void Net_Initialize(bool console)
                     Net_ClientShutdown();
                     G_Shutdown();
                 }
-                if (!console && KB_KeyPressed(sc_Escape))
+                if (!g_netDedicated && KB_KeyPressed(sc_Escape))
                 {
                     cancelled = true;
                     break;
@@ -1237,11 +1259,6 @@ void Net_Initialize(bool console)
         }
 
         bool bWaitServer = true;
-        if (!console)
-        {
-            G_DrawScreenWithText(LOADSCREEN, "Network Game", NULL, "Waiting for server response");
-            videoNextPage();
-        }
 
         while (bWaitServer)
         {
@@ -1251,11 +1268,17 @@ void Net_Initialize(bool console)
                 Net_ClientShutdown();
                 G_Shutdown();
             }
-            if (!console && KB_KeyPressed(sc_Escape))
+            if (!g_netDedicated && KB_KeyPressed(sc_Escape))
             {
                 Net_Deinitialize();
                 Net_ResetToSinglePlayer();
                 return;
+            }
+
+            if (!g_netDedicated)
+            {
+                G_DrawScreenWithText(LOADSCREEN, "Network Game", NULL, "Connected. Waiting for init.");
+                videoNextPage();
             }
 
             enet_host_service(g_netHost, NULL, 0);
@@ -1928,11 +1951,9 @@ void Net_WaitForPlayers()
         if (PLUTOPAK)  // JBF 20030804
             rotatesprite(160 << 16, (151) << 16, 30 << 11, 0, PLUTOPAKSPRITE + 1, 0, 0, 2 + 8, 0, 0, xdim - 1, ydim - 1);
 
-        gametext(160, 190, "WAITING FOR PLAYERS", 14, 2);
-
         //if (myconnectindex == connecthead)
         {
-            int ypos = 8;
+            int ypos = 16;
             gametext(8, ypos, "^12Player Status:", -127, 2);
             for (ALL_CLIENTS(i))
             {
@@ -1945,6 +1966,8 @@ void Net_WaitForPlayers()
                     gametext(107, ypos, "^7- ^10Loading", -127, 2);
             }
         }
+
+        //G_PrintGameQuotes();
 
         videoNextPage();
 
