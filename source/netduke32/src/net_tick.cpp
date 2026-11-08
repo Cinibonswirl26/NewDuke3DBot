@@ -5,9 +5,6 @@
 #include "net_tick.h"
 #include "net_predict.h"
 
-int sendTick;
-int gameTick;
-
 void faketimerhandler(void) { };
 
 void Unlag_SetState(int playerNum, int state)

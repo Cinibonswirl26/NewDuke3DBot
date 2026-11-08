@@ -41,10 +41,10 @@ struct tickData_t  // Input data, sync data, etc
 NETTICK_EXTERN tickData_t g_tickData[MOVEFIFOSIZ];
 
 NETTICK_EXTERN vec3_t unlagOldPos[MAXPLAYERS];   // Old positions of players for unlag checks
-NETTICK_EXTERN int16_t unlagOldSect[MAXPLAYERS];  // Old sectors of players for unlag checks
+NETTICK_EXTERN int16_t unlagOldSect[MAXPLAYERS];  // Old sectors of players for unlag checks;
 
-extern int sendTick;
-extern int gameTick;
+NETTICK_EXTERN int sendTick;
+NETTICK_EXTERN int gameTick; // Current game tick.
 
 NETTICK_EXTERN input_t netInput;
 
