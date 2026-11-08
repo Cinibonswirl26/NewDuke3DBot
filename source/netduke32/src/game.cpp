@@ -2310,6 +2310,7 @@ void G_DisplayRest(int smoothratio)
     }
 
     G_DisplayPlayerId();
+    G_DrawTimeLimit();
 
     X_OnEvent(EVENT_DISPLAYREST, g_player[screenpeek].ps->i, screenpeek, -1);
 

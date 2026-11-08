@@ -37,6 +37,7 @@ void G_GetCrosshairColor(void);
 void G_SetCrosshairColor(int32_t r, int32_t g, int32_t b);
 void G_DrawCrosshair(void);
 
+void G_DrawTimeLimit();
 void G_DisplayPlayerId(void);
 void G_AddKillToFeed(int victim, int attacker);
 

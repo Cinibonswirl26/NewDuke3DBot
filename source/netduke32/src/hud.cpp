@@ -46,16 +46,27 @@ void G_SetStatusBarScale(int sc)
     G_UpdateScreenArea();
 }
 
-static void G_DrawTimeLimit()
+void G_DrawTimeLimit()
 {
-    if (ud.timelimit > 0)
+    if (ud.timelimit > 0 && ud.screen_size > 3)
     {
         int time_remaining = (ud.timelimit * (REALGAMETICSPERSEC * 60) - ud.level_time);
         if (time_remaining > 0)
         {
             Bsprintf(tempbuf, "%d:%02d", (time_remaining / (REALGAMETICSPERSEC * 60)), (time_remaining / REALGAMETICSPERSEC) % 60);
 
-            G_ScreenText(STARTALPHANUM, 160, 24, 65536, 0, 0, tempbuf, -127, 10, RS_AUTO | RS_NOCLIP | RS_TOPLEFT, 128, 3, 5, 1, 1, TEXT_UPPERCASE | TEXT_XCENTER, 0, 0,
+            // The text can sit in the border, which software mode only repaints when pub is set.
+            // Request a border redraw when the displayed time changes so old text is erased.
+            static int32_t lastDrawnSeconds = -1;
+            int32_t const seconds = time_remaining / REALGAMETICSPERSEC;
+            if (seconds != lastDrawnSeconds)
+            {
+                lastDrawnSeconds = seconds;
+                pub = NUMPAGES;
+            }
+
+            int32_t yoff = G_GetFragbarOffset() + 8;
+            G_ScreenText(STARTALPHANUM, 160, yoff, 65536, 0, 0, tempbuf, -127, 10, RS_AUTO | RS_NOCLIP | RS_TOPLEFT, 128, 3, 5, 1, 1, TEXT_UPPERCASE | TEXT_XCENTER, 0, 0,
                          xdim, ydim);
         }
     }
@@ -598,8 +609,6 @@ void G_DrawStatusBar(int snum)
 
     if (videoGetRenderMode() >= REND_POLYMOST)
         pus = NUMPAGES;   // JBF 20040101: always redraw in GL
-
-    G_DrawTimeLimit();
 
     if (ss == 4) // DRAW MINI STATUS BAR:
     {
