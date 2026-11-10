@@ -1624,7 +1624,7 @@ void P_GetInput(int snum, bool uncapped)
     localInput.extbits |= BUTTON(gamefunc_Turn_Right)                              ? EXTBIT_TURNRIGHT    : 0;
     localInput.extbits |= BUTTON(gamefunc_Alt_Fire)                                ? EXTBIT_ALTFIRE      : 0;
 
-    // Team changes no longer use an input bit. They're queued with Net_QueuePlayerOptions and applied by Net_ApplyPlayerSettings.
+    // Team changes no longer use an input bit. They're queued with Net_QueuePlayerSettings and applied by Net_ApplyPlayerSettings.
 
     if (ud.scrollmode && ud.overhead_on)
     {

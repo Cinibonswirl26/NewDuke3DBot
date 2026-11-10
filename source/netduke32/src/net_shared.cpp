@@ -393,7 +393,7 @@ static void Net_RefreshLocalPlayerOptions(int playerNum)
     p.ps->auto_aim     = ud.config.AutoAim;
     p.ps->weaponswitch = ud.weaponswitch;
     p.ps->palookup = p.pcolor = playerColor_getValidPal(ud.color);
-    // Join-time only (before any simulation runs). Mid-match changes go through Net_QueuePlayerOptions / Net_ApplyPlayerSettings.
+    // Join-time only (before any simulation runs). Mid-match changes go through Net_QueuePlayerSettings / Net_ApplyPlayerSettings.
     // ps->team is deliberately left alone here; it's set from pteam when the player spawns.
     p.pteam = ud.team;
 }
@@ -750,110 +750,6 @@ static void Net_GetClientInfo(uint8_t *packetBase, int32_t packetLength, uint8_t
         ud.multimode = numplayers;
 
     g_netNodes[nodeIndex].gotInfo = true;
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
-// Tick-aligned player settings.
-//
-// Anything the simulation reads (weaponswitch, auto_aim, weapon order, team) must change on the same tick on every peer.
-// Instead of sending these as standalone packets, a settings change is queued here, attached to our next input tick,
-// and travels with that input through the server to every client. The simulation applies it when it consumes that tick.
-// ---------------------------------------------------------------------------------------------------------------------
-static bool    s_settingsQueued = false;                     // A change is waiting to be attached to the next input tick.
-static bool    s_wchoiceKnown   = false;                      // s_wchoice holds the latest weapon order we asked for.
-static uint8_t s_wchoice[MAX_WEAPONS];
-
-void Net_ResetLocalSettings(void)
-{
-    s_settingsQueued = false;
-    s_wchoiceKnown   = false;
-}
-
-// Queue our current menu/config options (auto-aim, weapon switch, color, team). Values are sampled when the change is attached.
-// newWchoice is a new, fully padded weapon order, or NULL to leave the weapon order as it is.
-void Net_QueuePlayerOptions(const int32_t *newWchoice)
-{
-    if (newWchoice != NULL)
-    {
-        for (int i = 0; i < MAX_WEAPONS; i++)
-            s_wchoice[i] = (uint8_t)newWchoice[i];
-
-        s_wchoiceKnown = true;
-    }
-
-    s_settingsQueued = true;
-}
-
-// If a settings change is queued, attach it to this tick's data for our own player and flag the input with EXTBIT_SETTINGS.
-// Must be called after the tick's input has been written, since that overwrites extbits.
-static void Net_AttachQueuedSettingsToTick(tickData_t *tick, int playerNum)
-{
-    if (!s_settingsQueued)
-        return;
-
-    s_settingsQueued = false;
-
-    // Until the first weapon order change, the applied order is the latest one.
-    if (!s_wchoiceKnown)
-    {
-        for (int i = 0; i < MAX_WEAPONS; i++)
-            s_wchoice[i] = (uint8_t)g_player[playerNum].wchoice[i];
-        s_wchoiceKnown = true;
-    }
-
-    playerSettings_t &s = tick->settings[playerNum];
-    s.autoAim           = ud.config.AutoAim;
-    s.weaponSwitch      = ud.weaponswitch;
-    s.color             = playerColor_getValidPal(ud.color);
-    s.team              = ud.team;
-    for (int i = 0; i < MAX_WEAPONS; i++)
-        s.wchoice[i] = s_wchoice[i];
-
-    tick->playerInput[playerNum].extbits |= EXTBIT_SETTINGS;
-}
-
-// Called from the simulation (G_MoveLoop) on the tick the settings were attached to. Must be fully deterministic.
-void Net_ApplyPlayerSettings(int playerNum, const playerSettings_t &s)
-{
-    auto &p = g_player[playerNum];
-
-    p.ps->auto_aim     = s.autoAim;
-    p.ps->weaponswitch = s.weaponSwitch;
-    p.ps->palookup = p.pcolor = playerColor_getValidPal(s.color);
-
-    for (int i = 0; i < MAX_WEAPONS; i++)
-        p.wchoice[i] = s.wchoice[i];
-
-    p.pteam = s.team;
-    if (s.team != p.ps->team && s.team < MAXPLAYERS)
-    {
-        p.ps->team = s.team;
-        if (Gametypes[ud.coop].flags & GAMETYPE_TDM)
-        {
-            actor[p.ps->i].htpicnum = APLAYERTOP;
-            P_QuickKill(p.ps);
-        }
-    }
-}
-
-static void Net_AddSettingsToPacket(int *j, const playerSettings_t &s)
-{
-    packbuf[(*j)++] = s.autoAim;
-    packbuf[(*j)++] = s.weaponSwitch;
-    packbuf[(*j)++] = s.color;
-    packbuf[(*j)++] = s.team;
-    for (int i = 0; i < MAX_WEAPONS; i++)
-        packbuf[(*j)++] = s.wchoice[i];
-}
-
-static void Net_GetSettingsFromPacket(uint8_t *pPacket, int *j, playerSettings_t &s)
-{
-    s.autoAim      = pPacket[(*j)++];
-    s.weaponSwitch = pPacket[(*j)++];
-    s.color        = pPacket[(*j)++];
-    s.team         = pPacket[(*j)++];
-    for (int i = 0; i < MAX_WEAPONS; i++)
-        s.wchoice[i] = pPacket[(*j)++];
 }
 
 void Net_SendUserMapName(void)
@@ -2016,13 +1912,16 @@ static void Net_GetUnlagTickFromPacket(uint8_t *pPacket, int *j, int playerNum, 
 }
 
 // settings is this player's settings for the tick. It's only written if nsyn's extbits has EXTBIT_SETTINGS set, and is appended after the input.
-static void Net_AddPlayerInputToPacket(int *j, int playerNum, input_t *osyn, input_t *nsyn, const playerSettings_t *settings)
+static void Net_AddPlayerInputToPacket(int *j, int playerNum, tickData_t *oData, tickData_t *nData)
 {
     int inputFlagsPos = (*j)++;
     int extFlagsPos   = (*j)++;
 
     packbuf[inputFlagsPos] = 0;
     packbuf[extFlagsPos]   = 0;
+
+    input_t *osyn = oData->playerInput;
+    input_t *nsyn = nData->playerInput;
 
     if (nsyn[playerNum].fvel != osyn[playerNum].fvel)
     {
@@ -2069,14 +1968,17 @@ static void Net_AddPlayerInputToPacket(int *j, int playerNum, input_t *osyn, inp
 
     // The receiver rebuilds our extbits from the deltas above, so it knows a settings block follows when it sees EXTBIT_SETTINGS set.
     if (nsyn[playerNum].extbits & EXTBIT_SETTINGS)
-        Net_AddSettingsToPacket(j, *settings);
+        Net_AddSettingsToPacket(j, nData->settings[playerNum]);
 }
 
 // tick is the tick data entry the input is being stored for. Its settings entry for playerNum is always overwritten.
-static void Net_GetPlayerInputFromPacket(uint8_t *pPacket, int *j, int playerNum, input_t *osyn, input_t *nsyn, tickData_t *tick)
+static void Net_GetPlayerInputFromPacket(uint8_t *pPacket, int *j, int playerNum, tickData_t *oData, tickData_t* nData)
 {
     uint8_t inputFlags = pPacket[(*j)++];
     uint8_t extFlags   = pPacket[(*j)++];
+
+    input_t *osyn = oData->playerInput;
+    input_t *nsyn = nData->playerInput;
 
     if (playerNum == myconnectindex)
     {
@@ -2161,7 +2063,7 @@ static void Net_GetPlayerInputFromPacket(uint8_t *pPacket, int *j, int playerNum
     // extbits is fully rebuilt at this point. If EXTBIT_SETTINGS is set, a settings block follows.
     // When it isn't set, the settings slot is stale and is never read, since the simulation checks the bit first.
     if (nsyn[playerNum].extbits & EXTBIT_SETTINGS)
-        Net_GetSettingsFromPacket(pPacket, j, tick->settings[playerNum]);
+        Net_GetSettingsFromPacket(pPacket, j, nData->settings[playerNum]);
 
     g_player[playerNum].inputTick++;
 
@@ -2388,17 +2290,18 @@ void Net_ServerGetPackets(void)
 
                                     int j = 0;
 
-                                    input_t *osyn, *nsyn;
                                     // Todo: inputTick should be part of the node, not the player.
-                                    osyn = (input_t *)&g_tickData[(g_player[other].inputTick - 1) & (MOVEFIFOSIZ - 1)].playerInput;
-                                    nsyn = (input_t *)&g_tickData[(g_player[other].inputTick) & (MOVEFIFOSIZ - 1)].playerInput;
+                                    int otherInputTick = g_player[other].inputTick;
+
+                                    tickData_t *oldTickData = &g_tickData[(otherInputTick - 1) & (MOVEFIFOSIZ - 1)];
+                                    tickData_t *tickData    = &g_tickData[otherInputTick & (MOVEFIFOSIZ - 1)];
 
                                     if (!DMFLAGS_TEST(DMFLAG_DISABLEUNLAGGED))
                                         Net_GetUnlagTickFromPacket(pPacket, &j, other, g_player[other].inputTick);
 
                                     // Must be taken before the call, since it advances inputTick.
                                     tickData_t *tick = &g_tickData[g_player[other].inputTick & (MOVEFIFOSIZ - 1)];
-                                    Net_GetPlayerInputFromPacket(pPacket, &j, other, osyn, nsyn, tick);
+                                    Net_GetPlayerInputFromPacket(pPacket, &j, other, oldTickData, tickData);
                                     Net_GetSyncInfoFromPacket(pPacket, &j, other);
 
                                     // They told us they're quitting. This is the authoritative tick, so a later DISCONNECT event mustn't inject another.
@@ -2465,12 +2368,12 @@ static void Net_ClientGetPackets(void)
                                         break;
                                     }
 
-                                    input_t *osyn, *nsyn;
-                                    osyn = (input_t *)&g_tickData[(g_player[connecthead].inputTick - 1) & (MOVEFIFOSIZ - 1)].playerInput;
-                                    nsyn = (input_t *)&g_tickData[(g_player[connecthead].inputTick) & (MOVEFIFOSIZ - 1)].playerInput;
+                                    // If we get dedicated servers, inputTick will need to be in a different structure...
+                                    int inputTick = g_player[0].inputTick;
 
                                     // Every player in this packet is for the same tick. Fixed here since connecthead's inputTick advances inside the loop.
-                                    tickData_t *tick = &g_tickData[g_player[connecthead].inputTick & (MOVEFIFOSIZ - 1)];
+                                    tickData_t *oldTickData = &g_tickData[(inputTick - 1) & (MOVEFIFOSIZ - 1)];
+                                    tickData_t *tickData = &g_tickData[inputTick & (MOVEFIFOSIZ - 1)];
 
                                     char playerCount = pPacket[0];
                                     int  j           = 1;
@@ -2491,7 +2394,7 @@ static void Net_ClientGetPackets(void)
                                         if (!DMFLAGS_TEST(DMFLAG_DISABLEUNLAGGED))
                                             Net_GetUnlagTickFromPacket(pPacket, &j, playerNum, g_player[playerNum].inputTick);
 
-                                        Net_GetPlayerInputFromPacket(pPacket, &j, playerNum, osyn, nsyn, tick);
+                                        Net_GetPlayerInputFromPacket(pPacket, &j, playerNum, oldTickData, tickData);
                                     }
 
                                     Net_GetSyncInfoFromPacket(pPacket, &j, connecthead);
@@ -2550,7 +2453,6 @@ void Net_HandleInput(void)
 {
     int i, j;
     //    short who;
-    input_t *osyn, *nsyn;
 
     if (quickExit == 0 && KB_KeyPressed(sc_LeftControl) && KB_KeyPressed(sc_LeftAlt) && KB_KeyPressed(sc_Delete))
     {
@@ -2560,23 +2462,27 @@ void Net_HandleInput(void)
 
     Net_GetPackets();
 
+    int inputTick = g_player[myconnectindex].inputTick; // Current local input tick.
+    tickData_t *tickData = &g_tickData[inputTick & (MOVEFIFOSIZ - 1)];
+
     // Getting too far ahead of the game's tick, hold.
-    if (g_player[myconnectindex].inputTick - gameTick >= 100)
+    if (inputTick - gameTick >= 100)
         return;
 
     // Put our local input into the FIFO to be processed by P_ProcessInput and such.
-    nsyn  = &g_tickData[g_player[myconnectindex].inputTick & (MOVEFIFOSIZ - 1)].playerInput[myconnectindex];
-    *nsyn = netInput;
+    tickData->playerInput[myconnectindex] = netInput;
 
     // Insert gametick being witnessed into tick fifo here for hitscan rollback.
-    g_tickData[g_player[myconnectindex].inputTick & (MOVEFIFOSIZ - 1)].unlagTick[myconnectindex] = gameTick;
+    tickData->unlagTick[myconnectindex] = gameTick;
 
     // Attach any queued settings change (weapon order, team, etc) to this tick. Sets EXTBIT_SETTINGS on our input if there is one.
-    Net_AttachQueuedSettingsToTick(&g_tickData[g_player[myconnectindex].inputTick & (MOVEFIFOSIZ - 1)], myconnectindex);
+    Net_AttachQueuedSettingsToTick(tickData, myconnectindex);
 
+    // Increment input tick for next frame.
     g_player[myconnectindex].inputTick++;
 
-#if 0
+#if 0 // Old attempt to do dukebot AI serverside. Desynchronized.
+    // Probably needs to be done in the gameTick and then sent, not sure.
     if (ud.multimode > 1 && (myconnectindex == connecthead))
     {
         for (ALL_PLAYERS(i))
@@ -2597,12 +2503,12 @@ void Net_HandleInput(void)
     for (ALL_CLIENTS(i))
         if (i != myconnectindex)
         {
-            int32_t lag        = (g_player[myconnectindex].inputTick - 1) - g_player[i].inputTick;
+            int32_t lag        = inputTick - g_player[i].inputTick;
             g_player[i].minLag = min(g_player[i].minLag, lag);
             mymaxlag           = max(mymaxlag, lag);
         }
 
-    if (((g_player[myconnectindex].inputTick - 1) & (TIMERUPDATESIZ - 1)) == 0)
+    if ((inputTick & (TIMERUPDATESIZ - 1)) == 0)
     {
         i        = mymaxlag - bufferjitter;
         mymaxlag = 0;
@@ -2616,7 +2522,7 @@ void Net_HandleInput(void)
     if (g_netMode == NET_CLIENT)  //Slave
     {
         //Fix timers and buffer/jitter value
-        if (((g_player[myconnectindex].inputTick - 1) & (TIMERUPDATESIZ - 1)) == 0)
+        if ((inputTick & (TIMERUPDATESIZ - 1)) == 0)
         {
             // [JM] I wish this wasn't so fucking cryptic.
             i = g_player[connecthead].minLag - otherminlag;
@@ -2645,15 +2551,13 @@ void Net_HandleInput(void)
         packbuf[0] = PACKET_TYPE_SLAVE_TO_MASTER;
         j          = 1;
 
-        osyn = (input_t *)&g_tickData[(g_player[myconnectindex].inputTick - 2) & (MOVEFIFOSIZ - 1)].playerInput[myconnectindex];
-        nsyn = (input_t *)&g_tickData[(g_player[myconnectindex].inputTick - 1) & (MOVEFIFOSIZ - 1)].playerInput[myconnectindex];
+        tickData_t *oldTickData = &g_tickData[(inputTick - 1) & (MOVEFIFOSIZ - 1)]; // Previous tick's data.
 
         if (!DMFLAGS_TEST(DMFLAG_DISABLEUNLAGGED))
-            Net_AddUnlagTickToPacket(&j, myconnectindex, g_player[myconnectindex].inputTick - 1);
+            Net_AddUnlagTickToPacket(&j, myconnectindex, inputTick);
 
-        // The tick we're sending is the one we just attached settings to (inputTick - 1).
-        tickData_t *sendTickData = &g_tickData[(g_player[myconnectindex].inputTick - 1) & (MOVEFIFOSIZ - 1)];
-        Net_AddPlayerInputToPacket(&j, 0, osyn, nsyn, &sendTickData->settings[myconnectindex]);
+        // The tick we're sending is the one we just attached settings to (inputTick).
+        Net_AddPlayerInputToPacket(&j, myconnectindex, oldTickData, tickData);
         Net_AddSyncInfoToPacket(&j);
 
         sendPacketToServer(NETCHAN_GAME, packbuf, j, ENET_PACKET_FLAG_RELIABLE);
@@ -2667,8 +2571,8 @@ void Net_HandleInput(void)
             if (g_player[i].inputTick <= sendTick)
                 return;
 
-        osyn = (input_t *)&g_tickData[(sendTick - 1) & (MOVEFIFOSIZ - 1)].playerInput;
-        nsyn = (input_t *)&g_tickData[(sendTick) & (MOVEFIFOSIZ - 1)].playerInput;
+        tickData_t *oldSendTickData = &g_tickData[(sendTick - 1) & (MOVEFIFOSIZ - 1)];
+        tickData_t *sendTickData    = &g_tickData[sendTick & (MOVEFIFOSIZ - 1)];
 
         //MASTER -> SLAVE packet
         packbuf[0] = PACKET_TYPE_MASTER_TO_SLAVE;
@@ -2687,8 +2591,7 @@ void Net_HandleInput(void)
             if (!DMFLAGS_TEST(DMFLAG_DISABLEUNLAGGED))
                 Net_AddUnlagTickToPacket(&j, i, sendTick);
 
-            tickData_t *masterTick = &g_tickData[sendTick & (MOVEFIFOSIZ - 1)];
-            Net_AddPlayerInputToPacket(&j, i, osyn, nsyn, &masterTick->settings[i]);
+            Net_AddPlayerInputToPacket(&j, i, oldSendTickData, sendTickData);
             playerCount++;
         }
         packbuf[1] = playerCount;
@@ -2699,9 +2602,10 @@ void Net_HandleInput(void)
         enet_host_flush(g_netHost);  // Send immediately instead of waiting for the next enet_host_service.
 
         sendTick++;
-
+        
         // We're the host, terminate the match after sending the packet.
-        if (TEST_SYNC_KEY(nsyn[myconnectindex].bits, SK_GAMEQUIT) && (myconnectindex == connecthead))
+        // Todo: Get rid of this and quit to menu instead.
+        if (TEST_SYNC_KEY(sendTickData->playerInput[0].bits, SK_GAMEQUIT) && (myconnectindex == connecthead))
             G_GameExit(" ");
     }
 }

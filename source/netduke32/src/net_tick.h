@@ -52,6 +52,12 @@ NETTICK_EXTERN input_t netInput;
 
 void faketimerhandler(void);
 
+void Net_ResetLocalSettings(void);                                              // Drops any queued settings changes. Called when the tick FIFO is cleared.
+void Net_ApplyPlayerSettings(int playerNum, const playerSettings_t &settings);  // Called by the simulation.
+void Net_AttachQueuedSettingsToTick(tickData_t *tick, int playerNum);
+void Net_AddSettingsToPacket(int *j, const playerSettings_t &s);
+void Net_GetSettingsFromPacket(uint8_t *pPacket, int *j, playerSettings_t &s);
+
 void Unlag_SetState(int playerNum, int state);
 
 #endif

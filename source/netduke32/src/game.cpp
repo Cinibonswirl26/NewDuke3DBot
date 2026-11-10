@@ -8273,7 +8273,7 @@ void G_UpdatePlayerFromMenu(void)
 
     if (numplayers > 1)
     {
-        Net_QueuePlayerOptions();
+        Net_QueuePlayerSettings();
         if (sprite[g_player[myconnectindex].ps->i].picnum == APLAYER && sprite[g_player[myconnectindex].ps->i].pal != 1)
             sprite[g_player[myconnectindex].ps->i].pal = g_player[myconnectindex].pcolor;
     }
@@ -8285,7 +8285,7 @@ void G_UpdatePlayerFromMenu(void)
         g_player[myconnectindex].pteam = ud.team;
 
         // Team changes are applied by the tick-aligned settings path, same as in multiplayer.
-        Net_QueuePlayerOptions();
+        Net_QueuePlayerSettings();
 
         if (sprite[g_player[myconnectindex].ps->i].picnum == APLAYER && sprite[g_player[myconnectindex].ps->i].pal != 1)
             sprite[g_player[myconnectindex].ps->i].pal = g_player[myconnectindex].pcolor;

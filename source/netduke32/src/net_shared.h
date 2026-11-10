@@ -37,9 +37,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #define TIMERUPDATESIZ 32
 
-// Forward Declarations
-struct playerSettings_t;  // Defined in net_tick.h.
-struct tickData_t;        // Defined in net_tick.h.
 // ---------------------------------
 
 enum NetMode_t
@@ -155,7 +152,7 @@ void Net_ParsePackets();
 // Shared functions
 void Net_WaitForPlayers();
 void Net_ApplyConfigWeaponChoice(int playerNum);  // Writes ud.wchoice straight into the player. Only safe while nothing is simulating (join time, offline level start).
-void Net_QueuePlayerOptions(const int32_t *newWchoice = NULL);  // Queues a settings change, applied on a tick boundary on all peers.
+void Net_QueuePlayerSettings(const int32_t *newWchoice = NULL);  // Queues a settings change, applied on a tick boundary on all peers.
 void Net_Disconnect(bool showScores);
 void Net_EnterMessage(void);
 void Net_SendRTS(int ridiculeNum);
@@ -165,9 +162,6 @@ void Net_SendUserMapName(void);
 void Net_InitiateVote();
 void Net_CancelVote();
 void Net_SubmitMapVote(bool vote_yes);
-
-void Net_ResetLocalSettings(void); // Drops any queued settings changes. Called when the tick FIFO is cleared.
-void Net_ApplyPlayerSettings(int playerNum, const playerSettings_t &settings);  // Called by the simulation.
 
 void Net_SendQuit(void);
 void Net_CheckPlayerQuit(int i);

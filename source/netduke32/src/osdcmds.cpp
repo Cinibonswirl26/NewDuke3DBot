@@ -965,7 +965,7 @@ static int osdcmd_cvar_set_game(osdcmdptr_t parm)
                             j++;
                         }
                         // Only queue valid values.
-                        Net_QueuePlayerOptions(newChoice);
+                        Net_QueuePlayerSettings(newChoice);
                     }
                 }
             }
