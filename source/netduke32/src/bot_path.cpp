@@ -147,8 +147,13 @@ static inline bool Path_StillLocked(NavLink_t const *l)
     return (l->flags & NLF_LOCKED) && Path_SectorLockedShut(l->sect);
 }
 
+static int32_t astarFuel; // Jetpack fuel of the bot we are planning for.
+
 static bool Path_LinkUsable(NavLink_t const *l)
 {
+    if (l->type == NL_JETPACK)
+        return astarFuel >= l->damage + NAV_JETPACK_RESERVE;
+
     // Locked doors/lifts are usable if we know which switch unlocks them.
     if (Path_StillLocked(l))
         return BotNav_UnlockSwitch(l->sect) >= 0;
@@ -168,6 +173,11 @@ static int32_t Path_BadPenalty(BotPath_t const *bp, int32_t from, int32_t to)
 static int32_t AStar_Search(BotPath_t const *bp, int32_t start, int32_t goalNode, int32_t maxExpand, int32_t *outCost)
 {
     AStar_Reserve();
+    {
+        // Which player is this for? (bp points into botPaths.)
+        int32_t const pn = bp ? (int32_t)(bp - botPaths) : -1;
+        astarFuel = (pn >= 0 && g_player[pn].ps) ? g_player[pn].ps->inv_amount[GET_JETPACK] : 0;
+    }
 
     if (++astarGen >= 0x7fffffff)
     {
@@ -340,6 +350,7 @@ bool BotPath_CostField(int playerNum, int32_t maxExpand)
         return false;
 
     AStar_Reserve();
+    astarFuel = g_player[playerNum].ps->inv_amount[GET_JETPACK];
     if (++astarGen >= 0x7fffffff)
     {
         Bmemset(astarStamp, 0, astarCap * sizeof(uint32_t));
@@ -603,6 +614,9 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
             break;
         }
 
+        if (bot_debug && bp->wp[bp->cur].linkType == NL_JETPACK)
+            OSD_Printf("JETPACK p%d landed at node %d\n", playerNum, bp->wp[bp->cur].node);
+
         bp->cur++;
         advanced = true;
         wp = &bp->wp[bp->cur];
@@ -701,6 +715,9 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
             int32_t const fromDist = Path_Dist2D(from->pos.x - p->pos.x, from->pos.y - p->pos.y);
             if (p->on_ground && fromDist < 128 && p->jumping_counter == 0)
                 bp->jumpHold = 10;
+            // Jumping into a vent: tuck in after take-off.
+            if ((g_nav.nodes[wp->node].flags & NNF_CROUCH) && !p->on_ground)
+                out->bits |= BIT(SK_CROUCH);
             break;
         }
         case NL_CROUCH:
@@ -713,6 +730,56 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
         case NL_SURFACE:
             out->bits |= BIT(SK_JUMP);
             break;
+        case NL_JETPACK:
+        {
+            // Take off from the source node, climb above the ledge, fly over, land.
+            auto const from = &g_nav.nodes[bp->wp[max(bp->cur - 1, 0)].node];
+            int32_t const flyEye   = target.z - NAV_EYE_STAND - (16 << 8);
+            int32_t const fromDist = Path_Dist2D(from->pos.x - p->pos.x, from->pos.y - p->pos.y);
+
+            if (!p->jetpack_on)
+            {
+                if (p->inv_amount[GET_JETPACK] <= 0)
+                {
+                    bp->valid = 0; // Out of fuel: replan on foot.
+                    break;
+                }
+                if (fromDist < 128)
+                {
+                    out->fvel = out->svel = 0;
+                    if (bp->useCooldown <= 0)
+                    {
+                        out->bits |= BIT(SK_JETPACK);
+                        bp->useCooldown = 10;
+                        if (bot_debug)
+                            OSD_Printf("JETPACK p%d takeoff at node %d -> node %d (fuel %d)\n", playerNum, bp->wp[max(bp->cur - 1, 0)].node, wp->node,
+                                       p->inv_amount[GET_JETPACK]);
+                    }
+                }
+                else if (fromDist > 0)
+                {
+                    out->fvel = ((from->pos.x - p->pos.x) * BOTPATH_MAXINPUT) / fromDist;
+                    out->svel = ((from->pos.y - p->pos.y) * BOTPATH_MAXINPUT) / fromDist;
+                }
+            }
+            else if (p->pos.z > flyEye + (8 << 8))
+            {
+                // Climb over the take-off point.
+                out->bits |= BIT(SK_JUMP);
+                if (fromDist > 48)
+                {
+                    out->fvel = ((from->pos.x - p->pos.x) * BOTPATH_MAXINPUT) / fromDist;
+                    out->svel = ((from->pos.y - p->pos.y) * BOTPATH_MAXINPUT) / fromDist;
+                }
+                else
+                    out->fvel = out->svel = 0;
+            }
+            else if (dist < 64)
+                out->bits |= BIT(SK_CROUCH); // Over the ledge: let down.
+
+            bp->progressTick = gameTick; // Flying is progress.
+            break;
+        }
         case NL_TELEPORT:
             if ((wp->linkFlags & NLF_PRESSJUMP) && p->cursectnum == wp->linkSect && p->on_ground)
                 bp->jumpHold = 10;
@@ -846,6 +913,12 @@ static bool Path_DangerAt(DukePlayer_t const *p, int32_t x, int32_t y, int32_t m
         }
 
     return false;
+}
+
+bool BotPath_UsingJetpack(int playerNum)
+{
+    auto const bp = &botPaths[playerNum];
+    return bp->valid && bp->cur < bp->len && bp->wp[bp->cur].linkType == NL_JETPACK;
 }
 
 bool BotPath_LedgeGuard(int playerNum, int32_t *fvel, int32_t *svel, bool momentumOnly)

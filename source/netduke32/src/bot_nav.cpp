@@ -767,6 +767,8 @@ static int32_t Nav_TestJump(NavNode_t const *a, NavNode_t const *b)
 static int32_t Nav_TestJumpInner(NavNode_t const *a, NavNode_t const *b)
 {
     static int32_t const jumpDelays[] = { 0, 3 };
+    // Into a crouch-only space (raised vent): jump, then hold crouch.
+    bool const crouchJump = (b->flags & NNF_CROUCH) != 0;
 
     for (int32_t const delay : jumpDelays)
     {
@@ -786,6 +788,8 @@ static int32_t Nav_TestJumpInner(NavNode_t const *a, NavNode_t const *b)
             in.fvel = (ed > 16) ? (ex * 2880) / ed : 0;
             in.svel = (ed > 16) ? (ey * 2880) / ed : 0;
             in.bits = (t >= delay) ? BIT(SK_JUMP) : 0;
+            if (crouchJump && t >= delay + 4)
+                in.bits |= BIT(SK_CROUCH);
 
             if (BotSim_Step(&st, &in) < 0)
                 break;
@@ -794,7 +798,8 @@ static int32_t Nav_TestJumpInner(NavNode_t const *a, NavNode_t const *b)
                 break;
 
             if (t > delay + 2 && st.on_ground && ed < 96 && st.jumping_counter == 0 &&
-                (st.sect == b->sect || klabs(st.pos.z + NAV_EYE_STAND - b->pos.z) < (6 << 8)))
+                (st.sect == b->sect || klabs(st.pos.z + NAV_EYE_STAND - b->pos.z) < (6 << 8) ||
+                 (crouchJump && klabs(st.pos.z + NAV_EYE_CROUCH - b->pos.z) < (8 << 8))))
                 return t + 1;
         }
     }
@@ -940,7 +945,7 @@ static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
         return Nav_EmitLink(bi, NL_CROUCH, baseCost * 2 + hazardCost + ((info.doorSect >= 0) ? 15 * NAV_COST_SCALE : 0), &info, 0);
     }
 
-    if (rise > PLAYER_STEP_HEIGHT - (4 << 8) && !(a->flags & NNF_UNDERWATER) && !(b->flags & NNF_CROUCH))
+    if (rise > PLAYER_STEP_HEIGHT - (4 << 8) && !(a->flags & NNF_UNDERWATER))
     {
         int32_t const ticks = Nav_TestJump(a, b);
         if (ticks > 0)
@@ -1117,6 +1122,86 @@ static void Nav_BuildTransportLinks(void)
     }
 }
 
+// Jetpack links: from a node up to a ledge too high to jump to. Proven by
+// checking that the take-off point has headroom up to the flight height and
+// that a straight sweep at that height reaches the ledge.
+static void Nav_BuildJetpackLinks(void)
+{
+    NavMoveInfo_t info;
+    Bmemset(&info, 0, sizeof(info));
+    info.doorSect = info.liftSect = -1;
+
+    int32_t const radius = 448;
+    int32_t       made = 0;
+
+    for (int32_t ai = 0; ai < g_nav.numNodes; ai++)
+    {
+        auto const a = &g_nav.nodes[ai];
+        if (a->flags & (NNF_UNDERWATER | NNF_WATER | NNF_CROUCH | NNF_LIFT | NNF_TELEPORTER))
+            continue;
+
+        int32_t cands[4], candD[4], numCands = 0;
+
+        Nav_HashQuery(a->pos.x, a->pos.y, radius, [&](int32_t bi) {
+            auto const b = &g_nav.nodes[bi];
+            int32_t const rise = a->pos.z - b->pos.z;
+            if (rise <= NAV_MAX_JUMP_UP || rise > (1024 << 8) || (b->flags & (NNF_UNDERWATER | NNF_LIFT | NNF_HAZARD)))
+                return;
+            // The ledge must be under open sky from where we take off.
+            if (a->ceilz > b->pos.z - (48 << 8))
+                return;
+            int32_t const d = Nav_Dist2D(b->pos.x - a->pos.x, b->pos.y - a->pos.y);
+            // Keep the 4 closest candidates (deterministic: ties by index).
+            if (numCands < 4)
+                cands[numCands] = bi, candD[numCands++] = d;
+            else
+            {
+                int worst = 0;
+                for (int k = 1; k < 4; k++)
+                    if (candD[k] > candD[worst] || (candD[k] == candD[worst] && cands[k] > cands[worst]))
+                        worst = k;
+                if (d < candD[worst] || (d == candD[worst] && bi < cands[worst]))
+                    cands[worst] = bi, candD[worst] = d;
+            }
+        });
+
+        for (int k = 0; k < numCands; k++)
+        {
+            auto const b = &g_nav.nodes[cands[k]];
+            int32_t const flyEye = b->pos.z - NAV_EYE_STAND - (16 << 8);
+
+            // Vertical: room to climb at the take-off point.
+            vec3_t  pos  = { a->pos.x, a->pos.y, flyEye };
+            int16_t sect = a->sect;
+            updatesectorz(pos.x, pos.y, pos.z, &sect);
+            if (sect < 0)
+                continue;
+            int32_t cz, ch, fz, fh;
+            getzrange(&pos, sect, &cz, &ch, &fz, &fh, 163L, CLIPMASK0);
+            if (cz > flyEye - (18 << 8))
+                continue;
+
+            // Horizontal: clear flight at that height.
+            clipmove(&pos, &sect, (b->pos.x - pos.x) << 14, (b->pos.y - pos.y) << 14, PLAYER_WALLDIST, PMINHEIGHT, PLAYER_STEP_HEIGHT, CLIPMASK0);
+            if (sect < 0 || klabs(pos.x - b->pos.x) > 16 || klabs(pos.y - b->pos.y) > 16)
+                continue;
+            if (sect != b->sect && klabs(getflorzofslope(sect, pos.x, pos.y) - b->pos.z) > (8 << 8))
+                continue;
+
+            int32_t const rise = a->pos.z - b->pos.z;
+            int32_t const fuel = 11 + rise / 2304 + candD[k] / NAV_RUNSPEED + 15;
+
+            navCurFrom = ai;
+            auto l = Nav_EmitLink(cands[k], NL_JETPACK, fuel * NAV_COST_SCALE + 20 * NAV_COST_SCALE, &info, 0);
+            l->damage = (int16_t)fuel;
+            made++;
+        }
+    }
+
+    if (bot_debug)
+        OSD_Printf("nav: %d jetpack links\n", made);
+}
+
 static void Nav_BuildLinks(void)
 {
     int32_t const rPortal2 = NAV_PORTAL_LINK_RADIUS * NAV_PORTAL_LINK_RADIUS;
@@ -1217,6 +1302,7 @@ static void Nav_BuildLinks(void)
     }
 
     Nav_BuildTransportLinks();
+    Nav_BuildJetpackLinks();
 
     // Group by source node (stable counting sort keeps the order deterministic).
     g_nav.numLinks = g_nav.maxLinks = navNumTemp;
@@ -1441,7 +1527,8 @@ static void Nav_ComputeReachStats(void)
         for (int32_t l = n->firstLink, le = l + n->numLinks; l < le; l++)
         {
             auto const link = &g_nav.links[l];
-            bool const passable = !(link->flags & NLF_LOCKED) || BotNav_UnlockSwitch(link->sect) >= 0;
+            // Reachable on foot: jetpack flights are reported separately.
+            bool const passable = link->type != NL_JETPACK && (!(link->flags & NLF_LOCKED) || BotNav_UnlockSwitch(link->sect) >= 0);
             if (passable && !reach[link->to])
                 reach[link->to] = 1, queue[tail++] = link->to;
         }

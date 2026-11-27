@@ -62,6 +62,7 @@ static int32_t navTestElapsed;
 static char    navTestFile[BMAX_PATH] = "bot_navtest.json";
 
 static int32_t traceplayer = -1;
+static int32_t giveJetpackPending; // Test cheat: give every bot a full jetpack once the map runs.
 static FILE   *traceFile;
 
 static void BotDebug_MeasurePhysics(int playerNum);
@@ -303,6 +304,14 @@ void BotDebug_EndTick(void)
 {
     if (ud.pause_on)
         return;
+
+    if (giveJetpackPending)
+    {
+        giveJetpackPending = 0;
+        for (int ALL_PLAYERS(i))
+            if (g_player[i].isBot)
+                g_player[i].ps->inv_amount[GET_JETPACK] = 1600;
+    }
 
     BotDebug_UpdateMetrics();
     BotDebug_WriteTrace();
@@ -557,8 +566,21 @@ static int osdcmd_bot_physics(osdcmdptr_t parm)
     return OSDCMD_OK;
 }
 
+static int osdcmd_bot_give_jetpack(osdcmdptr_t UNUSED(parm))
+{
+    UNREFERENCED_CONST_PARAMETER(parm);
+    if (numplayers > 1)
+    {
+        OSD_Printf("bot_give_jetpack: offline test cheat only\n");
+        return OSDCMD_OK;
+    }
+    giveJetpackPending = 1;
+    return OSDCMD_OK;
+}
+
 void BotDebug_RegisterCommands(void)
 {
+    OSD_RegisterFunction("bot_give_jetpack", "bot_give_jetpack: (offline test cheat) give every bot a full jetpack", osdcmd_bot_give_jetpack);
     OSD_RegisterFunction("bot_physics", "bot_physics [player]: measure jump/run/fall/jetpack physics with BotSim from a player's position", osdcmd_bot_physics);
     static osdcvardata_t cvar_bot_debug = { "bot_debug", "bot_debug: bot debug output level (0-3)", (void *)&bot_debug, CVAR_INT, 0, 3 };
     OSD_RegisterCvar(&cvar_bot_debug, osdcmd_cvar_set);

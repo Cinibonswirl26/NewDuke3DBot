@@ -109,6 +109,9 @@ int32_t BotPath_CostToNode(int32_t node);
 // onto a damaging floor. Returns true if it changed the velocity.
 bool BotPath_LedgeGuard(int playerNum, int32_t *fvel, int32_t *svel, bool momentumOnly = false);
 
+// True while the bot is executing a planned jetpack flight.
+bool BotPath_UsingJetpack(int playerNum);
+
 void BotPath_WriteJSON(FILE *f, int playerNum);
 void BotPath_DrawOverhead(int32_t cposx, int32_t cposy, int32_t xvect, int32_t yvect, int32_t xvect2, int32_t yvect2);
 void BotPath_RegisterCommands(void);

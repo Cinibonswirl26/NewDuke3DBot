@@ -300,6 +300,33 @@ void DukeBot_ResetAll()
     }
 }
 
+// Ticks until a picked-up item respawns, read from the respawn marker sitting
+// on it (the same red/yellow/green marker human players watch), or -1.
+static int32_t DukeBot_ItemRespawnTicks(int32_t spriteNum)
+{
+    auto const spr = &sprite[spriteNum];
+    if (!(spr->cstat & 32768) || spr->statnum == MAXSTATUS)
+        return -1;
+
+    for (int32_t i = headspritesect[spr->sectnum]; i >= 0; i = nextspritesect[i])
+    {
+        switch (tileGetMapping(sprite[i].picnum))
+        {
+            case RESPAWNMARKERRED__:
+            case RESPAWNMARKERYELLOW__:
+            case RESPAWNMARKERGREEN__:
+                if (klabs(sprite[i].x - spr->x) < 64 && klabs(sprite[i].y - spr->y) < 64)
+                    return max(g_itemRespawnTime - actor[i].t_data[0], 0);
+        }
+    }
+    return -1;
+}
+
+static bool DukeBot_IsGoalItemValid(int32_t spriteNum)
+{
+    return DukeBot_IsSpriteValid(spriteNum) || DukeBot_ItemRespawnTicks(spriteNum) >= 0;
+}
+
 // Pick the pickup worth the most per tick of travel, using real path costs
 // from a Dijkstra cost field (falls back to straight-line distance).
 static void DukeBot_ChooseItem(int snum)
@@ -317,7 +344,14 @@ static void DukeBot_ChooseItem(int snum)
         for (SPRITES_OF(stat_list[i], spriteNum))
         {
             auto spr = &sprite[spriteNum];
-            if (spriteNum == bot->lastGoalSprite || !DukeBot_IsSpriteValid(spriteNum))
+            if (spriteNum == bot->lastGoalSprite)
+                continue;
+
+            // Respawning items count too, if they come back about when we would get there.
+            int32_t const respawn = DukeBot_ItemRespawnTicks(spriteNum);
+            if (respawn < 0 && !DukeBot_IsSpriteValid(spriteNum))
+                continue;
+            if (respawn > 20 * REALGAMETICSPERSEC)
                 continue;
 
             int32_t const score = DukeBot_GetSpriteScore(snum, spriteNum);
@@ -334,6 +368,10 @@ static void DukeBot_ChooseItem(int snum)
             }
             else
                 cost = (DukeBot_GetDistWithDummy(snum, &spr->xyz) * NAV_COST_SCALE) / NAV_RUNSPEED;
+
+            // Waiting for a respawn costs time too.
+            if (respawn > 0)
+                cost = max(cost, respawn * NAV_COST_SCALE);
 
             // Value per unit of travel time; the constant favours nearby small items less.
             int32_t const utility = (score << 12) / (cost + 8 * NAV_COST_SCALE);
@@ -452,11 +490,15 @@ void DukeBot_GetInput(int snum, input_t* syn)
 
     if (bot->goalSprite != -1)
     {
-        if (bot->seekSpriteFailCount > BOT_SEEK_GIVEUP || !DukeBot_IsSpriteValid(bot->goalSprite) ||
+        // Just taken (respawn timer only started): somebody - maybe us - got it.
+        int32_t const respawn = DukeBot_ItemRespawnTicks(bot->goalSprite);
+        bool const justTaken = respawn >= 0 && respawn > g_itemRespawnTime - REALGAMETICSPERSEC;
+
+        if (bot->seekSpriteFailCount > BOT_SEEK_GIVEUP || justTaken || !DukeBot_IsGoalItemValid(bot->goalSprite) ||
             DukeBot_GetSpriteScore(snum, bot->goalSprite) <= 0)
         {
             // Gone (picked up by someone, or respawning) rather than given up on.
-            if (!DukeBot_IsSpriteValid(bot->goalSprite) && bot->seekSpriteFailCount < BOT_SEEK_GIVEUP)
+            if ((justTaken || !DukeBot_IsGoalItemValid(bot->goalSprite)) && bot->seekSpriteFailCount < BOT_SEEK_GIVEUP)
                 bot->itemsPicked++;
 
             bot->lastGoalSprite = bot->goalSprite;
@@ -607,6 +649,8 @@ void DukeBot_GetInput(int snum, input_t* syn)
         {
             if (mv.failed)
                 bot->seekSpriteFailCount = BOT_SEEK_GIVEUP + 1; // Abandon now; pick something else.
+            else if (mv.arrived && DukeBot_ItemRespawnTicks(bot->goalSprite) >= 0)
+                ;                                               // Waiting for it to respawn.
             else if (mv.arrived)
                 bot->seekSpriteFailCount += 30;                 // On top of it but it's still there: let it go.
             else if (botPaths[snum].stuckEvents && (bot->cycleCount & 15) == 0)
@@ -707,8 +751,8 @@ void DukeBot_GetInput(int snum, input_t* syn)
         syn->svel += ((sintable[(faceAngle + 512) & 2047] * strafeVal) >> 17);
     }
 
-    // Never leave the jetpack on by accident (planned jetpack use comes in M6).
-    if (p->jetpack_on && !(bot->cycleCount & 1))
+    // Jetpack only for planned flights: switch it off otherwise (edge-triggered key).
+    if (p->jetpack_on && !BotPath_UsingJetpack(snum) && !(syn->bits & BIT(SK_JETPACK)) && !(bot->cycleCount & 1))
         syn->bits |= BIT(SK_JETPACK);
 
     // Handle weapons and inventory.
@@ -752,7 +796,16 @@ void DukeBot_GetInput(int snum, input_t* syn)
     if ((klabs(syn->fvel) > BOT_MAXSPEED >> 2) || (klabs(syn->svel) > BOT_MAXSPEED >> 2))
         syn->bits |= BIT(SK_RUN);
 
-    syn->q16avel = min(max(fix16_from_int((((faceAngle + 1024 - pSpr->ang) & 2047) - 1024) >> 1), F16(-127)), F16(127));
+    // Turning: proportional, eased in, with a cap. Combat can snap like a
+    // player flicking the mouse; walking around turns more smoothly.
+    {
+        int32_t const delta   = (((faceAngle + 1024 - pSpr->ang) & 2047) - 1024);
+        int32_t const maxTurn = seePlayer ? 127 : 64;
+        int32_t       turn    = seePlayer ? (delta >> 1) : (delta * 3) / 8;
+        if (turn == 0 && delta != 0)
+            turn = ksgn(delta);
+        syn->q16avel = fix16_from_int(clamp(turn, -maxTurn, maxTurn));
+    }
 
     bot->cycleCount++;
 }

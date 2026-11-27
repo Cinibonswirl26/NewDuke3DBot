@@ -75,6 +75,9 @@ enum NavLinkFlags
     NLF_LIFTALT     = 1 << 6,   // With NLF_LIFT: lift must be at its other height.
 };
 
+// Jetpack links store the fuel they need (jetpack ticks) in NavLink_t::damage.
+#define NAV_JETPACK_RESERVE 120   // Never plan a flight that leaves less fuel than this.
+
 typedef struct
 {
     vec3_t   pos;           // x, y, floor z.
