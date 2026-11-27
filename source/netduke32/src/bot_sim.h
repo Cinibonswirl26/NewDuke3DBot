@@ -28,10 +28,10 @@ as published by the Free Software Foundation.
 
 typedef struct
 {
-    vec3_t  pos;            // Same convention as DukePlayer_t::pos (eye position).
-    vec3_t  vel;            // vel.x/vel.y in clipmove units (<<14), vel.z per tick.
+    vec3_t  pos;  // Same convention as DukePlayer_t::pos (eye position).
+    vec3_t  vel;  // vel.x/vel.y in clipmove units (<<14), vel.z per tick.
     int32_t runspeed;
-    int32_t fallDamage;     // Predicted fall damage accumulated (1000 = death).
+    int32_t fallDamage;  // Predicted fall damage accumulated (1000 = death).
     int16_t sect;
     int16_t jumping_counter;
     int16_t jetpack_fuel;
@@ -41,15 +41,15 @@ typedef struct
     uint8_t falling_counter;
     uint8_t jetpack_on;
     uint8_t shrunk;
-    uint8_t steroids;       // Steroids active (doubles speed when not using jetpack).
+    uint8_t steroids;  // Steroids active (doubles speed when not using jetpack).
     uint8_t spritebridge;
-    uint8_t lastLotag;      // Effective sector lotag used in the last step.
+    uint8_t lastLotag;  // Effective sector lotag used in the last step.
 } BotSimState;
 
 typedef struct
 {
-    int32_t  fvel, svel;    // World-space velocity request, like input_t.
-    uint32_t bits;          // SK_JUMP / SK_CROUCH / SK_JETPACK bits are honoured.
+    int32_t  fvel, svel;  // World-space velocity request, like input_t.
+    uint32_t bits;        // SK_JUMP / SK_CROUCH / SK_JETPACK bits are honoured.
 } BotSimInput;
 
 #define BOTSIM_DEATH_DAMAGE 1000

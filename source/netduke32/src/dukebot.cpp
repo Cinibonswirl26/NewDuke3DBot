@@ -28,93 +28,68 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "dnames.h"
 
 DukeBotAI_t botAI[MAXPLAYERS];
-int32_t botNameSeed;
+int32_t     botNameSeed;
 //input_t botInput[MAXPLAYERS];
 
 // Keep these 10 chars or under.
-const char* bot_names[] = {
-    "Bweebol",      "Chubbs",       "DickKikem",    "Balzac",
-    "2Phat",        "Dookie",       "Manhandlr",    "MurderBot",
-    "Lo Wang",      "Caleb",        "Bombshell",    "Scrotal",
-    "Arnie",        "Termin8r",     "SteelBalz",    "BotMcBot",
-    "Aimbot",       "DodgyMF",      "Devast8r",     "Overlord",
-    "Cycloid",      "Lenoman",      "BotHausen",    "CrazyJoe",
-    "BoSchitt",     "Duke4.bot",    "AliensSuk",    "Protozoid",
-    "Sgt.Farts",    "LigmaBot",     "Zuckerbrg",    "BogosBint",
-    "Dr.Proton",    "Rigelatin",    "Deez Nuts",    "GrsyMagic",
-    "Aniki",        "Darkholme",    "Ricardo",      "Gachi",
-    "CV-96",        "DEADBEEF",     "DukeBurgr",    "Mr. Ass",
-    "SukItDown",    "FISTOSHIT",    "Trash Man",    "DethKlok",
-    "Pickles",      "Skwisgaar",    "Wartooth",     "MurdrFace",
-    "Explosion",    "X2P1158",      "HAL 9000",     "DNCASHMAN",
-    "Zilla",        "Chernobog",    "Cerberus",     "PIZOFCHET",
-    "Dreemurr",     "Homer",        "Liztroop",     "Enforcer",
-    "Pigcop",       "MaknBacon",    "IcedPenis",    "Bazinga",
-    "Tile 2200",    "Dylan",        "Taradino",     "Lorelei",
-    "Thi",          "Doug",         "Ian",          "El Oscuro",
-    "Yogi",         "Yuri",         "Vinny",        "Ringo",
-    "Hank",         "Quintin",      "Orion",        "Phobos",
-    "Electric6",    "Carnage",      "Marvin",       "P. Dood",
-    "Covfefe",      "Gorefield",    "Zardoz",       "SEENINE",
-    "OOZFILTER",    "Meat",         "Sponge",       "Pretzel",
-    "Booti",        "Capussi",      "Scoot",        "Fromage",
-    "DankyKang",    "Wicket",       "HeThicc",      "V-Dub",
-    "Robotnik",     "WollSmoth",    "AAAAAAAAA",    "PlzHelpMe",
-    "Dio",          "VargFren",     "Pantherk",     "Luigo",
-    "JankOClok",    "CancrMaus",    "H4MMER",       "Gideon",
-    "BOTYOT",       "DUKEYOT",      "ABADBABE",     "BEEFBABE",
-    "DEADC0DE",     "DEFEC8ED",     "D0D0CACA",     "1337C0D3",
-    "Heskel",       "Bort",         "Kirk",         "Picard",
-    "Gnorts",       "FatComm&r",    "NEWBEAST",     "BATTLORD",
+const char *bot_names[] = {
+    "Bweebol",   "Chubbs",    "DickKikem", "Balzac",    "2Phat",     "Dookie",    "Manhandlr", "MurderBot", "Lo Wang",   "Caleb",     "Bombshell", "Scrotal",
+    "Arnie",     "Termin8r",  "SteelBalz", "BotMcBot",  "Aimbot",    "DodgyMF",   "Devast8r",  "Overlord",  "Cycloid",   "Lenoman",   "BotHausen", "CrazyJoe",
+    "BoSchitt",  "Duke4.bot", "AliensSuk", "Protozoid", "Sgt.Farts", "LigmaBot",  "Zuckerbrg", "BogosBint", "Dr.Proton", "Rigelatin", "Deez Nuts", "GrsyMagic",
+    "Aniki",     "Darkholme", "Ricardo",   "Gachi",     "CV-96",     "DEADBEEF",  "DukeBurgr", "Mr. Ass",   "SukItDown", "FISTOSHIT", "Trash Man", "DethKlok",
+    "Pickles",   "Skwisgaar", "Wartooth",  "MurdrFace", "Explosion", "X2P1158",   "HAL 9000",  "DNCASHMAN", "Zilla",     "Chernobog", "Cerberus",  "PIZOFCHET",
+    "Dreemurr",  "Homer",     "Liztroop",  "Enforcer",  "Pigcop",    "MaknBacon", "IcedPenis", "Bazinga",   "Tile 2200", "Dylan",     "Taradino",  "Lorelei",
+    "Thi",       "Doug",      "Ian",       "El Oscuro", "Yogi",      "Yuri",      "Vinny",     "Ringo",     "Hank",      "Quintin",   "Orion",     "Phobos",
+    "Electric6", "Carnage",   "Marvin",    "P. Dood",   "Covfefe",   "Gorefield", "Zardoz",    "SEENINE",   "OOZFILTER", "Meat",      "Sponge",    "Pretzel",
+    "Booti",     "Capussi",   "Scoot",     "Fromage",   "DankyKang", "Wicket",    "HeThicc",   "V-Dub",     "Robotnik",  "WollSmoth", "AAAAAAAAA", "PlzHelpMe",
+    "Dio",       "VargFren",  "Pantherk",  "Luigo",     "JankOClok", "CancrMaus", "H4MMER",    "Gideon",    "BOTYOT",    "DUKEYOT",   "ABADBABE",  "BEEFBABE",
+    "DEADC0DE",  "DEFEC8ED",  "D0D0CACA",  "1337C0D3",  "Heskel",    "Bort",      "Kirk",      "Picard",    "Gnorts",    "FatComm&r", "NEWBEAST",  "BATTLORD",
 };
 
 // This matrix is used to determine how far a dukebot will engage another player
 // based on what weapon they're carrying, and what weapon their opponent is using.
-static int32_t fdmatrix[MAX_WEAPONS][MAX_WEAPONS] =
-{
+static int32_t fdmatrix[MAX_WEAPONS][MAX_WEAPONS] = {
     //KNEE PIST SHOT CHAIN RPG PIPE SHRI DEVI TRIP FREE HAND EXPA <- ENEMY v US
-    {  128,  -1,  -1,  -1, 128,  -1,  -1,  -1, 128,  -1, 128,  -1 },   //KNEE
-    { 1024,1024,1024,1024,2560, 128,2560,2560,1024,2560,2560,2560 },   //PIST
-    {  512, 512, 512, 512,2560, 128,2560,2560,1024,2560,2560,2560 },   //SHOT
-    {  512, 512, 512, 512,2560, 128,2560,2560,1024,2560,2560,2560 },   //CHAIN
-    { 2560,2560,2560,2560,2560,2560,2560,2560,2560,2560,2560,2560 },   //RPG
-    {  512, 512, 512, 512,2048, 512,2560,2560, 512,2560,2560,2560 },   //PIPE
-    {  128, 128, 128, 128,2560, 128,2560,2560, 128, 128, 128, 128 },   //SHRI
-    { 1536,1536,1536,1536,2560,1536,1536,1536,1536,1536,1536,1536 },   //DEVI
-    {   -1,  -1,  -1,  -1,  -1,  -1,  -1,  -1,  -1,  -1,  -1,  -1 },   //TRIP
-    {  128, 128, 128, 128,2560, 128,2560,2560, 128, 128, 128, 128 },   //FREE
-    { 2560,2560,2560,2560,2560,2560,2560,2560,2560,2560,2560,2560 },   //HAND
-    {  128, 128, 128, 128,2560, 128,2560,2560, 128, 128, 128, 128 }    //EXPA
+    { 128, -1, -1, -1, 128, -1, -1, -1, 128, -1, 128, -1 },                      //KNEE
+    { 1024, 1024, 1024, 1024, 2560, 128, 2560, 2560, 1024, 2560, 2560, 2560 },   //PIST
+    { 512, 512, 512, 512, 2560, 128, 2560, 2560, 1024, 2560, 2560, 2560 },       //SHOT
+    { 512, 512, 512, 512, 2560, 128, 2560, 2560, 1024, 2560, 2560, 2560 },       //CHAIN
+    { 2560, 2560, 2560, 2560, 2560, 2560, 2560, 2560, 2560, 2560, 2560, 2560 },  //RPG
+    { 512, 512, 512, 512, 2048, 512, 2560, 2560, 512, 2560, 2560, 2560 },        //PIPE
+    { 128, 128, 128, 128, 2560, 128, 2560, 2560, 128, 128, 128, 128 },           //SHRI
+    { 1536, 1536, 1536, 1536, 2560, 1536, 1536, 1536, 1536, 1536, 1536, 1536 },  //DEVI
+    { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 },                          //TRIP
+    { 128, 128, 128, 128, 2560, 128, 2560, 2560, 128, 128, 128, 128 },           //FREE
+    { 2560, 2560, 2560, 2560, 2560, 2560, 2560, 2560, 2560, 2560, 2560, 2560 },  //HAND
+    { 128, 128, 128, 128, 2560, 128, 2560, 2560, 128, 128, 128, 128 }            //EXPA
 };
 
-static bool DukeBot_CanSee(vec3_t* pos1, int16_t sect1, vec3_t* pos2, int16_t sect2)
+static bool DukeBot_CanSee(vec3_t *pos1, int16_t sect1, vec3_t *pos2, int16_t sect2)
 {
-    return (cansee(pos1->x, pos1->y, pos1->z, sect1, pos2->x, pos2->y, pos2->z, sect2, CSTAT_WALL_1WAY | CSTAT_WALL_BLOCK_HITSCAN) ||
-            cansee(pos1->x, pos1->y, pos1->z - (24 << 8), sect1, pos2->x, pos2->y, pos2->z - (24 << 8), sect2, CSTAT_WALL_1WAY | CSTAT_WALL_BLOCK_HITSCAN) ||
-            cansee(pos1->x, pos1->y, pos1->z - (48 << 8), sect1, pos2->x, pos2->y, pos2->z - (48 << 8), sect2, CSTAT_WALL_1WAY | CSTAT_WALL_BLOCK_HITSCAN));
+    return (cansee(pos1->x, pos1->y, pos1->z, sect1, pos2->x, pos2->y, pos2->z, sect2, CSTAT_WALL_1WAY | CSTAT_WALL_BLOCK_HITSCAN)
+            || cansee(pos1->x, pos1->y, pos1->z - (24 << 8), sect1, pos2->x, pos2->y, pos2->z - (24 << 8), sect2, CSTAT_WALL_1WAY | CSTAT_WALL_BLOCK_HITSCAN)
+            || cansee(pos1->x, pos1->y, pos1->z - (48 << 8), sect1, pos2->x, pos2->y, pos2->z - (48 << 8), sect2, CSTAT_WALL_1WAY | CSTAT_WALL_BLOCK_HITSCAN));
 }
 
-static int32_t weapScore[MAX_WEAPONS][2] =
-{
+static int32_t weapScore[MAX_WEAPONS][2] = {
     // Weapon, Ammo
-    { 0,    0 },
-    { 20,   10 },    // PISTOL_WEAPON
-    { 120,  25 },    // SHOTGUN_WEAPON
-    { 50,   20 },    // CHAINGUN_WEAPON
-    { 200,  50 },    // RPG_WEAPON
-    { 60,   30 },    // HANDBOMB_WEAPON
-    { 80,   10 },    // SHRINKER_WEAPON
-    { 120,  25 },    // DEVISTATOR_WEAPON
-    { 50,   10 },    // TRIPBOMB_WEAPON
-    { 25,   10 },    // FREEZE_WEAPON
-    { 0,    0  },    // HANDREMOTE_WEAPON
-    { 200,  50 },    // GROW_WEAPON
+    { 0, 0 },    { 20, 10 },  // PISTOL_WEAPON
+    { 120, 25 },              // SHOTGUN_WEAPON
+    { 50, 20 },               // CHAINGUN_WEAPON
+    { 200, 50 },              // RPG_WEAPON
+    { 60, 30 },               // HANDBOMB_WEAPON
+    { 80, 10 },               // SHRINKER_WEAPON
+    { 120, 25 },              // DEVISTATOR_WEAPON
+    { 50, 10 },               // TRIPBOMB_WEAPON
+    { 25, 10 },               // FREEZE_WEAPON
+    { 0, 0 },                 // HANDREMOTE_WEAPON
+    { 200, 50 },              // GROW_WEAPON
 };
 
 static int32_t DukeBot_GetWeaponScore(int32_t pNum, int32_t spriteNum, int32_t weapon, bool ammo_only)
 {
     auto const p = g_player[pNum].ps;
-    
+
     if (ammo_only)
         return (p->ammo_amount[weapon] < p->max_ammo_amount[weapon]) ? weapScore[weapon][1] : 0;
 
@@ -132,30 +107,30 @@ static int32_t DukeBot_GetWeaponScore(int32_t pNum, int32_t spriteNum, int32_t w
 // Determines the priority of pickups for a bot.
 static int DukeBot_GetSpriteScore(int pNum, int32_t spriteNum)
 {
-    auto const p = g_player[pNum].ps;
-    int32_t score = 0;
+    auto const p     = g_player[pNum].ps;
+    int32_t    score = 0;
 
     switch (tileGetMapping(sprite[spriteNum].picnum))
     {
-        case FIRSTGUNSPRITE__:    score = DukeBot_GetWeaponScore(pNum, spriteNum, PISTOL_WEAPON, false); break;
-        case RPGSPRITE__:         score = DukeBot_GetWeaponScore(pNum, spriteNum, RPG_WEAPON, false); break;
-        case FREEZESPRITE__:      score = DukeBot_GetWeaponScore(pNum, spriteNum, FREEZE_WEAPON, false); break;
-        case SHRINKERSPRITE__:    score = DukeBot_GetWeaponScore(pNum, spriteNum, SHRINKER_WEAPON, false); break;
-        case HEAVYHBOMB__:        score = DukeBot_GetWeaponScore(pNum, spriteNum, HANDBOMB_WEAPON, false); break;
-        case CHAINGUNSPRITE__:    score = DukeBot_GetWeaponScore(pNum, spriteNum, CHAINGUN_WEAPON, false); break;
-        case TRIPBOMBSPRITE__:    score = DukeBot_GetWeaponScore(pNum, spriteNum, TRIPBOMB_WEAPON, false); break;
-        case SHOTGUNSPRITE__:     score = DukeBot_GetWeaponScore(pNum, spriteNum, SHOTGUN_WEAPON, false); break;
-        case DEVISTATORSPRITE__:  score = DukeBot_GetWeaponScore(pNum, spriteNum, DEVISTATOR_WEAPON, false); break;
+        case FIRSTGUNSPRITE__: score = DukeBot_GetWeaponScore(pNum, spriteNum, PISTOL_WEAPON, false); break;
+        case RPGSPRITE__: score = DukeBot_GetWeaponScore(pNum, spriteNum, RPG_WEAPON, false); break;
+        case FREEZESPRITE__: score = DukeBot_GetWeaponScore(pNum, spriteNum, FREEZE_WEAPON, false); break;
+        case SHRINKERSPRITE__: score = DukeBot_GetWeaponScore(pNum, spriteNum, SHRINKER_WEAPON, false); break;
+        case HEAVYHBOMB__: score = DukeBot_GetWeaponScore(pNum, spriteNum, HANDBOMB_WEAPON, false); break;
+        case CHAINGUNSPRITE__: score = DukeBot_GetWeaponScore(pNum, spriteNum, CHAINGUN_WEAPON, false); break;
+        case TRIPBOMBSPRITE__: score = DukeBot_GetWeaponScore(pNum, spriteNum, TRIPBOMB_WEAPON, false); break;
+        case SHOTGUNSPRITE__: score = DukeBot_GetWeaponScore(pNum, spriteNum, SHOTGUN_WEAPON, false); break;
+        case DEVISTATORSPRITE__: score = DukeBot_GetWeaponScore(pNum, spriteNum, DEVISTATOR_WEAPON, false); break;
 
-        case FREEZEAMMO__:        score = DukeBot_GetWeaponScore(pNum, spriteNum, FREEZE_WEAPON, true); break;
-        case AMMO__:              score = DukeBot_GetWeaponScore(pNum, spriteNum, PISTOL_WEAPON, true); break;
-        case BATTERYAMMO__:       score = DukeBot_GetWeaponScore(pNum, spriteNum, CHAINGUN_WEAPON, true); break;
-        case DEVISTATORAMMO__:    score = DukeBot_GetWeaponScore(pNum, spriteNum, DEVISTATOR_WEAPON, true); break;
-        case RPGAMMO__:           score = DukeBot_GetWeaponScore(pNum, spriteNum, RPG_WEAPON, true); break;
-        case CRYSTALAMMO__:       score = DukeBot_GetWeaponScore(pNum, spriteNum, SHRINKER_WEAPON, true); break;
-        case GROWAMMO__:          score = DukeBot_GetWeaponScore(pNum, spriteNum, GROW_WEAPON, true); break;
-        case HBOMBAMMO__:         score = DukeBot_GetWeaponScore(pNum, spriteNum, HANDBOMB_WEAPON, true); break;
-        case SHOTGUNAMMO__:       score = DukeBot_GetWeaponScore(pNum, spriteNum, SHOTGUN_WEAPON, true); break;
+        case FREEZEAMMO__: score = DukeBot_GetWeaponScore(pNum, spriteNum, FREEZE_WEAPON, true); break;
+        case AMMO__: score = DukeBot_GetWeaponScore(pNum, spriteNum, PISTOL_WEAPON, true); break;
+        case BATTERYAMMO__: score = DukeBot_GetWeaponScore(pNum, spriteNum, CHAINGUN_WEAPON, true); break;
+        case DEVISTATORAMMO__: score = DukeBot_GetWeaponScore(pNum, spriteNum, DEVISTATOR_WEAPON, true); break;
+        case RPGAMMO__: score = DukeBot_GetWeaponScore(pNum, spriteNum, RPG_WEAPON, true); break;
+        case CRYSTALAMMO__: score = DukeBot_GetWeaponScore(pNum, spriteNum, SHRINKER_WEAPON, true); break;
+        case GROWAMMO__: score = DukeBot_GetWeaponScore(pNum, spriteNum, GROW_WEAPON, true); break;
+        case HBOMBAMMO__: score = DukeBot_GetWeaponScore(pNum, spriteNum, HANDBOMB_WEAPON, true); break;
+        case SHOTGUNAMMO__: score = DukeBot_GetWeaponScore(pNum, spriteNum, SHOTGUN_WEAPON, true); break;
 
         case COLA__:
             if (sprite[p->i].extra < 50)
@@ -193,9 +168,7 @@ static int DukeBot_GetSpriteScore(int pNum, int32_t spriteNum)
             if (p->inv_amount[GET_HEATS] < 1200)
                 score = 5;
             break;
-        case ACCESSCARD__:
-            score = 1;
-            break;
+        case ACCESSCARD__: score = 1; break;
         case BOOTS__:
             if (p->inv_amount[GET_BOOTS] < 200)
                 score = 15;
@@ -210,9 +183,7 @@ static int DukeBot_GetSpriteScore(int pNum, int32_t spriteNum)
             if (p->inv_amount[GET_HOLODUKE] < 2400)
                 score = 5;
             break;
-        case RESPAWNMARKERGREEN__:
-            score = 1;
-            break;
+        case RESPAWNMARKERGREEN__: score = 1; break;
     }
 
     return X_OnEventWithReturn(EVENT_BOTGETSPRITESCORE, spriteNum, pNum, score);
@@ -227,16 +198,16 @@ static bool DukeBot_IsSpriteValid(int32_t spriteNum)
     return !((spr->xrepeat <= 0) || (spr->yrepeat <= 0) || ((spr->cstat & 32768) == 32768) || (spr->statnum == MAXSTATUS));
 }
 
-static int32_t DukeBot_GetDistWithDummy(int32_t playerNum, vec3_t* pos)
+static int32_t DukeBot_GetDistWithDummy(int32_t playerNum, vec3_t *pos)
 {
-    auto const p = g_player[playerNum].ps;
-    auto pSpr = &sprite[p->i];
+    auto const p    = g_player[playerNum].ps;
+    auto       pSpr = &sprite[p->i];
 
     int32_t dist1 = dist(&pSpr->xyz, pos);
 
     if (p->dummyplayersprite != -1)
     {
-        pSpr = &sprite[p->dummyplayersprite];
+        pSpr          = &sprite[p->dummyplayersprite];
         int32_t dist2 = dist(&pSpr->xyz, pos);
         if (dist2 < dist1)
             return dist2;
@@ -249,23 +220,22 @@ static void DukeBot_Init(int32_t playerNum)
 {
     auto const bot = &botAI[playerNum];
 
-    bot->goalPlayer = playerNum;
-    bot->goalSprite = -1;
+    bot->goalPlayer      = playerNum;
+    bot->goalSprite      = -1;
     bot->goalSpriteScore = 0;
-    bot->lastGoalSprite = -1;
-    bot->roamNode = -1;
-    bot->roamUntil = 0;
+    bot->lastGoalSprite  = -1;
+    bot->roamNode        = -1;
+    bot->roamUntil       = 0;
 
     bot->moveCount = bot->cycleCount = 0;
 
     bot->seekSpriteCooldown = bot->seekSpriteFailCount = 0;
-    bot->waterSubmergeTime = 0;
+    bot->waterSubmergeTime                             = 0;
 
     bot->rand = 1996 + playerNum;
 
     bot->goalPos = g_player[playerNum].ps->pos;
-    for(int32_t ALL_PLAYERS(i))
-        bot->lastSeenPlayerPos[i] = g_player[i].ps->pos;
+    for (int32_t ALL_PLAYERS(i)) bot->lastSeenPlayerPos[i] = g_player[i].ps->pos;
 
     BotPath_Reset(playerNum);
 }
@@ -278,7 +248,7 @@ void DukeBot_Activate(int32_t playerNum)
 
     DukeBot_Init(playerNum);
 
-    snprintf(g_player[playerNum].user_name, sizeof(g_player[0].user_name), "*%s", bot_names[(seed_krand(&botNameSeed)+playerNum) % ARRAY_SIZE(bot_names)]);
+    snprintf(g_player[playerNum].user_name, sizeof(g_player[0].user_name), "*%s", bot_names[(seed_krand(&botNameSeed) + playerNum) % ARRAY_SIZE(bot_names)]);
 
     bot->active = 1;
 }
@@ -287,9 +257,9 @@ void DukeBot_ResetAll()
 {
     BotPath_ResetAll();
 
-    for(int32_t ALL_PLAYERS(playerNum))
+    for (int32_t ALL_PLAYERS(playerNum))
     {
-        DukeBotAI_t* bot = &botAI[playerNum];
+        DukeBotAI_t *bot = &botAI[playerNum];
         if (!g_player[playerNum].isBot)
             continue;
 
@@ -336,7 +306,7 @@ static void DukeBot_ChooseItem(int snum)
     bool const haveField = BotPath_CostField(snum, BOTPATH_MAXEXPAND / 2);
 
     static int32_t const stat_list[] = { STAT_ACTOR, STAT_ZOMBIEACTOR };
-    int32_t bestSprite = -1, bestUtility = 0, bestScore = 0;
+    int32_t              bestSprite = -1, bestUtility = 0, bestScore = 0;
 
     for (int32_t i = 0; i < (int32_t)ARRAY_SIZE(stat_list); i++)
     {
@@ -362,9 +332,9 @@ static void DukeBot_ChooseItem(int snum)
             if (haveField)
             {
                 int32_t const node = BotNav_NearestNode(&spr->xyz, spr->sectnum, 384);
-                cost = (node >= 0) ? BotPath_CostToNode(node) : -1;
+                cost               = (node >= 0) ? BotPath_CostToNode(node) : -1;
                 if (cost < 0)
-                    continue; // Unreachable (or too far to matter).
+                    continue;  // Unreachable (or too far to matter).
             }
             else
                 cost = (DukeBot_GetDistWithDummy(snum, &spr->xyz) * NAV_COST_SCALE) / NAV_RUNSPEED;
@@ -399,18 +369,18 @@ static void DukeBot_ChooseItem(int snum)
     bot->seekSpriteCooldown = 30;
 }
 
-void DukeBot_GetInput(int snum, input_t* syn)
+void DukeBot_GetInput(int snum, input_t *syn)
 {
-    auto const bot = &botAI[snum];
-    auto const p = g_player[snum].ps;
-    auto const pSpr = &sprite[p->i];
-    auto goalp = g_player[bot->goalPlayer].ps;
+    auto const bot   = &botAI[snum];
+    auto const p     = g_player[snum].ps;
+    auto const pSpr  = &sprite[p->i];
+    auto       goalp = g_player[bot->goalPlayer].ps;
 
-    syn->fvel = 0;
-    syn->svel = 0;
+    syn->fvel    = 0;
+    syn->svel    = 0;
     syn->q16avel = 0;
     syn->q16horz = 0;
-    syn->bits = 0;
+    syn->bits    = 0;
     syn->extbits = 0;
 
     if (!bot->active || ud.limit_hit || ud.pause_on)
@@ -429,17 +399,17 @@ void DukeBot_GetInput(int snum, input_t* syn)
 
     bot->respawnTime = 0;
 
-    if (pSpr->sectnum == -1) // If we're in void, there's nothing else we can do. Bail.
+    if (pSpr->sectnum == -1)  // If we're in void, there's nothing else we can do. Bail.
         return;
 
     // If we can't see our target, or, given a small random chance, find someone else.
     if ((bot->cycleCount % 8) == 0)
     {
         vec3_t testPos = sprite[goalp->i].xyz;
-        if(!DukeBot_CanSee(&pSpr->xyz, pSpr->sectnum, &testPos, sprite[goalp->i].sectnum) || !(seed_krand(&bot->rand) % 512))
+        if (!DukeBot_CanSee(&pSpr->xyz, pSpr->sectnum, &testPos, sprite[goalp->i].sectnum) || !(seed_krand(&bot->rand) % 512))
         {
             bot->goalPlayer = snum;
-            goalp = g_player[snum].ps;
+            goalp           = g_player[snum].ps;
         }
     }
 
@@ -464,8 +434,8 @@ void DukeBot_GetInput(int snum, input_t* syn)
 
                 if (pOther->dummyplayersprite != -1)
                 {
-                    auto pOtherDummySpr = &sprite[pOther->dummyplayersprite];
-                    int32_t dummyDist = dist(&pSpr->xyz, &pOtherDummySpr->xyz);
+                    auto    pOtherDummySpr = &sprite[pOther->dummyplayersprite];
+                    int32_t dummyDist      = dist(&pSpr->xyz, &pOtherDummySpr->xyz);
 
                     if (!DukeBot_CanSee(&pSpr->xyz, pSpr->sectnum, &pOtherDummySpr->xyz, pOtherDummySpr->sectnum))
                         dummyDist <<= 1;
@@ -476,9 +446,9 @@ void DukeBot_GetInput(int snum, input_t* syn)
 
                 if (curDist < lastDist)
                 {
-                    lastDist = curDist;
+                    lastDist        = curDist;
                     bot->goalPlayer = otherPlayer;
-                    goalp = g_player[otherPlayer].ps;
+                    goalp           = g_player[otherPlayer].ps;
                 }
             }
         }
@@ -491,21 +461,21 @@ void DukeBot_GetInput(int snum, input_t* syn)
     if (bot->goalSprite != -1)
     {
         // Just taken (respawn timer only started): somebody - maybe us - got it.
-        int32_t const respawn = DukeBot_ItemRespawnTicks(bot->goalSprite);
-        bool const justTaken = respawn >= 0 && respawn > g_itemRespawnTime - REALGAMETICSPERSEC;
+        int32_t const respawn   = DukeBot_ItemRespawnTicks(bot->goalSprite);
+        bool const    justTaken = respawn >= 0 && respawn > g_itemRespawnTime - REALGAMETICSPERSEC;
 
-        if (bot->seekSpriteFailCount > BOT_SEEK_GIVEUP || justTaken || !DukeBot_IsGoalItemValid(bot->goalSprite) ||
-            DukeBot_GetSpriteScore(snum, bot->goalSprite) <= 0)
+        if (bot->seekSpriteFailCount > BOT_SEEK_GIVEUP || justTaken || !DukeBot_IsGoalItemValid(bot->goalSprite)
+            || DukeBot_GetSpriteScore(snum, bot->goalSprite) <= 0)
         {
             // Gone (picked up by someone, or respawning) rather than given up on.
             if ((justTaken || !DukeBot_IsGoalItemValid(bot->goalSprite)) && bot->seekSpriteFailCount < BOT_SEEK_GIVEUP)
                 bot->itemsPicked++;
 
-            bot->lastGoalSprite = bot->goalSprite;
-            bot->goalSprite = -1;
-            bot->goalSpriteScore = 0;
+            bot->lastGoalSprite      = bot->goalSprite;
+            bot->goalSprite          = -1;
+            bot->goalSpriteScore     = 0;
             bot->seekSpriteFailCount = 0;
-            bot->seekSpriteCooldown = 15;
+            bot->seekSpriteCooldown  = 15;
         }
     }
 
@@ -513,39 +483,40 @@ void DukeBot_GetInput(int snum, input_t* syn)
         DukeBot_ChooseItem(snum);
 
     // ---- Situation ----------------------------------------------------------
-    auto const pSect = &sector[pSpr->sectnum];
-    auto const gpSpr = &sprite[goalp->i];
+    auto const pSect    = &sector[pSpr->sectnum];
+    auto const gpSpr    = &sprite[goalp->i];
     auto const gItemSpr = (bot->goalSprite != -1) ? &sprite[bot->goalSprite] : NULL;
 
-    bool const seePlayer = ((bot->goalPlayer != snum) && !goalp->dead_flag && DukeBot_CanSee(&pSpr->xyz, pSpr->sectnum, &gpSpr->xyz, gpSpr->sectnum));
-    bool const prioritizeItems = ((pSpr->extra <= 50) || (p->curr_weapon == KNEE_WEAPON && p->inv_amount[GET_STEROIDS] == 0) || (p->ammo_amount[p->curr_weapon] <= (p->max_ammo_amount[p->curr_weapon] >> 3)));
+    bool const seePlayer       = ((bot->goalPlayer != snum) && !goalp->dead_flag && DukeBot_CanSee(&pSpr->xyz, pSpr->sectnum, &gpSpr->xyz, gpSpr->sectnum));
+    bool const prioritizeItems = ((pSpr->extra <= 50) || (p->curr_weapon == KNEE_WEAPON && p->inv_amount[GET_STEROIDS] == 0)
+                                  || (p->ammo_amount[p->curr_weapon] <= (p->max_ammo_amount[p->curr_weapon] >> 3)));
 
     int32_t const gpDist = max(ldist(&pSpr->xyz, &gpSpr->xyz), 1);
 
-    int32_t moveFlags = 0;
+    int32_t moveFlags   = 0;
     int32_t combatFlags = 0;
-    int32_t faceAngle = fix16_to_int(p->q16ang);
+    int32_t faceAngle   = fix16_to_int(p->q16ang);
 
     if (!seePlayer && !bot->reactionTime)
-        bot->reactionTime = BOT_MIN_REACTION_TIME+(seed_krand(&bot->rand) % ((BOT_MAX_REACTION_TIME+1)-BOT_MIN_REACTION_TIME));
+        bot->reactionTime = BOT_MIN_REACTION_TIME + (seed_krand(&bot->rand) % ((BOT_MAX_REACTION_TIME + 1) - BOT_MIN_REACTION_TIME));
 
     // ---- Combat (unchanged behaviour; improved in the combat phase) ---------
     if (seePlayer)
     {
-        int32_t fightDist = max(fdmatrix[p->curr_weapon][goalp->curr_weapon], 128);
-        int32_t zAngle = 100 - ((gpSpr->z - pSpr->z) * 8) / gpDist;
+        int32_t fightDist  = max(fdmatrix[p->curr_weapon][goalp->curr_weapon], 128);
+        int32_t zAngle     = 100 - ((gpSpr->z - pSpr->z) * 8) / gpDist;
         int32_t angleDelta = G_GetAngleDelta(pSpr->ang, getangle(gpSpr->x - pSpr->x, gpSpr->y - pSpr->y));
 
         hitdata_t hit;
-        hitscan(&p->pos, p->cursectnum, sintable[(pSpr->ang + 512) & 2047], sintable[pSpr->ang & 2047],
-            fix16_to_int(F16(100) - p->q16horiz - p->q16horizoff) * 32, &hit, CLIPMASK1);
+        hitscan(&p->pos, p->cursectnum, sintable[(pSpr->ang + 512) & 2047], sintable[pSpr->ang & 2047], fix16_to_int(F16(100) - p->q16horiz - p->q16horizoff) * 32,
+                &hit, CLIPMASK1);
 
-        faceAngle = getangle(gpSpr->x - pSpr->x, gpSpr->y - pSpr->y);
+        faceAngle                               = getangle(gpSpr->x - pSpr->x, gpSpr->y - pSpr->y);
         bot->lastSeenPlayerPos[bot->goalPlayer] = gpSpr->xyz;
 
-        if (bot->reactionTime > 0) // We haven't had time to react yet.
+        if (bot->reactionTime > 0)  // We haven't had time to react yet.
             bot->reactionTime--;
-        else if(klabs(angleDelta) < 1024) // Shoot when we're roughly facing our target.
+        else if (klabs(angleDelta) < 1024)  // Shoot when we're roughly facing our target.
             syn->bits |= BIT(SK_FIRE);
 
         // Handle special weapon cases.
@@ -558,7 +529,7 @@ void DukeBot_GetInput(int snum, input_t* syn)
         if ((p->curr_weapon == HANDBOMB_WEAPON) && (!(seed_krand(&bot->rand) & 7)))
             syn->bits &= ~BIT(SK_FIRE);
 
-        if ((gpSpr->yrepeat < 32) || (gpSpr->pal == 1)) // Target shrunk or frozen?
+        if ((gpSpr->yrepeat < 32) || (gpSpr->pal == 1))  // Target shrunk or frozen?
         {
             combatFlags |= BOT_COMBAT_STOMP;
             syn->bits &= ~BIT(SK_FIRE);
@@ -572,24 +543,23 @@ void DukeBot_GetInput(int snum, input_t* syn)
             combatFlags |= BOT_COMBAT_MELEE;
 
         // Back up for targets too far above us.
-        if(!(combatFlags & (BOT_COMBAT_MELEE | BOT_COMBAT_STOMP)))
+        if (!(combatFlags & (BOT_COMBAT_MELEE | BOT_COMBAT_STOMP)))
             fightDist = max(fightDist, (klabs(gpSpr->z - pSpr->z) >> 4));
 
         if (!prioritizeItems || (combatFlags & (BOT_COMBAT_MELEE | BOT_COMBAT_STOMP)))
         {
-            vec2_t fightPos = { (gpSpr->x + ((pSpr->x - gpSpr->x) * fightDist / gpDist)),
-                                (gpSpr->y + ((pSpr->y - gpSpr->y) * fightDist / gpDist)) };
+            vec2_t fightPos = { (gpSpr->x + ((pSpr->x - gpSpr->x) * fightDist / gpDist)), (gpSpr->y + ((pSpr->y - gpSpr->y) * fightDist / gpDist)) };
 
             syn->fvel += (fightPos.x - pSpr->x) * 2047 / gpDist;
             syn->svel += (fightPos.y - pSpr->y) * 2047 / gpDist;
         }
 
-        if (gpDist > 980 && p->curr_weapon == KNEE_WEAPON) // Don't kick if target is too far. Prevents boot slowdown.
+        if (gpDist > 980 && p->curr_weapon == KNEE_WEAPON)  // Don't kick if target is too far. Prevents boot slowdown.
             syn->bits &= ~BIT(SK_FIRE);
-        else if (gpDist < 980 && p->curr_weapon != KNEE_WEAPON) // We're close, give 'em the boot.
+        else if (gpDist < 980 && p->curr_weapon != KNEE_WEAPON)  // We're close, give 'em the boot.
             syn->bits |= BIT(SK_QUICK_KICK);
 
-        if (!bot->reactionTime) // If we've had time to react, start turning.
+        if (!bot->reactionTime)  // If we've had time to react, start turning.
         {
             syn->q16horz = min(max(fix16_from_int(zAngle) - p->q16horiz, F16(-MAXHORIZ)), F16(MAXHORIZ));
             syn->bits |= BIT(SK_AIMMODE);
@@ -599,7 +569,7 @@ void DukeBot_GetInput(int snum, input_t* syn)
     // ---- Navigation ---------------------------------------------------------
     // While fighting at range the combat block positions us directly. Otherwise
     // walk the nav graph to: the chosen item, else the enemy, else a roam node.
-    bool const combatMove = seePlayer && (!prioritizeItems || (combatFlags & (BOT_COMBAT_MELEE | BOT_COMBAT_STOMP)));
+    bool const combatMove       = seePlayer && (!prioritizeItems || (combatFlags & (BOT_COMBAT_MELEE | BOT_COMBAT_STOMP)));
     bool const fightingNearItem = combatMove && gItemSpr && ldist(&pSpr->xyz, &gItemSpr->xyz) < 1024;
 
     if (g_nav.built && (!combatMove || fightingNearItem))
@@ -610,12 +580,12 @@ void DukeBot_GetInput(int snum, input_t* syn)
 
         if (gItemSpr)
         {
-            goal = gItemSpr->xyz;
+            goal     = gItemSpr->xyz;
             goalSect = gItemSpr->sectnum;
         }
         else if (bot->goalPlayer != snum && !goalp->dead_flag && gameTick >= bot->roamUntil)
         {
-            goal = gpSpr->xyz;
+            goal     = gpSpr->xyz;
             goalSect = gpSpr->sectnum;
         }
         else
@@ -625,12 +595,12 @@ void DukeBot_GetInput(int snum, input_t* syn)
                 bot->roamNode = BotNav_RandomNode(&bot->rand);
             if (bot->roamNode >= 0)
             {
-                goal = g_nav.nodes[bot->roamNode].pos;
+                goal     = g_nav.nodes[bot->roamNode].pos;
                 goalSect = g_nav.nodes[bot->roamNode].sect;
             }
             else
             {
-                goal = pSpr->xyz;
+                goal     = pSpr->xyz;
                 goalSect = pSpr->sectnum;
             }
         }
@@ -648,11 +618,11 @@ void DukeBot_GetInput(int snum, input_t* syn)
         if (gItemSpr)
         {
             if (mv.failed)
-                bot->seekSpriteFailCount = BOT_SEEK_GIVEUP + 1; // Abandon now; pick something else.
+                bot->seekSpriteFailCount = BOT_SEEK_GIVEUP + 1;  // Abandon now; pick something else.
             else if (mv.arrived && DukeBot_ItemRespawnTicks(bot->goalSprite) >= 0)
-                ;                                               // Waiting for it to respawn.
+                ;  // Waiting for it to respawn.
             else if (mv.arrived)
-                bot->seekSpriteFailCount += 30;                 // On top of it but it's still there: let it go.
+                bot->seekSpriteFailCount += 30;  // On top of it but it's still there: let it go.
             else if (botPaths[snum].stuckEvents && (bot->cycleCount & 15) == 0)
                 bot->seekSpriteFailCount++;
         }
@@ -660,7 +630,7 @@ void DukeBot_GetInput(int snum, input_t* syn)
         if (roaming && (mv.arrived || mv.failed))
             bot->roamNode = -1;
         else if (!roaming && !gItemSpr && mv.failed)
-            bot->roamUntil = gameTick + 3 * REALGAMETICSPERSEC; // Can't reach the enemy: wander for a bit.
+            bot->roamUntil = gameTick + 3 * REALGAMETICSPERSEC;  // Can't reach the enemy: wander for a bit.
     }
 
     // Dodge incoming projectiles.
@@ -670,27 +640,28 @@ void DukeBot_GetInput(int snum, input_t* syn)
         int32_t dodgeSpeed = 0;
         switch (tileGetMapping(sprite[spr].picnum))
         {
-            case TONGUE__:      dodgeSpeed = 4;  break;
-            case FREEZEBLAST__: dodgeSpeed = 4;  break;
+            case TONGUE__: dodgeSpeed = 4; break;
+            case FREEZEBLAST__: dodgeSpeed = 4; break;
             case SHRINKSPARK__: dodgeSpeed = 16; break;
-            case RPG__:         dodgeSpeed = 16; break;
-            default:                  dodgeSpeed = 0;  break;
+            case RPG__: dodgeSpeed = 16; break;
+            default: dodgeSpeed = 0; break;
         }
 
         if (dodgeSpeed)
         {
-            vec3_t projPos = sprite[spr].xyz;
+            vec3_t  projPos    = sprite[spr].xyz;
             int32_t angleDelta = G_GetAngleDelta(pSpr->ang, getangle(projPos.x - pSpr->x, projPos.y - pSpr->y));
 
-            if (klabs(angleDelta) > 1024) // Don't dodge projectiles we can't see.
+            if (klabs(angleDelta) > 1024)  // Don't dodge projectiles we can't see.
                 continue;
 
             for (int32_t dodgeCnt = 0; dodgeCnt <= 8; dodgeCnt++)
             {
-                if (tmulscale11(projPos.x - pSpr->x, projPos.x - pSpr->x, projPos.y - pSpr->y, projPos.y - pSpr->y, (projPos.z - pSpr->z) >> 4, (projPos.z - pSpr->z) >> 4) < 3072)
+                if (tmulscale11(projPos.x - pSpr->x, projPos.x - pSpr->x, projPos.y - pSpr->y, projPos.y - pSpr->y, (projPos.z - pSpr->z) >> 4,
+                                (projPos.z - pSpr->z) >> 4)
+                    < 3072)
                 {
-                    vec2_t d = { sintable[(sprite[spr].ang + 512) & 2047],
-                                 sintable[sprite[spr].ang & 2047] };
+                    vec2_t d = { sintable[(sprite[spr].ang + 512) & 2047], sintable[sprite[spr].ang & 2047] };
 
                     int32_t dodgeDir;
                     if ((pSpr->x - projPos.x) * d.y > (pSpr->y - projPos.y) * d.x)
@@ -717,7 +688,7 @@ void DukeBot_GetInput(int snum, input_t* syn)
     if (moveFlags & BOT_MOVE_STRAFE)
     {
         int32_t strafeClock = (int32_t)(bot->cycleCount * TICSPERFRAME) + snum * 13468;
-        int32_t strafeVal = sintable[(strafeClock << 6) & 2047];
+        int32_t strafeVal   = sintable[(strafeClock << 6) & 2047];
 
         strafeVal += sintable[((strafeClock + 4245) << 5) & 2047];
         strafeVal += sintable[((strafeClock + 6745) << 4) & 2047];
@@ -733,7 +704,7 @@ void DukeBot_GetInput(int snum, input_t* syn)
             else
                 strafeVal -= 8192;
 
-            if ((gpDist > 256) && !(seed_krand(&bot->rand) % 200) && pSect->lotag != ST_2_UNDERWATER) // Randomly jump around a bit in battle.
+            if ((gpDist > 256) && !(seed_krand(&bot->rand) % 200) && pSect->lotag != ST_2_UNDERWATER)  // Randomly jump around a bit in battle.
             {
                 // ...but only where a hop in any direction lands on safe ground.
                 bool safe = true;
@@ -765,7 +736,7 @@ void DukeBot_GetInput(int snum, input_t* syn)
 
             if (p->gotweapon[i] && p->ammo_amount[i])
             {
-                syn->bits |= (i+1) << SK_WEAPON_BITS;
+                syn->bits |= (i + 1) << SK_WEAPON_BITS;
                 break;
             }
         }
@@ -783,7 +754,7 @@ void DukeBot_GetInput(int snum, input_t* syn)
     // if the slide would carry us over a deadly edge).
     {
         bool const unplanned = combatMove || dodging || (moveFlags & BOT_MOVE_STRAFE) || !p->on_ground;
-        int32_t fvel = syn->fvel, svel = syn->svel;
+        int32_t    fvel = syn->fvel, svel = syn->svel;
         if (BotPath_LedgeGuard(snum, &fvel, &svel, !unplanned))
             syn->fvel = fvel, syn->svel = svel;
     }

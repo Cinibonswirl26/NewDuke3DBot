@@ -24,11 +24,11 @@ as published by the Free Software Foundation.
 BotPath_t botPaths[MAXPLAYERS];
 int32_t   bot_path_show;
 
-#define BOTPATH_BAD_PENALTY   (60 * NAV_COST_SCALE)
-#define BOTPATH_BAD_TICKS     (10 * REALGAMETICSPERSEC)
-#define BOTPATH_STUCK_TICKS   (REALGAMETICSPERSEC + REALGAMETICSPERSEC / 2)
-#define BOTPATH_REPLAN_TICKS  (3 * REALGAMETICSPERSEC)
-#define BOTPATH_MAXINPUT      2880
+#define BOTPATH_BAD_PENALTY  (60 * NAV_COST_SCALE)
+#define BOTPATH_BAD_TICKS    (10 * REALGAMETICSPERSEC)
+#define BOTPATH_STUCK_TICKS  (REALGAMETICSPERSEC + REALGAMETICSPERSEC / 2)
+#define BOTPATH_REPLAN_TICKS (3 * REALGAMETICSPERSEC)
+#define BOTPATH_MAXINPUT     2880
 
 static inline int32_t Path_Dist2D(int32_t dx, int32_t dy)
 {
@@ -53,17 +53,18 @@ static bool Path_SafeToUse(DukePlayer_t const *p, int32_t angle)
 
         if (tagWall >= 0 && (uint16_t)wall[tagWall].lotag == 65535)
             return false;
-        if (tagSprite >= 0 && ((uint16_t)sprite[tagSprite].lotag == 65535 ||
-                               (tileGetMapping(sprite[tagSprite].picnum) >= NUKEBUTTON__ && tileGetMapping(sprite[tagSprite].picnum) <= NUKEBUTTON__ + 3)))
+        if (tagSprite >= 0
+            && ((uint16_t)sprite[tagSprite].lotag == 65535
+                || (tileGetMapping(sprite[tagSprite].picnum) >= NUKEBUTTON__ && tileGetMapping(sprite[tagSprite].picnum) <= NUKEBUTTON__ + 3)))
             return false;
         if (tagSect >= 0 || tagWall >= 0 || tagSprite >= 0)
-            break; // The engine stops at the first height that finds something.
+            break;  // The engine stops at the first height that finds something.
     }
 
     // Nuke buttons nearby in other sectors.
     for (int32_t i = headspritestat[STAT_ACTOR]; i >= 0; i = nextspritestat[i])
-        if (tileGetMapping(sprite[i].picnum) >= NUKEBUTTON__ && tileGetMapping(sprite[i].picnum) <= NUKEBUTTON__ + 3 &&
-            klabs(sprite[i].x - p->pos.x) < 1400 && klabs(sprite[i].y - p->pos.y) < 1400)
+        if (tileGetMapping(sprite[i].picnum) >= NUKEBUTTON__ && tileGetMapping(sprite[i].picnum) <= NUKEBUTTON__ + 3 && klabs(sprite[i].x - p->pos.x) < 1400
+            && klabs(sprite[i].y - p->pos.y) < 1400)
             return false;
 
     return true;
@@ -71,10 +72,10 @@ static bool Path_SafeToUse(DukePlayer_t const *p, int32_t angle)
 
 void BotPath_Reset(int playerNum)
 {
-    auto bp = &botPaths[playerNum];
+    auto          bp    = &botPaths[playerNum];
     int32_t const plans = bp->plans, failed = bp->plansFailed, stuck = bp->stuckEvents, ok = bp->goalsReached, bad = bp->goalsFailed;
     Bmemset(bp, 0, sizeof(BotPath_t));
-    bp->goalNode = -1;
+    bp->goalNode     = -1;
     bp->detourSwitch = -1;
     // Keep statistics across respawns.
     bp->plans = plans, bp->plansFailed = failed, bp->stuckEvents = stuck, bp->goalsReached = ok, bp->goalsFailed = bad;
@@ -83,13 +84,15 @@ void BotPath_Reset(int playerNum)
 void BotPath_ResetAll(void)
 {
     Bmemset(botPaths, 0, sizeof(botPaths));
-    for (int i = 0; i < MAXPLAYERS; i++)
-        botPaths[i].goalNode = -1, botPaths[i].detourSwitch = -1;
+    for (int i = 0; i < MAXPLAYERS; i++) botPaths[i].goalNode = -1, botPaths[i].detourSwitch = -1;
 }
 
 // ---- A* -------------------------------------------------------------------
 
-typedef struct { int32_t f, node; } HeapItem_t;
+typedef struct
+{
+    int32_t f, node;
+} HeapItem_t;
 
 static uint32_t    costFieldClosed;
 static int32_t    *astarG;
@@ -128,7 +131,7 @@ static void Heap_Push(int32_t f, int32_t node)
         heap    = (HeapItem_t *)Xrealloc(heap, heapCap * sizeof(HeapItem_t));
     }
     int32_t i = heapLen++;
-    heap[i] = { f, node };
+    heap[i]   = { f, node };
     while (i > 0)
     {
         int32_t const parent = (i - 1) >> 1;
@@ -142,14 +145,16 @@ static void Heap_Push(int32_t f, int32_t node)
 static HeapItem_t Heap_Pop(void)
 {
     HeapItem_t const top = heap[0];
-    heap[0] = heap[--heapLen];
-    int32_t i = 0;
+    heap[0]              = heap[--heapLen];
+    int32_t i            = 0;
     for (;;)
     {
         int32_t const l = 2 * i + 1, r = l + 1;
-        int32_t m = i;
-        if (l < heapLen && Heap_Less(heap[l], heap[m])) m = l;
-        if (r < heapLen && Heap_Less(heap[r], heap[m])) m = r;
+        int32_t       m = i;
+        if (l < heapLen && Heap_Less(heap[l], heap[m]))
+            m = l;
+        if (r < heapLen && Heap_Less(heap[r], heap[m]))
+            m = r;
         if (m == i)
             break;
         swap(&heap[i], &heap[m]);
@@ -171,8 +176,8 @@ static inline bool Path_SectorLockedShut(int16_t sect)
 {
     if ((unsigned)sect >= (unsigned)numsectors || !(sector[sect].lotag & 16384))
         return false;
-    int32_t const lotag = sector[sect].lotag & 0x3fff;
-    bool const heightDoor = (lotag == ST_20_CEILING_DOOR || lotag == ST_21_FLOOR_DOOR || lotag == ST_22_SPLITTING_DOOR || lotag == ST_29_TEETH_DOOR);
+    int32_t const lotag      = sector[sect].lotag & 0x3fff;
+    bool const    heightDoor = (lotag == ST_20_CEILING_DOOR || lotag == ST_21_FLOOR_DOOR || lotag == ST_22_SPLITTING_DOOR || lotag == ST_29_TEETH_DOOR);
     return !heightDoor || (sector[sect].floorz - sector[sect].ceilingz) < (44 << 8);
 }
 
@@ -181,7 +186,7 @@ static inline bool Path_StillLocked(NavLink_t const *l)
     return (l->flags & NLF_LOCKED) && Path_SectorLockedShut(l->sect);
 }
 
-static int32_t astarFuel; // Jetpack fuel of the bot we are planning for.
+static int32_t astarFuel;  // Jetpack fuel of the bot we are planning for.
 
 static bool Path_LinkUsable(NavLink_t const *l)
 {
@@ -210,7 +215,7 @@ static int32_t AStar_Search(BotPath_t const *bp, int32_t start, int32_t goalNode
     {
         // Which player is this for? (bp points into botPaths.)
         int32_t const pn = bp ? (int32_t)(bp - botPaths) : -1;
-        astarFuel = (pn >= 0 && g_player[pn].ps) ? g_player[pn].ps->inv_amount[GET_JETPACK] : 0;
+        astarFuel        = (pn >= 0 && g_player[pn].ps) ? g_player[pn].ps->inv_amount[GET_JETPACK] : 0;
     }
 
     if (++astarGen >= 0x7fffffff)
@@ -220,10 +225,10 @@ static int32_t AStar_Search(BotPath_t const *bp, int32_t start, int32_t goalNode
     }
 
     uint32_t const openStamp = astarGen * 2, closedStamp = astarGen * 2 + 1;
-    vec3_t const   goalPos   = g_nav.nodes[goalNode].pos;
-    costFieldClosed = 0;
+    vec3_t const   goalPos = g_nav.nodes[goalNode].pos;
+    costFieldClosed        = 0;
 
-    heapLen = 0;
+    heapLen                = 0;
     astarG[start]          = 0;
     astarParent[start]     = -1;
     astarParentLink[start] = -1;
@@ -236,7 +241,7 @@ static int32_t AStar_Search(BotPath_t const *bp, int32_t start, int32_t goalNode
     while (heapLen > 0)
     {
         HeapItem_t const item = Heap_Pop();
-        int32_t const cur = item.node;
+        int32_t const    cur  = item.node;
 
         if (astarStamp[cur] == closedStamp)
             continue;
@@ -258,14 +263,13 @@ static int32_t AStar_Search(BotPath_t const *bp, int32_t start, int32_t goalNode
         auto const node = &g_nav.nodes[cur];
         for (int32_t li = node->firstLink, le = li + node->numLinks; li < le; li++)
         {
-            auto const link = &g_nav.links[li];
-            int32_t const to = link->to;
+            auto const    link = &g_nav.links[li];
+            int32_t const to   = link->to;
 
             if (astarStamp[to] == closedStamp || !Path_LinkUsable(link))
                 continue;
 
-            int32_t const g = astarG[cur] + link->cost + (bp ? Path_BadPenalty(bp, cur, to) : 0) +
-                              (Path_StillLocked(link) ? BOTPATH_LOCKED_PENALTY : 0);
+            int32_t const g = astarG[cur] + link->cost + (bp ? Path_BadPenalty(bp, cur, to) : 0) + (Path_StillLocked(link) ? BOTPATH_LOCKED_PENALTY : 0);
 
             if (astarStamp[to] != openStamp || g < astarG[to])
             {
@@ -288,7 +292,7 @@ static int32_t Path_BotNode(int playerNum)
     if (p->cursectnum < 0)
         return -1;
     vec3_t pos = p->pos;
-    pos.z += NAV_EYE_STAND; // Approximate floor.
+    pos.z += NAV_EYE_STAND;  // Approximate floor.
     return BotNav_NearestNode(&pos, p->cursectnum, 1024);
 }
 
@@ -304,7 +308,7 @@ bool BotPath_Plan(int playerNum, vec3_t const *goal, int16_t goalSect)
 
     int32_t const start    = Path_BotNode(playerNum);
     int32_t const goalNode = BotNav_NearestNode(goal, goalSect, 1024);
-    bp->goalNode = goalNode;
+    bp->goalNode           = goalNode;
 
     if (start < 0 || goalNode < 0)
     {
@@ -312,7 +316,7 @@ bool BotPath_Plan(int playerNum, vec3_t const *goal, int16_t goalSect)
         return false;
     }
 
-    int32_t cost;
+    int32_t       cost;
     int32_t const end = (start == goalNode) ? goalNode : AStar_Search(bp, start, goalNode, BOTPATH_MAXEXPAND, &cost);
 
     if (end < 0)
@@ -322,7 +326,7 @@ bool BotPath_Plan(int playerNum, vec3_t const *goal, int16_t goalSect)
     }
 
     // Reconstruct (goal -> start), then reverse.
-    int32_t count = 0;
+    int32_t       count = 0;
     BotWaypoint_t tmp[BOTPATH_MAXLEN];
 
     if (start == goalNode)
@@ -345,8 +349,7 @@ bool BotPath_Plan(int playerNum, vec3_t const *goal, int16_t goalSect)
 
     // Paths longer than the buffer keep their first part; we replan on the way.
     bp->len = count;
-    for (int32_t i = 0; i < count; i++)
-        bp->wp[i] = tmp[count - 1 - i];
+    for (int32_t i = 0; i < count; i++) bp->wp[i] = tmp[count - 1 - i];
 
     bp->cur          = (count > 1) ? 1 : 0;
     bp->valid        = 1;
@@ -368,7 +371,7 @@ int32_t BotPath_EstimateCost(int playerNum, vec3_t const *goal, int16_t goalSect
     if (start == goalNode)
         return 0;
 
-    int32_t cost;
+    int32_t       cost;
     int32_t const end = AStar_Search(&botPaths[playerNum], start, goalNode, maxExpand, &cost);
     return (end == goalNode) ? cost : -1;
 }
@@ -392,10 +395,10 @@ bool BotPath_CostField(int playerNum, int32_t maxExpand)
     }
 
     uint32_t const openStamp = astarGen * 2, closedStamp = astarGen * 2 + 1;
-    auto const bp = &botPaths[playerNum];
+    auto const     bp = &botPaths[playerNum];
 
-    heapLen = 0;
-    astarG[start] = 0;
+    heapLen           = 0;
+    astarG[start]     = 0;
     astarStamp[start] = openStamp;
     Heap_Push(0, start);
 
@@ -403,7 +406,7 @@ bool BotPath_CostField(int playerNum, int32_t maxExpand)
     while (heapLen > 0 && expanded < maxExpand)
     {
         HeapItem_t const item = Heap_Pop();
-        int32_t const cur = item.node;
+        int32_t const    cur  = item.node;
         if (astarStamp[cur] == closedStamp)
             continue;
         astarStamp[cur] = closedStamp;
@@ -412,15 +415,15 @@ bool BotPath_CostField(int playerNum, int32_t maxExpand)
         auto const node = &g_nav.nodes[cur];
         for (int32_t li = node->firstLink, le = li + node->numLinks; li < le; li++)
         {
-            auto const link = &g_nav.links[li];
-            int32_t const to = link->to;
+            auto const    link = &g_nav.links[li];
+            int32_t const to   = link->to;
             if (astarStamp[to] == closedStamp || !Path_LinkUsable(link))
                 continue;
             int32_t const g = astarG[cur] + link->cost + Path_BadPenalty(bp, cur, to) + (Path_StillLocked(link) ? BOTPATH_LOCKED_PENALTY : 0);
             if (astarStamp[to] != openStamp || g < astarG[to])
             {
                 astarStamp[to] = openStamp;
-                astarG[to] = g;
+                astarG[to]     = g;
                 Heap_Push(g, to);
             }
         }
@@ -447,14 +450,13 @@ static bool Path_IsPlainWalk(BotWaypoint_t const *wp)
 // Skip ahead to the farthest waypoint we can walk to in a straight line.
 static void Path_SkipAhead(int playerNum, BotPath_t *bp)
 {
-    auto const p = g_player[playerNum].ps;
+    auto const    p    = g_player[playerNum].ps;
     int32_t const last = min(bp->cur + 8, bp->len - 1);
 
     for (int32_t j = last; j > bp->cur; j--)
     {
         bool plain = true;
-        for (int32_t k = bp->cur + 1; k <= j && plain; k++)
-            plain = Path_IsPlainWalk(&bp->wp[k]);
+        for (int32_t k = bp->cur + 1; k <= j && plain; k++) plain = Path_IsPlainWalk(&bp->wp[k]);
         if (!plain || !Path_IsPlainWalk(&bp->wp[bp->cur]))
             continue;
 
@@ -498,7 +500,7 @@ void BotPath_MoveTo(int playerNum, vec3_t const *goal, int16_t goalSect, BotMove
 
     if (out->bits & BIT(SK_OPEN))
     {
-        auto const p = g_player[playerNum].ps;
+        auto const    p     = g_player[playerNum].ps;
         int32_t const angle = (out->faceAngle >= 0) ? out->faceAngle : fix16_to_int(p->q16ang);
         if (!Path_SafeToUse(p, angle) || !Path_SafeToUse(p, fix16_to_int(p->q16ang)))
             out->bits &= ~BIT(SK_OPEN);
@@ -507,8 +509,8 @@ void BotPath_MoveTo(int playerNum, vec3_t const *goal, int16_t goalSect, BotMove
 
 static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goalSect, BotMove_t *out)
 {
-    auto bp = &botPaths[playerNum];
-    auto const p = g_player[playerNum].ps;
+    auto       bp = &botPaths[playerNum];
+    auto const p  = g_player[playerNum].ps;
 
     if (bp->detourSwitch >= 0 && g_nav.built && bp->detourSwitch < g_nav.numSwitches)
     {
@@ -516,8 +518,8 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
 
         if (!Path_SectorLockedShut(bp->detourSect) || gameTick > bp->detourUntil)
         {
-            bp->detourSwitch = -1; // Unlocked (or gave up): back to the real goal.
-            bp->valid = 0;
+            bp->detourSwitch = -1;  // Unlocked (or gave up): back to the real goal.
+            bp->valid        = 0;
         }
         else
         {
@@ -536,14 +538,14 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
                 return;
             }
 
-            auto const stand = &g_nav.nodes[sw->standNode];
-            int32_t const d = Path_Dist2D(stand->pos.x - p->pos.x, stand->pos.y - p->pos.y);
+            auto const    stand = &g_nav.nodes[sw->standNode];
+            int32_t const d     = Path_Dist2D(stand->pos.x - p->pos.x, stand->pos.y - p->pos.y);
 
             if (d < 96)
             {
                 // At the switch: face it and press Use (fresh presses only).
                 Bmemset(out, 0, sizeof(BotMove_t));
-                out->faceAngle = sw->faceAngle;
+                out->faceAngle      = sw->faceAngle;
                 int32_t const delta = G_GetAngleDelta(fix16_to_int(p->q16ang), sw->faceAngle);
                 if (klabs(delta) < 96 && bp->useCooldown <= 0)
                 {
@@ -575,10 +577,10 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
                 bp->detourSwitch = sw;
                 bp->detourSect   = wp->linkSect;
                 bp->detourUntil  = gameTick + 30 * REALGAMETICSPERSEC;
-                bp->valid = 0;
+                bp->valid        = 0;
                 if (bot_debug)
-                    OSD_Printf("bot %d: sector %d is locked, going to switch %d (lotag %d, key %d)\n", playerNum, wp->linkSect, sw,
-                               g_nav.switches[sw].lotag, g_nav.switches[sw].keyBit);
+                    OSD_Printf("bot %d: sector %d is locked, going to switch %d (lotag %d, key %d)\n", playerNum, wp->linkSect, sw, g_nav.switches[sw].lotag,
+                               g_nav.switches[sw].keyBit);
             }
         }
     }
@@ -586,8 +588,8 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
 
 static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalSect, BotMove_t *out)
 {
-    auto bp = &botPaths[playerNum];
-    auto const p = g_player[playerNum].ps;
+    auto       bp = &botPaths[playerNum];
+    auto const p  = g_player[playerNum].ps;
 
     Bmemset(out, 0, sizeof(BotMove_t));
     out->faceAngle = -1;
@@ -611,9 +613,8 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
 
     // Replan when there is no path, the goal moved, or the path is stale.
     int32_t const goalMoved = Path_Dist2D(goal->x - bp->goalPos.x, goal->y - bp->goalPos.y);
-    bool const needPlan = !bp->valid || bp->cur >= bp->len || goalMoved > 512 ||
-                          (goalMoved > 64 && gameTick - bp->planTick > BOTPATH_REPLAN_TICKS) ||
-                          (bp->partial && gameTick - bp->planTick > BOTPATH_REPLAN_TICKS);
+    bool const    needPlan  = !bp->valid || bp->cur >= bp->len || goalMoved > 512 || (goalMoved > 64 && gameTick - bp->planTick > BOTPATH_REPLAN_TICKS)
+                          || (bp->partial && gameTick - bp->planTick > BOTPATH_REPLAN_TICKS);
 
     if (needPlan)
     {
@@ -636,23 +637,23 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
     }
 
     // Final waypoint: steer at the goal itself.
-    vec3_t target;
+    vec3_t               target;
     BotWaypoint_t const *wp = &bp->wp[bp->cur];
     {
         auto const n = &g_nav.nodes[wp->node];
-        target = n->pos;
+        target       = n->pos;
     }
 
-    int32_t dist = Path_Dist2D(target.x - p->pos.x, target.y - p->pos.y);
+    int32_t       dist   = Path_Dist2D(target.x - p->pos.x, target.y - p->pos.y);
     int32_t const floorZ = p->pos.z + NAV_EYE_STAND;
 
     // Advance through waypoints we have reached.
     bool advanced = false;
     for (;;)
     {
-        bool const precise = (bp->cur + 1 < bp->len) && !Path_IsPlainWalk(&bp->wp[bp->cur + 1]);
-        int32_t const radius = precise ? 48 : 112;
-        auto const n = &g_nav.nodes[bp->wp[bp->cur].node];
+        bool const    precise = (bp->cur + 1 < bp->len) && !Path_IsPlainWalk(&bp->wp[bp->cur + 1]);
+        int32_t const radius  = precise ? 48 : 112;
+        auto const    n       = &g_nav.nodes[bp->wp[bp->cur].node];
 
         if (!(dist < radius && klabs(n->pos.z - floorZ) < (28 << 8)))
             break;
@@ -668,17 +669,17 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
 
         bp->cur++;
         advanced = true;
-        wp = &bp->wp[bp->cur];
-        target = g_nav.nodes[wp->node].pos;
-        dist = Path_Dist2D(target.x - p->pos.x, target.y - p->pos.y);
+        wp       = &bp->wp[bp->cur];
+        target   = g_nav.nodes[wp->node].pos;
+        dist     = Path_Dist2D(target.x - p->pos.x, target.y - p->pos.y);
     }
 
     if (advanced || (gameTick & 7) == (playerNum & 7))
     {
         Path_SkipAhead(playerNum, bp);
-        wp = &bp->wp[bp->cur];
+        wp     = &bp->wp[bp->cur];
         target = g_nav.nodes[wp->node].pos;
-        dist = Path_Dist2D(target.x - p->pos.x, target.y - p->pos.y);
+        dist   = Path_Dist2D(target.x - p->pos.x, target.y - p->pos.y);
     }
 
     if (advanced)
@@ -702,8 +703,8 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
         bp->progressDist = dist;
         bp->progressTick = gameTick;
     }
-    else if (lastWaypoint && gameTick - bp->progressTick > REALGAMETICSPERSEC / 2 &&
-             Path_Dist2D(g_nav.nodes[wp->node].pos.x - p->pos.x, g_nav.nodes[wp->node].pos.y - p->pos.y) < 96)
+    else if (lastWaypoint && gameTick - bp->progressTick > REALGAMETICSPERSEC / 2
+             && Path_Dist2D(g_nav.nodes[wp->node].pos.x - p->pos.x, g_nav.nodes[wp->node].pos.y - p->pos.y) < 96)
     {
         // At the closest node but the goal point itself is out of reach
         // (item on a crate, behind a fence...): as close as we can get.
@@ -718,28 +719,27 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
         if (bot_debug)
         {
             auto const n = &g_nav.nodes[wp->node];
-            OSD_Printf("STUCK p%d pos %d %d %d sect %d -> wp %d/%d node %d (%d %d %d sect %d) type %d flags %d lsect %d dist %d\n", playerNum,
-                       p->pos.x, p->pos.y, p->pos.z, p->cursectnum, bp->cur, bp->len, wp->node, n->pos.x, n->pos.y, n->pos.z, n->sect,
-                       wp->linkType, wp->linkFlags, wp->linkSect, dist);
+            OSD_Printf("STUCK p%d pos %d %d %d sect %d -> wp %d/%d node %d (%d %d %d sect %d) type %d flags %d lsect %d dist %d\n", playerNum, p->pos.x, p->pos.y,
+                       p->pos.z, p->cursectnum, bp->cur, bp->len, wp->node, n->pos.x, n->pos.y, n->pos.z, n->sect, wp->linkType, wp->linkFlags, wp->linkSect, dist);
             if (bot_debug >= 2)
                 for (int32_t k = max(bp->cur - 3, 0); k < min(bp->cur + 2, bp->len); k++)
                 {
                     auto const wn = &g_nav.nodes[bp->wp[k].node];
-                    OSD_Printf("   wp %d node %d (%d %d %d sect %d nflags %d) type %d flags %d lsect %d\n", k, bp->wp[k].node, wn->pos.x, wn->pos.y,
-                               wn->pos.z, wn->sect, wn->flags, bp->wp[k].linkType, bp->wp[k].linkFlags, bp->wp[k].linkSect);
+                    OSD_Printf("   wp %d node %d (%d %d %d sect %d nflags %d) type %d flags %d lsect %d\n", k, bp->wp[k].node, wn->pos.x, wn->pos.y, wn->pos.z,
+                               wn->sect, wn->flags, bp->wp[k].linkType, bp->wp[k].linkFlags, bp->wp[k].linkSect);
                 }
         }
         if (bp->cur > 0)
             Path_MarkBad(bp, bp->wp[bp->cur - 1].node, bp->wp[bp->cur].node);
-        bp->valid = 0;
-        bp->jumpHold = 8;   // Hop: frees us from small snags.
+        bp->valid        = 0;
+        bp->jumpHold     = 8;  // Hop: frees us from small snags.
         bp->progressTick = gameTick;
         bp->progressDist = INT32_MAX;
         if (++bp->stuckJumps > 6)
         {
             bp->goalsFailed++;
             bp->stuckJumps = 0;
-            out->failed = 1;
+            out->failed    = 1;
         }
     }
 
@@ -750,85 +750,81 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
     if (dist > 0)
     {
         int32_t const speed = (lastWaypoint && dist < 128) ? (BOTPATH_MAXINPUT * max(dist, 32)) / 128 : BOTPATH_MAXINPUT;
-        out->fvel = ((target.x - p->pos.x) * speed) / dist;
-        out->svel = ((target.y - p->pos.y) * speed) / dist;
-        out->faceAngle = getangle(target.x - p->pos.x, target.y - p->pos.y);
+        out->fvel           = ((target.x - p->pos.x) * speed) / dist;
+        out->svel           = ((target.y - p->pos.y) * speed) / dist;
+        out->faceAngle      = getangle(target.x - p->pos.x, target.y - p->pos.y);
     }
 
     // Link-specific actions for the link that arrives at the current waypoint.
     switch (wp->linkType)
     {
         case NL_JUMP:
-        {
-            auto const from = &g_nav.nodes[bp->wp[max(bp->cur - 1, 0)].node];
-            int32_t const fromDist = Path_Dist2D(from->pos.x - p->pos.x, from->pos.y - p->pos.y);
-            if (p->on_ground && fromDist < 128 && p->jumping_counter == 0)
-                bp->jumpHold = 10;
-            // Jumping into a vent: tuck in after take-off.
-            if ((g_nav.nodes[wp->node].flags & NNF_CROUCH) && !p->on_ground)
-                out->bits |= BIT(SK_CROUCH);
-            break;
-        }
-        case NL_CROUCH:
-            out->bits |= BIT(SK_CROUCH);
-            break;
+            {
+                auto const    from     = &g_nav.nodes[bp->wp[max(bp->cur - 1, 0)].node];
+                int32_t const fromDist = Path_Dist2D(from->pos.x - p->pos.x, from->pos.y - p->pos.y);
+                if (p->on_ground && fromDist < 128 && p->jumping_counter == 0)
+                    bp->jumpHold = 10;
+                // Jumping into a vent: tuck in after take-off.
+                if ((g_nav.nodes[wp->node].flags & NNF_CROUCH) && !p->on_ground)
+                    out->bits |= BIT(SK_CROUCH);
+                break;
+            }
+        case NL_CROUCH: out->bits |= BIT(SK_CROUCH); break;
         case NL_DIVE:
             if (p->cursectnum == wp->linkSect || bp->cur > 0)
                 out->bits |= BIT(SK_CROUCH);
             break;
-        case NL_SURFACE:
-            out->bits |= BIT(SK_JUMP);
-            break;
+        case NL_SURFACE: out->bits |= BIT(SK_JUMP); break;
         case NL_JETPACK:
-        {
-            // Take off from the source node, climb above the ledge, fly over, land.
-            auto const from = &g_nav.nodes[bp->wp[max(bp->cur - 1, 0)].node];
-            int32_t const flyEye   = target.z - NAV_EYE_STAND - (16 << 8);
-            int32_t const fromDist = Path_Dist2D(from->pos.x - p->pos.x, from->pos.y - p->pos.y);
-
-            if (!p->jetpack_on)
             {
-                if (p->inv_amount[GET_JETPACK] <= 0)
+                // Take off from the source node, climb above the ledge, fly over, land.
+                auto const    from     = &g_nav.nodes[bp->wp[max(bp->cur - 1, 0)].node];
+                int32_t const flyEye   = target.z - NAV_EYE_STAND - (16 << 8);
+                int32_t const fromDist = Path_Dist2D(from->pos.x - p->pos.x, from->pos.y - p->pos.y);
+
+                if (!p->jetpack_on)
                 {
-                    bp->valid = 0; // Out of fuel: replan on foot.
-                    break;
-                }
-                if (fromDist < 128)
-                {
-                    out->fvel = out->svel = 0;
-                    if (bp->useCooldown <= 0)
+                    if (p->inv_amount[GET_JETPACK] <= 0)
                     {
-                        out->bits |= BIT(SK_JETPACK);
-                        bp->useCooldown = 10;
-                        if (bot_debug)
-                            OSD_Printf("JETPACK p%d takeoff at node %d -> node %d (fuel %d)\n", playerNum, bp->wp[max(bp->cur - 1, 0)].node, wp->node,
-                                       p->inv_amount[GET_JETPACK]);
+                        bp->valid = 0;  // Out of fuel: replan on foot.
+                        break;
+                    }
+                    if (fromDist < 128)
+                    {
+                        out->fvel = out->svel = 0;
+                        if (bp->useCooldown <= 0)
+                        {
+                            out->bits |= BIT(SK_JETPACK);
+                            bp->useCooldown = 10;
+                            if (bot_debug)
+                                OSD_Printf("JETPACK p%d takeoff at node %d -> node %d (fuel %d)\n", playerNum, bp->wp[max(bp->cur - 1, 0)].node, wp->node,
+                                           p->inv_amount[GET_JETPACK]);
+                        }
+                    }
+                    else if (fromDist > 0)
+                    {
+                        out->fvel = ((from->pos.x - p->pos.x) * BOTPATH_MAXINPUT) / fromDist;
+                        out->svel = ((from->pos.y - p->pos.y) * BOTPATH_MAXINPUT) / fromDist;
                     }
                 }
-                else if (fromDist > 0)
+                else if (p->pos.z > flyEye + (8 << 8))
                 {
-                    out->fvel = ((from->pos.x - p->pos.x) * BOTPATH_MAXINPUT) / fromDist;
-                    out->svel = ((from->pos.y - p->pos.y) * BOTPATH_MAXINPUT) / fromDist;
+                    // Climb over the take-off point.
+                    out->bits |= BIT(SK_JUMP);
+                    if (fromDist > 48)
+                    {
+                        out->fvel = ((from->pos.x - p->pos.x) * BOTPATH_MAXINPUT) / fromDist;
+                        out->svel = ((from->pos.y - p->pos.y) * BOTPATH_MAXINPUT) / fromDist;
+                    }
+                    else
+                        out->fvel = out->svel = 0;
                 }
-            }
-            else if (p->pos.z > flyEye + (8 << 8))
-            {
-                // Climb over the take-off point.
-                out->bits |= BIT(SK_JUMP);
-                if (fromDist > 48)
-                {
-                    out->fvel = ((from->pos.x - p->pos.x) * BOTPATH_MAXINPUT) / fromDist;
-                    out->svel = ((from->pos.y - p->pos.y) * BOTPATH_MAXINPUT) / fromDist;
-                }
-                else
-                    out->fvel = out->svel = 0;
-            }
-            else if (dist < 64)
-                out->bits |= BIT(SK_CROUCH); // Over the ledge: let down.
+                else if (dist < 64)
+                    out->bits |= BIT(SK_CROUCH);  // Over the ledge: let down.
 
-            bp->progressTick = gameTick; // Flying is progress.
-            break;
-        }
+                bp->progressTick = gameTick;  // Flying is progress.
+                break;
+            }
         case NL_TELEPORT:
             if ((wp->linkFlags & NLF_PRESSJUMP) && p->cursectnum == wp->linkSect && p->on_ground)
                 bp->jumpHold = 10;
@@ -903,7 +899,7 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
         if (tagSect >= 0)
         {
             int32_t const lotag = sector[tagSect].lotag & 0x3fff;
-            usable = (lotag >= ST_9_SLIDING_ST_DOOR && lotag <= ST_31_TWO_WAY_TRAIN) && !(sector[tagSect].lotag & 16384);
+            usable              = (lotag >= ST_9_SLIDING_ST_DOOR && lotag <= ST_31_TWO_WAY_TRAIN) && !(sector[tagSect].lotag & 16384);
         }
 
         if (usable)
@@ -939,10 +935,10 @@ static bool Path_DangerAt(DukePlayer_t const *p, int32_t x, int32_t y, int32_t m
     int16_t sect = p->cursectnum;
     updatesector(x, y, &sect);
     if (sect < 0)
-        return false; // Wall: clipmove will handle it.
+        return false;  // Wall: clipmove will handle it.
 
     // Narrow probe so a sprite bridge we are about to step off is not "seen".
-    vec3_t probe = { x, y, p->pos.z };
+    vec3_t  probe = { x, y, p->pos.z };
     int32_t ceilZ, ceilHit, floorZ, floorHit;
     getzrange(&probe, sect, &ceilZ, &ceilHit, &floorZ, &floorHit, 32L, CLIPMASK0);
 
@@ -957,8 +953,7 @@ static bool Path_DangerAt(DukePlayer_t const *p, int32_t x, int32_t y, int32_t m
         {
             case FLOORPLASMA__:
             case FLOORSLIME__:
-            case HURTRAIL__:
-                return true;
+            case HURTRAIL__: return true;
         }
 
     return false;
@@ -998,9 +993,9 @@ bool BotPath_LedgeGuard(int playerNum, int32_t *fvel, int32_t *svel, bool moment
         if (Path_DangerAt(p, p->pos.x, p->pos.y, myFloor, boots) && gameTick - bp->safeTick < 3 * REALGAMETICSPERSEC)
         {
             int32_t const dx = bp->safePos.x - p->pos.x, dy = bp->safePos.y - p->pos.y;
-            int32_t const d  = max(Path_Dist2D(dx, dy), 1);
-            *fvel = (dx * BOTPATH_MAXINPUT) / d;
-            *svel = (dy * BOTPATH_MAXINPUT) / d;
+            int32_t const d = max(Path_Dist2D(dx, dy), 1);
+            *fvel           = (dx * BOTPATH_MAXINPUT) / d;
+            *svel           = (dy * BOTPATH_MAXINPUT) / d;
             return true;
         }
     }
@@ -1044,8 +1039,8 @@ bool BotPath_LedgeGuard(int playerNum, int32_t *fvel, int32_t *svel, bool moment
 void BotPath_WriteJSON(FILE *f, int playerNum)
 {
     auto const bp = &botPaths[playerNum];
-    fprintf(f, ", \"plans\": %d, \"plansFailed\": %d, \"stuckEvents\": %d, \"goalsReached\": %d, \"goalsFailed\": %d", bp->plans, bp->plansFailed,
-            bp->stuckEvents, bp->goalsReached, bp->goalsFailed);
+    fprintf(f, ", \"plans\": %d, \"plansFailed\": %d, \"stuckEvents\": %d, \"goalsReached\": %d, \"goalsFailed\": %d", bp->plans, bp->plansFailed, bp->stuckEvents,
+            bp->goalsReached, bp->goalsFailed);
 }
 
 void BotPath_DrawOverhead(int32_t cposx, int32_t cposy, int32_t xvect, int32_t yvect, int32_t xvect2, int32_t yvect2)
@@ -1053,7 +1048,8 @@ void BotPath_DrawOverhead(int32_t cposx, int32_t cposy, int32_t xvect, int32_t y
     if (!bot_path_show || !g_nav.built)
         return;
 
-    auto project = [&](int32_t wx, int32_t wy, int32_t *sx, int32_t *sy) {
+    auto project = [&](int32_t wx, int32_t wy, int32_t *sx, int32_t *sy)
+    {
         int32_t const ox = wx - cposx, oy = wy - cposy;
         *sx = dmulscale16(ox, xvect, -oy, yvect) + (xdim << 11);
         *sy = dmulscale16(oy, xvect2, ox, yvect2) + (ydim << 11);
@@ -1065,7 +1061,7 @@ void BotPath_DrawOverhead(int32_t cposx, int32_t cposy, int32_t xvect, int32_t y
         if (!g_player[i].isBot || !bp->valid)
             continue;
 
-        int32_t x1, y1, x2, y2;
+        int32_t    x1, y1, x2, y2;
         auto const p = g_player[i].ps;
         project(p->pos.x, p->pos.y, &x1, &y1);
 

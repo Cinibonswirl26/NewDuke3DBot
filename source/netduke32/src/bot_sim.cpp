@@ -67,7 +67,7 @@ static void BotSim_PredictLanding(BotSimState *st, int32_t lotag)
     if (st->falling_counter > 62)
         st->fallDamage = BOTSIM_DEATH_DAMAGE;
     else if (st->falling_counter > 9)
-        st->fallDamage += st->falling_counter - 1; // Engine: falling_counter - (krand() & 3); assume a typical roll.
+        st->fallDamage += st->falling_counter - 1;  // Engine: falling_counter - (krand() & 3); assume a typical roll.
 }
 
 int32_t BotSim_Step(BotSimState *st, BotSimInput const *in)
@@ -201,10 +201,9 @@ int32_t BotSim_Step(BotSimState *st, BotSimInput const *in)
         if (lotag == ST_1_ABOVE_WATER)
             floorZOffset = shrunk ? PLAYER_ZOFF_SHRUNK : PLAYER_ZOFF_WATER;
 
-        if (st->pos.z < (floorZ - floorZOffset)) // falling
+        if (st->pos.z < (floorZ - floorZOffset))  // falling
         {
-            if (!jump && !crouch && st->on_ground && (sector[st->sect].floorstat & FLOOR_STAT_SLOPE) &&
-                st->pos.z >= (floorZ - floorZOffset - ZOFFSET2))
+            if (!jump && !crouch && st->on_ground && (sector[st->sect].floorstat & FLOOR_STAT_SLOPE) && st->pos.z >= (floorZ - floorZOffset - ZOFFSET2))
             {
                 st->pos.z = floorZ - floorZOffset;
             }
@@ -343,8 +342,8 @@ int32_t BotSim_Step(BotSimState *st, BotSimInput const *in)
         if (shrunk)
         {
             int32_t const shrunkFriction = st->runspeed - (st->runspeed >> 1) + (st->runspeed >> 2);
-            st->vel.x = mulscale16(st->vel.x, shrunkFriction);
-            st->vel.y = mulscale16(st->vel.y, shrunkFriction);
+            st->vel.x                    = mulscale16(st->vel.x, shrunkFriction);
+            st->vel.y                    = mulscale16(st->vel.y, shrunkFriction);
         }
     }
 

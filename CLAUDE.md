@@ -1,0 +1,101 @@
+# NewDuke3DBot
+
+A deathmatch bot for Duke Nukem 3D: Atomic Edition, built on a fork of **NetDuke32**
+(upstream: `https://voidpoint.io/StrikerTheHedgefox/eduke32-csrefactor.git`, branch
+`netduke32_main`). Phase 1 (navigation) is done; phase 2 is combat. The design doc,
+measured physics constants, status and next steps are in
+`docs/superpowers/specs/2026-11-27-dukebot-navigation-design.md`. Read it before
+changing bot behaviour.
+
+## Determinism: the rule that matters most
+
+NetDuke32 is **lockstep**. Bot input is computed inside the game tick
+(`G_DoMoveThings`, `game.cpp`) **on every peer**, so any bot code that behaves
+differently on two machines desyncs the netgame. In bot decision code:
+
+- Integer math only: no `float`/`double`.
+- Randomness only from the bot's own seed: `seed_krand(&bot->rand)`. Never `krand()`,
+  `rand()` or `g_globalRandom`.
+- Read only synchronized game state: sectors, walls, sprites, players' `ps`, `gameTick`,
+  `ud` game settings. Never `totalclock`, timers, `myconnectindex`, `screenpeek`,
+  prediction state, or cvars that can differ per client.
+- Never budget work by wall-clock time; count node expansions instead.
+- Iterate in a fixed order (by index); no pointer-ordered or hashed iteration whose
+  order depends on addresses.
+- Debug and timing code (`bot_debug.cpp`, `BotDebug_*`, `timerGetPerformanceCounter`)
+  may *observe* but must never feed back into decisions.
+- The nav graph is built at map load on every peer from map data only (`premap.cpp`).
+  Any temporary world changes during the build (doors opened, lifts moved, players made
+  non-blocking) must be restored.
+
+Before committing changes to `bot_*` or `dukebot*`, run the **determinism-reviewer**
+subagent and `tools/bottest/determinism.sh`.
+
+## Code map
+
+| File | Role |
+|---|---|
+| `source/netduke32/src/bot_sim.*` | Side-effect-free replica of the player physics in `P_ProcessInput` |
+| `source/netduke32/src/bot_nav.*` | Nav graph: sampling, typed links, lifts, transports, switches and keys, jetpack links, reachability |
+| `source/netduke32/src/bot_path.*` | A*, cost fields, path following, link actions, lift and door use, switch detours, ledge guard, Use safety |
+| `source/netduke32/src/bot_debug.*` | Test harness and console commands (`bot_navtest`, `bot_trace`, `bot_physics`, `bot_turbo`, ...) |
+| `source/netduke32/src/dukebot.*` | The bot brain: targets, item choice, navigation goals, and combat (combat is still the original code) |
+
+Hook points into upstream code (keep these minimal so the fork stays mergeable):
+- `game.cpp`: the per-tick bot input with think timing, the Pre/PostPlayerInput hooks, `BotDebug_EndTick`, the overhead-map overlay, and `bot_turbo` in the main loop.
+- `premap.cpp`: `BotNav_BuildForMap` and `BotDebug_MapLoaded`.
+- `osdcmds.cpp`: `BotDebug_RegisterCommands`.
+- `baselayer.cpp`: the 0 Hz frame limiter fix.
+
+A new bot source file must be added to `GNUmakefile` (`netduke32_game_objs`) **and**
+to both `platform/Windows/netduke32.vcxproj` and `.vcxproj.filters`.
+
+## Build
+
+```sh
+make netduke32 -j4          # about 1 minute clean; produces ./netduke32
+```
+
+Dependencies (installed by the cloud environment's setup script):
+`libsdl2-dev libsdl2-mixer-dev libflac-dev libvorbis-dev libvpx-dev libgtk2.0-dev nasm`.
+For gdb with symbols, build in a separate worktree with `make netduke32 RELEASE=0`.
+
+## Game data (copyrighted, never commit)
+
+The user's Atomic `DUKE3D.GRP` is **not** in the repo and does not survive between
+cloud sessions. Each session, ask the user to upload it (it may arrive as a `.rar`;
+extract it with `unar`) into `/root/gamedata/`, outside the repo. `.gitignore` covers
+`*.grp`, `*.GRP` and `*.rar`. A PreToolUse hook blocks writing game data into the repo,
+`git add -f`, and committing staged game data.
+
+## Testing (headless)
+
+```sh
+export DUKE3D_GRP=/root/gamedata/extract/duke3d.grp   # wherever it was extracted
+tools/bottest/run.sh --timeout 300 -- -q8 -a -v1 -l1   # one map; driven by botrun/autoexec.cfg
+tools/bottest/sweep.sh 9000 8                          # all 41 maps, 5 min each, prints a summary
+tools/bottest/determinism.sh 1 1 3000 8                # two identical runs must match exactly
+python3 -I tools/bottest/render_nav.py botrun/navdump.txt out.png --links   # after bot_nav_dump
+```
+
+Things that will bite you:
+- Headless runs need `r_maxfps 0` in `autoexec.cfg`. `run.sh` creates a `netduke32.cfg`
+  so the GTK setup window doesn't block startup.
+- `bot_turbo N` runs the game faster than real time (offline only); `bot_navtest
+  <ticks> <file>` writes a JSON report and quits; `autoexec.cfg` runs before the map loads.
+- The sandbox has no IPv6, which NetDuke32's ENet needs, so a real netgame can't be run
+  here. Netgame sync must be checked by the user on their PC.
+- Useful console commands: `bot_debug 1|2` (stuck and death logging), `bot_nav_why
+  <sectA> <sectB> [liftLevel]`, `bot_nav_dump`, `bot_physics`, `bot_give_jetpack`
+  (offline test cheat), `bot_nav_show`, `bot_path_show`.
+- Bots must never end the round: no exit sectors, exit switches or nuke buttons
+  (`Path_SafeToUse`).
+
+The `/navtest` skill runs the standard regression check and compares it with the last
+recorded results.
+
+## Style
+
+`clang-format` with the repo's `_clang-format` runs automatically (PostToolUse hook) on
+`bot_*` and `dukebot*` files only, without re-sorting includes. Don't reformat upstream
+files.

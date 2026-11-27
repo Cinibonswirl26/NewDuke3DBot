@@ -22,47 +22,47 @@ as published by the Free Software Foundation.
 #include "build.h"
 #include <stdio.h>
 
-#define BOTPATH_MAXLEN      512
-#define BOTPATH_MAXBAD      8
-#define BOTPATH_MAXEXPAND   40000
+#define BOTPATH_MAXLEN    512
+#define BOTPATH_MAXBAD    8
+#define BOTPATH_MAXEXPAND 40000
 
 typedef struct
 {
-    int32_t  node;
-    uint8_t  linkType;      // Link used to arrive at this node.
-    uint8_t  linkFlags;
-    int16_t  linkSect;
+    int32_t node;
+    uint8_t linkType;  // Link used to arrive at this node.
+    uint8_t linkFlags;
+    int16_t linkSect;
 } BotWaypoint_t;
 
 typedef struct
 {
     BotWaypoint_t wp[BOTPATH_MAXLEN];
-    int32_t len;            // Number of waypoints; wp[0] is the start node.
-    int32_t cur;            // Index of the waypoint we are heading to.
+    int32_t       len;  // Number of waypoints; wp[0] is the start node.
+    int32_t       cur;  // Index of the waypoint we are heading to.
 
     vec3_t  goalPos;
     int16_t goalSect;
     int32_t goalNode;
     uint8_t valid;
-    uint8_t partial;        // Search hit its budget; path ends near the goal.
+    uint8_t partial;  // Search hit its budget; path ends near the goal.
 
-    int32_t planTick;       // Game tick of the last plan.
-    int32_t progressDist;   // Best distance to the current waypoint so far.
-    int32_t progressTick;   // Tick at which progressDist last improved.
+    int32_t planTick;      // Game tick of the last plan.
+    int32_t progressDist;  // Best distance to the current waypoint so far.
+    int32_t progressTick;  // Tick at which progressDist last improved.
 
     int32_t badFrom[BOTPATH_MAXBAD], badTo[BOTPATH_MAXBAD], badUntil[BOTPATH_MAXBAD];
 
-    int32_t failGoalNode;   // Last goal node we could not path to...
-    int32_t failUntil;      // ...and when we may try it again.
+    int32_t failGoalNode;  // Last goal node we could not path to...
+    int32_t failUntil;     // ...and when we may try it again.
 
-    int32_t detourSwitch;   // Switch we are going to press (-1 = none)...
-    int16_t detourSect;     // ...to unlock this sector...
-    int32_t detourUntil;    // ...giving up at this tick.
+    int32_t detourSwitch;  // Switch we are going to press (-1 = none)...
+    int16_t detourSect;    // ...to unlock this sector...
+    int32_t detourUntil;   // ...giving up at this tick.
 
-    vec3_t  safePos;        // Last position where we stood on safe ground.
+    vec3_t  safePos;  // Last position where we stood on safe ground.
     int32_t safeTick;
 
-    int32_t jumpHold;       // Ticks left holding jump.
+    int32_t jumpHold;  // Ticks left holding jump.
     int32_t crouchHold;
     int32_t useCooldown;
     int32_t stuckJumps;
@@ -73,12 +73,12 @@ typedef struct
 
 typedef struct
 {
-    int32_t  fvel, svel;    // World-space velocity request.
-    uint32_t bits;          // SK_JUMP / SK_CROUCH / SK_OPEN / SK_JETPACK.
-    int32_t  faceAngle;     // Angle the bot would like to look at (-1 = don't care).
+    int32_t  fvel, svel;  // World-space velocity request.
+    uint32_t bits;        // SK_JUMP / SK_CROUCH / SK_OPEN / SK_JETPACK.
+    int32_t  faceAngle;   // Angle the bot would like to look at (-1 = don't care).
     int32_t  waypointDist;
-    uint8_t  arrived;       // Reached the goal.
-    uint8_t  failed;        // No path to the goal.
+    uint8_t  arrived;  // Reached the goal.
+    uint8_t  failed;   // No path to the goal.
 } BotMove_t;
 
 extern BotPath_t botPaths[MAXPLAYERS];
