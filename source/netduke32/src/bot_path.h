@@ -55,6 +55,10 @@ typedef struct
     int32_t failGoalNode;   // Last goal node we could not path to...
     int32_t failUntil;      // ...and when we may try it again.
 
+    int32_t detourSwitch;   // Switch we are going to press (-1 = none)...
+    int16_t detourSect;     // ...to unlock this sector...
+    int32_t detourUntil;    // ...giving up at this tick.
+
     vec3_t  safePos;        // Last position where we stood on safe ground.
     int32_t safeTick;
 

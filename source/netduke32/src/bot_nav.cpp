@@ -127,6 +127,8 @@ void BotNav_FallModel(int32_t dropZ, int32_t *ticks, int32_t *damage)
 
 void BotNav_Free(void)
 {
+    DO_FREE_AND_NULL(g_nav.switches);
+    DO_FREE_AND_NULL(g_nav.sectUnlockSwitch);
     for (int i = 0; i < 2; i++)
     {
         DO_FREE_AND_NULL(g_nav.liftZ[i]);
@@ -292,6 +294,10 @@ static void Nav_OpenDoors(void)
         }
     }
 
+}
+
+static void Nav_HidePlayers(void)
+{
     for (int ALL_PLAYERS(i))
     {
         if (g_player[i].ps == NULL || g_player[i].ps->i < 0)
@@ -411,7 +417,8 @@ static void Nav_TryAddNode(int32_t x, int32_t y, int16_t sect, uint16_t flags)
     vec3_t  pos  = { x, y, getflorzofslope(sect, x, y) - Nav_EyeOffset(sect, false) };
     int16_t psec = sect;
 
-    if (pushmove(&pos, &psec, PLAYER_WALLDIST, (4L << 8), (4L << 8), CLIPMASK0) < 0 || psec != sect)
+    // Same clearances as the pushmove in P_ProcessInput.
+    if (pushmove(&pos, &psec, PLAYER_WALLDIST, (4L << 8), PLAYER_STEP_HEIGHT, CLIPMASK0) < 0 || psec != sect)
         return;
 
     if (Nav_Dist2D(pos.x - x, pos.y - y) > NAV_PUSH_MAX)
@@ -535,6 +542,49 @@ static void Nav_SampleSector(int16_t sect)
         }
     }
 
+    // Thin connector strips (thresholds, door frames) catch neither grid nor
+    // doorway samples. Put a node in the middle of the strip behind each
+    // opening: players walk straight across them.
+    if (g_nav.numNodes == g_nav.sectFirstNode[sect])
+    {
+        for (int32_t w = startWall; w < endWall; w++)
+        {
+            auto const wal = &wall[w];
+            if (wal->nextsector < 0)
+                continue;
+
+            auto const wal2 = &wall[wal->point2];
+            int32_t const dx = wal2->x - wal->x, dy = wal2->y - wal->y;
+            int32_t const len = Nav_Dist2D(dx, dy);
+            if (len < 32)
+                continue;
+
+            int32_t const mx = (wal->x + wal2->x) >> 1, my = (wal->y + wal2->y) >> 1;
+            for (int32_t side = -1; side <= 1; side += 2)
+            {
+                int32_t const nx = (-dy * side * 8) / len, ny = (dx * side * 8) / len;
+                int32_t enter = -1, leave = -1;
+                for (int32_t k = 1; k <= 64; k++)
+                {
+                    bool const in = inside(mx + nx * k, my + ny * k, sect) == 1;
+                    if (in && enter < 0)
+                        enter = k;
+                    else if (!in && enter >= 0)
+                    {
+                        leave = k;
+                        break;
+                    }
+                }
+                if (enter >= 0)
+                {
+                    int32_t const k = (leave >= 0) ? (enter + leave) / 2 : enter + 4;
+                    Nav_TryAddNode(mx + nx * k, my + ny * k, sect, NNF_PORTAL);
+                    break;
+                }
+            }
+        }
+    }
+
     g_nav.sectNumNodes[sect] = g_nav.numNodes - g_nav.sectFirstNode[sect];
 }
 
@@ -544,7 +594,23 @@ static void Nav_SampleSectorLevels(int16_t sect)
     Nav_SampleSector(sect);
 
     if (!BotNav_IsLift(sect))
+    {
+        // Next to a lift that is away? Its edge acts as a wall right now;
+        // try again with lifts at their other height.
+        if (g_nav.numNodes == first && g_nav.numLifts)
+        {
+            bool nearLift = false;
+            for (int32_t w = sector[sect].wallptr, we = w + sector[sect].wallnum; w < we && !nearLift; w++)
+                nearLift = BotNav_IsLift(wall[w].nextsector);
+            if (nearLift)
+            {
+                Nav_SetAllLifts(1);
+                Nav_SampleSector(sect);
+                Nav_SetAllLifts(0);
+            }
+        }
         return;
+    }
 
     // Same sector again with the lift at its other height.
     int32_t const levelZeroEnd = g_nav.numNodes;
@@ -652,7 +718,9 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
         if (sect < 0)
             return false;
 
-        if (klabs(pos.x - tx) > 4 || klabs(pos.y - ty) > 4)
+        // pushmove leaves nodes a few units inside walldist of walls, so a sweep
+        // may slide slightly; allow that, but not real obstruction.
+        if (klabs(pos.x - tx) > 16 || klabs(pos.y - ty) > 16)
             return false;
 
         int32_t ceilZ, ceilHit, floorZ, floorHit;
@@ -1373,7 +1441,8 @@ static void Nav_ComputeReachStats(void)
         for (int32_t l = n->firstLink, le = l + n->numLinks; l < le; l++)
         {
             auto const link = &g_nav.links[l];
-            if (!(link->flags & NLF_LOCKED) && !reach[link->to])
+            bool const passable = !(link->flags & NLF_LOCKED) || BotNav_UnlockSwitch(link->sect) >= 0;
+            if (passable && !reach[link->to])
                 reach[link->to] = 1, queue[tail++] = link->to;
         }
     }
@@ -1413,22 +1482,198 @@ static void Nav_ComputeReachStats(void)
     Xfree(reach);
 }
 
+// ---- Puzzles: switches, locks, keys ------------------------------------------
+// A locked sector (lotag & 16384) holds an ACTIVATORLOCKED sprite with lotag L;
+// any switch with lotag L toggles the lock (G_OperateActivators). Access
+// switches additionally need a keycard (ud.got_access, shared by everyone).
+
+static bool Nav_IsSwitchPic(int picnum)
+{
+    for (int k = 0; k < 2; k++)
+    {
+        switch (tileGetMapping(picnum - k))
+        {
+            case DIPSWITCH__: case DIPSWITCH2__: case DIPSWITCH3__: case TECHSWITCH__: case ALIENSWITCH__:
+            case ACCESSSWITCH__: case ACCESSSWITCH2__: case SLOTDOOR__: case LIGHTSWITCH__: case LIGHTSWITCH2__:
+            case SPACELIGHTSWITCH__: case SPACEDOORSWITCH__: case FRANKENSTINESWITCH__: case POWERSWITCH1__:
+            case POWERSWITCH2__: case LOCKSWITCH1__: case HANDSWITCH__: case PULLSWITCH__:
+                return true;
+        }
+    }
+    int const mapped = tileGetMapping(picnum);
+    return mapped >= MULTISWITCH__ && mapped <= MULTISWITCH__ + 3;
+}
+
+static uint8_t Nav_KeyBitForPal(int pal)
+{
+    switch (pal)
+    {
+        case 0: return 1;
+        case 21: return 2;
+        case 23: return 4;
+    }
+    return 0;
+}
+
+static void Nav_AddSwitch(int16_t wallNum, int16_t spriteNum)
+{
+    NavSwitch_t sw;
+    Bmemset(&sw, 0, sizeof(sw));
+    sw.wallNum   = wallNum;
+    sw.spriteNum = spriteNum;
+    sw.standNode = -1;
+
+    int picnum, pal;
+    int16_t sect;
+    vec2_t standXY;
+
+    if (wallNum >= 0)
+    {
+        auto const w = &wall[wallNum], w2 = &wall[w->point2];
+        sw.lotag = w->lotag;
+        picnum = w->picnum, pal = w->pal;
+        sw.pos = { (w->x + w2->x) >> 1, (w->y + w2->y) >> 1, 0 };
+        sect = sectorofwall(wallNum);
+
+        // Stand ~128 units in front of the wall, on its sector's side.
+        int32_t const dx = w2->x - w->x, dy = w2->y - w->y;
+        int32_t const len = max(Nav_Dist2D(dx, dy), 1);
+        standXY = { sw.pos.x + (-dy * 128) / len, sw.pos.y + (dx * 128) / len };
+        if (inside(standXY.x, standXY.y, sect) != 1)
+            standXY = { sw.pos.x + (dy * 128) / len, sw.pos.y + (-dx * 128) / len };
+        sw.pos.z = getflorzofslope(sect, standXY.x, standXY.y);
+    }
+    else
+    {
+        auto const spr = &sprite[spriteNum];
+        sw.lotag = spr->lotag;
+        picnum = spr->picnum, pal = spr->pal;
+        sw.pos = spr->xyz;
+        sect = spr->sectnum;
+        standXY = { spr->x, spr->y };
+    }
+
+    if ((unsigned)sect >= (unsigned)numsectors)
+        return;
+
+    switch (tileGetMapping(picnum))
+    {
+        case ACCESSSWITCH__:
+        case ACCESSSWITCH2__:
+            sw.keyBit = Nav_KeyBitForPal(pal);
+            break;
+    }
+
+    vec3_t standPos = { standXY.x, standXY.y, getflorzofslope(sect, standXY.x, standXY.y) };
+    sw.standNode = BotNav_NearestNode(&standPos, sect, 384);
+    if (sw.standNode < 0)
+        return;
+
+    auto const n = &g_nav.nodes[sw.standNode];
+    sw.faceAngle = getangle(sw.pos.x - n->pos.x, sw.pos.y - n->pos.y);
+
+    g_nav.switches = (NavSwitch_t *)Xrealloc(g_nav.switches, (g_nav.numSwitches + 1) * sizeof(NavSwitch_t));
+    g_nav.switches[g_nav.numSwitches++] = sw;
+}
+
+static void Nav_IndexPuzzles(void)
+{
+    g_nav.numSwitches = 0;
+
+    for (int16_t w = 0; w < numwalls; w++)
+        if (wall[w].lotag != 0 && (Nav_IsSwitchPic(wall[w].picnum) || Nav_IsSwitchPic(wall[w].overpicnum)))
+            Nav_AddSwitch(w, -1);
+
+    for (int16_t s = 0; s < MAXSPRITES; s++)
+        if (sprite[s].statnum != MAXSTATUS && sprite[s].lotag != 0 && Nav_IsSwitchPic(sprite[s].picnum))
+            Nav_AddSwitch(-1, s);
+
+    g_nav.sectUnlockSwitch = (int16_t *)Xmalloc(numsectors * sizeof(int16_t));
+    for (int s = 0; s < numsectors; s++)
+        g_nav.sectUnlockSwitch[s] = -1;
+
+    for (int32_t a = headspritestat[STAT_ACTIVATOR]; a >= 0; a = nextspritestat[a])
+    {
+        // ACTIVATORLOCKED toggles the lock; a plain ACTIVATOR operates the
+        // sector directly (activators ignore the lock that blocks Use).
+        if ((sprite[a].picnum != ACTIVATORLOCKED && sprite[a].picnum != ACTIVATOR) || (unsigned)sprite[a].sectnum >= (unsigned)numsectors)
+            continue;
+        if (!(sector[sprite[a].sectnum].lotag & 16384))
+            continue;
+
+        int16_t const sect = sprite[a].sectnum;
+        int32_t best = -1, bestD = INT32_MAX;
+
+        // Closest switch with the same lotag.
+        for (int32_t i = 0; i < g_nav.numSwitches; i++)
+        {
+            if (g_nav.switches[i].lotag != sprite[a].lotag)
+                continue;
+            int32_t const d = Nav_Dist2D(g_nav.switches[i].pos.x - sprite[a].x, g_nav.switches[i].pos.y - sprite[a].y);
+            if (d < bestD)
+                bestD = d, best = i;
+        }
+
+        if (best >= 0 && g_nav.sectUnlockSwitch[sect] < 0)
+            g_nav.sectUnlockSwitch[sect] = (int16_t)best;
+    }
+}
+
+static void Nav_DebugPuzzles(void)
+{
+    for (int s = 0; s < numsectors; s++)
+    {
+        if (!(sector[s].lotag & 16384) || (uint16_t)sector[s].lotag >= 32767)
+            continue;
+        OSD_Printf("locked sect %d lotag %d hitag %d unlock %d:", s, (int)sector[s].lotag, (int)sector[s].hitag, g_nav.sectUnlockSwitch[s]);
+        for (int32_t i = headspritesect[s]; i >= 0; i = nextspritesect[i])
+            OSD_Printf(" [spr %d pic %d stat %d lo %d hi %d]", i, (int)sprite[i].picnum, (int)sprite[i].statnum, (int)sprite[i].lotag, (int)sprite[i].hitag);
+        OSD_Printf("\n");
+    }
+    for (int32_t i = 0; i < g_nav.numSwitches; i++)
+        OSD_Printf("switch %d lotag %d wall %d sprite %d key %d\n", i, g_nav.switches[i].lotag, g_nav.switches[i].wallNum, g_nav.switches[i].spriteNum, g_nav.switches[i].keyBit);
+}
+
+int32_t BotNav_UnlockSwitch(int16_t sect)
+{
+    if (!g_nav.sectUnlockSwitch || (unsigned)sect >= (unsigned)numsectors)
+        return -1;
+    return g_nav.sectUnlockSwitch[sect];
+}
+
+int32_t BotNav_KeyCardSprite(uint8_t keyBit)
+{
+    for (int32_t i = headspritestat[STAT_ACTOR]; i >= 0; i = nextspritestat[i])
+        if (sprite[i].picnum == ACCESSCARD && Nav_KeyBitForPal(sprite[i].pal) == keyBit && !(sprite[i].cstat & 32768))
+            return i;
+    for (int32_t i = headspritestat[STAT_ZOMBIEACTOR]; i >= 0; i = nextspritestat[i])
+        if (sprite[i].picnum == ACCESSCARD && Nav_KeyBitForPal(sprite[i].pal) == keyBit && !(sprite[i].cstat & 32768))
+            return i;
+    return -1;
+}
+
 // ---- Build entry point ----------------------------------------------------
 
 static void Nav_Dump(char const *fileName);
 static char navPendingDump[BMAX_PATH];
-static int32_t navWhyA = -1, navWhyB = -1;
+static int32_t navWhyA = -1, navWhyB = -1, navWhyLevel = 0;
+
+static void Nav_SetAllLifts(int32_t level);
 
 static void Nav_Why(int32_t sa, int32_t sb)
 {
     if ((unsigned)sa >= (unsigned)numsectors || (unsigned)sb >= (unsigned)numsectors)
         return;
 
-    // Closest pair of nodes across the two sectors.
+    // Closest pair of nodes across the two sectors (at the requested lift level).
     int32_t bestA = -1, bestB = -1, bestD = INT32_MAX;
     for (int32_t i = g_nav.sectFirstNode[sa], ie = i + g_nav.sectNumNodes[sa]; i < ie; i++)
         for (int32_t j = g_nav.sectFirstNode[sb], je = j + g_nav.sectNumNodes[sb]; j < je; j++)
         {
+            if (BotNav_IsLift(sa) && !!(g_nav.nodes[i].flags & NNF_LIFTALT) != !!navWhyLevel)
+                continue;
+            if (BotNav_IsLift(sb) && !!(g_nav.nodes[j].flags & NNF_LIFTALT) != !!navWhyLevel)
+                continue;
             int32_t const d = Nav_Dist2D(g_nav.nodes[i].pos.x - g_nav.nodes[j].pos.x, g_nav.nodes[i].pos.y - g_nav.nodes[j].pos.y);
             if (d < bestD)
                 bestD = d, bestA = i, bestB = j;
@@ -1441,12 +1686,17 @@ static void Nav_Why(int32_t sa, int32_t sb)
     auto const a = &g_nav.nodes[bestA], b = &g_nav.nodes[bestB];
     OSD_Printf("  closest pair %d (%d,%d,%d) -> %d (%d,%d,%d), dist %d\n", bestA, a->pos.x, a->pos.y, a->pos.z, bestB, b->pos.x, b->pos.y, b->pos.z, bestD);
 
+    Nav_HidePlayers();
     Nav_OpenDoors();
+    if (navWhyLevel && g_nav.numLifts)
+        Nav_SetAllLifts(1);
     NavMoveInfo_t info;
     navVerbose = 1;
     OSD_Printf(" stand: %d\n", Nav_TestMove(a, b, false, &info));
     OSD_Printf(" crouch: %d\n", Nav_TestMove(a, b, true, &info));
     navVerbose = 0;
+    if (navWhyLevel && g_nav.numLifts)
+        Nav_SetAllLifts(0);
     Nav_RestoreWorld();
 }
 
@@ -1470,10 +1720,20 @@ void BotNav_BuildForMap(void)
         navHashHead[i] = -1;
 
     Nav_ComputeLifts();
+    Nav_HidePlayers();
+
+    // Ordinary sectors are sampled with doors as they really are (shut), so
+    // nodes keep a player's distance from closed doors. Door sectors are
+    // then sampled open, and links are tested with doors open.
+    for (int16_t s = 0; s < numsectors; s++)
+        if (!Nav_IsDoorLotag(Nav_SectLotag(s)))
+            Nav_SampleSectorLevels(s);
+
     Nav_OpenDoors();
 
     for (int16_t s = 0; s < numsectors; s++)
-        Nav_SampleSectorLevels(s);
+        if (Nav_IsDoorLotag(Nav_SectLotag(s)))
+            Nav_SampleSectorLevels(s);
 
     Nav_IndexRorTransports();
     Nav_BuildLinks();
@@ -1486,6 +1746,9 @@ void BotNav_BuildForMap(void)
     navHashNextCap = 0;
 
     Nav_ComputeComponents();
+    Nav_IndexPuzzles();
+    if (bot_debug >= 2)
+        Nav_DebugPuzzles();
     Nav_ComputeReachStats();
 
     uint64_t const freq = max<uint64_t>(timerGetPerformanceFrequency(), 1);
@@ -1495,6 +1758,16 @@ void BotNav_BuildForMap(void)
           navStatJumps, (int)(navStatJumpTime * 1000 / freq));
     navStatMoves = navStatJumps = 0;
     navStatMoveTime = navStatJumpTime = 0;
+    {
+        int32_t locked = 0, solvable = 0;
+        for (int s = 0; s < numsectors; s++)
+        {
+            int32_t const base = Nav_SectLotag(s);
+            if ((sector[s].lotag & 16384) && (uint16_t)sector[s].lotag < 32767 && (Nav_IsDoorLotag(base) || Nav_IsLiftLotag(base)))
+                locked++, solvable += (g_nav.sectUnlockSwitch[s] >= 0);
+        }
+        LOG_F(INFO, "BotNav: %d switches, %d locked sectors (%d with a known switch), %d lifts", g_nav.numSwitches, locked, solvable, g_nav.numLifts);
+    }
     LOG_F(INFO, "BotNav: %d nodes, %d links, %d/%d items and %d/%d spawns reachable, built in %d ms", g_nav.numNodes, g_nav.numLinks,
           g_nav.numItemsReachable, g_nav.numItems, g_nav.numSpawnsReachable, g_nav.numSpawns, g_nav.buildMs);
 
@@ -1690,6 +1963,7 @@ static int osdcmd_bot_nav_why(osdcmdptr_t parm)
         return OSDCMD_SHOWHELP;
     navWhyA = Batol(parm->parms[0]);
     navWhyB = Batol(parm->parms[1]);
+    navWhyLevel = (parm->numparms >= 3) ? Batol(parm->parms[2]) : 0;
     if (g_nav.built)
     {
         Nav_Why(navWhyA, navWhyB);

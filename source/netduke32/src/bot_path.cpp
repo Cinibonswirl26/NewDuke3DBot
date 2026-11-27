@@ -41,6 +41,7 @@ void BotPath_Reset(int playerNum)
     int32_t const plans = bp->plans, failed = bp->plansFailed, stuck = bp->stuckEvents, ok = bp->goalsReached, bad = bp->goalsFailed;
     Bmemset(bp, 0, sizeof(BotPath_t));
     bp->goalNode = -1;
+    bp->detourSwitch = -1;
     // Keep statistics across respawns.
     bp->plans = plans, bp->plansFailed = failed, bp->stuckEvents = stuck, bp->goalsReached = ok, bp->goalsFailed = bad;
 }
@@ -49,7 +50,7 @@ void BotPath_ResetAll(void)
 {
     Bmemset(botPaths, 0, sizeof(botPaths));
     for (int i = 0; i < MAXPLAYERS; i++)
-        botPaths[i].goalNode = -1;
+        botPaths[i].goalNode = -1, botPaths[i].detourSwitch = -1;
 }
 
 // ---- A* -------------------------------------------------------------------
@@ -129,10 +130,28 @@ static inline int32_t AStar_Heuristic(int32_t node, vec3_t const *goal)
     return (Path_Dist2D(n->pos.x - goal->x, n->pos.y - goal->y) * NAV_COST_SCALE) / NAV_RUNSPEED;
 }
 
+#define BOTPATH_LOCKED_PENALTY (20 * REALGAMETICSPERSEC * NAV_COST_SCALE)
+
+// Locked and shut. A locked door that something else opened is passable.
+static inline bool Path_SectorLockedShut(int16_t sect)
+{
+    if ((unsigned)sect >= (unsigned)numsectors || !(sector[sect].lotag & 16384))
+        return false;
+    int32_t const lotag = sector[sect].lotag & 0x3fff;
+    bool const heightDoor = (lotag == ST_20_CEILING_DOOR || lotag == ST_21_FLOOR_DOOR || lotag == ST_22_SPLITTING_DOOR || lotag == ST_29_TEETH_DOOR);
+    return !heightDoor || (sector[sect].floorz - sector[sect].ceilingz) < (44 << 8);
+}
+
+static inline bool Path_StillLocked(NavLink_t const *l)
+{
+    return (l->flags & NLF_LOCKED) && Path_SectorLockedShut(l->sect);
+}
+
 static bool Path_LinkUsable(NavLink_t const *l)
 {
-    if (l->flags & NLF_LOCKED)
-        return false; // Needs a key or switch (M5).
+    // Locked doors/lifts are usable if we know which switch unlocks them.
+    if (Path_StillLocked(l))
+        return BotNav_UnlockSwitch(l->sect) >= 0;
     return true;
 }
 
@@ -201,7 +220,8 @@ static int32_t AStar_Search(BotPath_t const *bp, int32_t start, int32_t goalNode
             if (astarStamp[to] == closedStamp || !Path_LinkUsable(link))
                 continue;
 
-            int32_t const g = astarG[cur] + link->cost + (bp ? Path_BadPenalty(bp, cur, to) : 0);
+            int32_t const g = astarG[cur] + link->cost + (bp ? Path_BadPenalty(bp, cur, to) : 0) +
+                              (Path_StillLocked(link) ? BOTPATH_LOCKED_PENALTY : 0);
 
             if (astarStamp[to] != openStamp || g < astarG[to])
             {
@@ -351,7 +371,7 @@ bool BotPath_CostField(int playerNum, int32_t maxExpand)
             int32_t const to = link->to;
             if (astarStamp[to] == closedStamp || !Path_LinkUsable(link))
                 continue;
-            int32_t const g = astarG[cur] + link->cost + Path_BadPenalty(bp, cur, to);
+            int32_t const g = astarG[cur] + link->cost + Path_BadPenalty(bp, cur, to) + (Path_StillLocked(link) ? BOTPATH_LOCKED_PENALTY : 0);
             if (astarStamp[to] != openStamp || g < astarG[to])
             {
                 astarStamp[to] = openStamp;
@@ -420,7 +440,91 @@ static bool Path_DoorClosed(int16_t sect)
     return (sector[sect].floorz - sector[sect].ceilingz) < (44 << 8);
 }
 
+static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalSect, BotMove_t *out);
+
+// Puzzle layer on top of path following: when the next link is a door or lift
+// that is still locked, go press the switch that unlocks it (fetching the
+// keycard first for access switches), then carry on.
 void BotPath_MoveTo(int playerNum, vec3_t const *goal, int16_t goalSect, BotMove_t *out)
+{
+    auto bp = &botPaths[playerNum];
+    auto const p = g_player[playerNum].ps;
+
+    if (bp->detourSwitch >= 0 && g_nav.built && bp->detourSwitch < g_nav.numSwitches)
+    {
+        auto const sw = &g_nav.switches[bp->detourSwitch];
+
+        if (!Path_SectorLockedShut(bp->detourSect) || gameTick > bp->detourUntil)
+        {
+            bp->detourSwitch = -1; // Unlocked (or gave up): back to the real goal.
+            bp->valid = 0;
+        }
+        else
+        {
+            // Access switch without the card: get the card first.
+            if (sw->keyBit && !(ud.got_access & sw->keyBit))
+            {
+                int32_t const card = BotNav_KeyCardSprite(sw->keyBit);
+                if (card < 0)
+                {
+                    bp->detourSwitch = -1;
+                    bp->detourUntil  = 0;
+                    BotPath_MoveToInner(playerNum, goal, goalSect, out);
+                    return;
+                }
+                BotPath_MoveToInner(playerNum, &sprite[card].xyz, sprite[card].sectnum, out);
+                return;
+            }
+
+            auto const stand = &g_nav.nodes[sw->standNode];
+            int32_t const d = Path_Dist2D(stand->pos.x - p->pos.x, stand->pos.y - p->pos.y);
+
+            if (d < 96)
+            {
+                // At the switch: face it and press Use (fresh presses only).
+                Bmemset(out, 0, sizeof(BotMove_t));
+                out->faceAngle = sw->faceAngle;
+                int32_t const delta = G_GetAngleDelta(fix16_to_int(p->q16ang), sw->faceAngle);
+                if (klabs(delta) < 96 && bp->useCooldown <= 0)
+                {
+                    out->bits |= BIT(SK_OPEN);
+                    bp->useCooldown = 20;
+                }
+                if (bp->useCooldown > 0)
+                    bp->useCooldown--;
+                bp->progressTick = gameTick;
+                return;
+            }
+
+            BotPath_MoveToInner(playerNum, &stand->pos, stand->sect, out);
+            return;
+        }
+    }
+
+    BotPath_MoveToInner(playerNum, goal, goalSect, out);
+
+    // Next link locked? Start a switch detour.
+    if (bp->valid && bp->cur < bp->len && bp->detourSwitch < 0)
+    {
+        auto const wp = &bp->wp[bp->cur];
+        if ((wp->linkFlags & NLF_LOCKED) && Path_SectorLockedShut(wp->linkSect))
+        {
+            int32_t const sw = BotNav_UnlockSwitch(wp->linkSect);
+            if (sw >= 0 && bp->detourUntil < gameTick - 10 * REALGAMETICSPERSEC)
+            {
+                bp->detourSwitch = sw;
+                bp->detourSect   = wp->linkSect;
+                bp->detourUntil  = gameTick + 30 * REALGAMETICSPERSEC;
+                bp->valid = 0;
+                if (bot_debug)
+                    OSD_Printf("bot %d: sector %d is locked, going to switch %d (lotag %d, key %d)\n", playerNum, wp->linkSect, sw,
+                               g_nav.switches[sw].lotag, g_nav.switches[sw].keyBit);
+            }
+        }
+    }
+}
+
+static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalSect, BotMove_t *out)
 {
     auto bp = &botPaths[playerNum];
     auto const p = g_player[playerNum].ps;

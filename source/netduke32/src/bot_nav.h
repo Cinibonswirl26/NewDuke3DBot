@@ -97,6 +97,17 @@ typedef struct
     int16_t  damage;        // Expected health loss.
 } NavLink_t;
 
+// A switch that unlocks something (wall or sprite with a lotag).
+typedef struct
+{
+    vec3_t  pos;            // Wall midpoint / sprite position.
+    int32_t standNode;      // Node to stand on while pressing it.
+    int16_t faceAngle;      // Angle to face from the stand node.
+    int16_t lotag;
+    int16_t wallNum, spriteNum;
+    uint8_t keyBit;         // Access switch: ud.got_access bit needed (1 blue, 2 red, 4 yellow), else 0.
+} NavSwitch_t;
+
 typedef struct
 {
     NavNode_t *nodes;
@@ -113,6 +124,9 @@ typedef struct
     int32_t   *liftZ[2];        // Per sector: lift floor at rest / activated, INT32_MIN if not a lift.
     int32_t   *liftCeil[2];
     int32_t    numLifts;
+    NavSwitch_t *switches;
+    int32_t    numSwitches;
+    int16_t   *sectUnlockSwitch; // Per sector: switch that toggles its lock, or -1.
     uint8_t    built;
 } NavGraph_t;
 
@@ -136,6 +150,11 @@ int32_t BotNav_NearestNode(vec3_t const *pos, int16_t sect, int32_t maxDist);
 void    BotNav_FallModel(int32_t dropZ, int32_t *ticks, int32_t *damage);
 
 bool    BotNav_IsPickup(int picnum);
+
+// Puzzles: switch that unlocks a locked sector (-1 if none known), and the
+// access card sprite for a key bit (-1 if none on the map).
+int32_t BotNav_UnlockSwitch(int16_t sect);
+int32_t BotNav_KeyCardSprite(uint8_t keyBit);
 
 // Lifts: is sector `sect` a lift, and is it resting at level 0 / 1?
 bool    BotNav_IsLift(int16_t sect);
