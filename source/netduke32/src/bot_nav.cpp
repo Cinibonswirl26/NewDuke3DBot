@@ -635,6 +635,8 @@ typedef struct
     int32_t maxDrop;
     int32_t doorSect;
     int32_t liftSect;
+    int32_t blockHit;   // clipmove result that stopped the sweep (0 if it didn't stop).
+    vec3_t  blockPos;
     uint8_t hazard;
 } NavMoveInfo_t;
 
@@ -660,6 +662,7 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
     info->doorSect = -1;
     info->liftSect = -1;
     info->hazard   = 0;
+    info->blockHit = 0;
 
     bool const swim = (a->flags & NNF_UNDERWATER) && (b->flags & NNF_UNDERWATER);
 
@@ -721,7 +724,11 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
         // pushmove leaves nodes a few units inside walldist of walls, so a sweep
         // may slide slightly; allow that, but not real obstruction.
         if (klabs(pos.x - tx) > 16 || klabs(pos.y - ty) > 16)
+        {
+            info->blockHit = cmRet;
+            info->blockPos = pos;
             return false;
+        }
 
         int32_t ceilZ, ceilHit, floorZ, floorHit;
         getzrange(&pos, sect, &ceilZ, &ceilHit, &floorZ, &floorHit, 163L, CLIPMASK0);
@@ -871,6 +878,7 @@ static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
     int32_t const doorCost = 0;
 
     bool const walkOk = Nav_TestMove(a, b, false, &info);
+    NavMoveInfo_t const walkInfo = info; // Why the walk failed, for the jump check below.
 
     // Links into or out of a door sector need the door open, even when the
     // sweep only touched its edge.
@@ -945,7 +953,25 @@ static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
         return Nav_EmitLink(bi, NL_CROUCH, baseCost * 2 + hazardCost + ((info.doorSect >= 0) ? 15 * NAV_COST_SCALE : 0), &info, 0);
     }
 
-    if (rise > PLAYER_STEP_HEIGHT - (4 << 8) && !(a->flags & NNF_UNDERWATER))
+    // A jump can only help if what stopped us is a step (a passable red wall
+    // whose floor is within jump reach) or a sprite to hop onto.
+    bool jumpable = false;
+    {
+        int32_t const hit = walkInfo.blockHit;
+        if ((hit & 49152) == 49152)
+            jumpable = true;
+        else if ((hit & 49152) == 32768)
+        {
+            auto const w = &wall[hit & (MAXWALLS - 1)];
+            if (w->nextsector >= 0 && !(w->cstat & CSTAT_WALL_BLOCK))
+            {
+                int32_t const ledge = getflorzofslope(w->nextsector, walkInfo.blockPos.x, walkInfo.blockPos.y);
+                jumpable = (a->pos.z - ledge) <= NAV_MAX_JUMP_UP;
+            }
+        }
+    }
+
+    if (jumpable && rise > PLAYER_STEP_HEIGHT - (4 << 8) && !(a->flags & NNF_UNDERWATER))
     {
         int32_t const ticks = Nav_TestJump(a, b);
         if (ticks > 0)

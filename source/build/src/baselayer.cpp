@@ -893,6 +893,11 @@ int engineFPSLimit(bool const throttle)
 
     g_frameDelay = calcFrameDelay(!throttle || ((unsigned)(r_maxfps-1) < (unsigned)refreshfreq) ? r_maxfps : -1);
 
+    // A display reporting 0 Hz (headless X servers, some VMs / remote desktops)
+    // gives a zero delay, and the catch-up loop below would never exit.
+    if (g_frameDelay == 0)
+        return true;
+
     if (g_frameDelay != lastDelay)
         lastFrameTicks = timerGetNanoTicks(), lastDelay = g_frameDelay;
 
