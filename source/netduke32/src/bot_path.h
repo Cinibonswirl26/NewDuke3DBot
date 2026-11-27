@@ -52,6 +52,12 @@ typedef struct
 
     int32_t badFrom[BOTPATH_MAXBAD], badTo[BOTPATH_MAXBAD], badUntil[BOTPATH_MAXBAD];
 
+    int32_t failGoalNode;   // Last goal node we could not path to...
+    int32_t failUntil;      // ...and when we may try it again.
+
+    vec3_t  safePos;        // Last position where we stood on safe ground.
+    int32_t safeTick;
+
     int32_t jumpHold;       // Ticks left holding jump.
     int32_t crouchHold;
     int32_t useCooldown;
@@ -93,6 +99,11 @@ int32_t BotPath_EstimateCost(int playerNum, vec3_t const *goal, int16_t goalSect
 // Valid until the next search of any kind.
 bool    BotPath_CostField(int playerNum, int32_t maxExpand);
 int32_t BotPath_CostToNode(int32_t node);
+
+// Safety net for any movement not planned by the follower (combat strafing,
+// dodging): cancels velocity that would carry the bot off a deadly ledge or
+// onto a damaging floor. Returns true if it changed the velocity.
+bool BotPath_LedgeGuard(int playerNum, int32_t *fvel, int32_t *svel, bool momentumOnly = false);
 
 void BotPath_WriteJSON(FILE *f, int playerNum);
 void BotPath_DrawOverhead(int32_t cposx, int32_t cposy, int32_t xvect, int32_t yvect, int32_t xvect2, int32_t yvect2);

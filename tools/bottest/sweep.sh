@@ -22,7 +22,7 @@ for l in 1 2 3 4 5 6 7 8; do maps+=("1 $l"); done
 for v in 2 3 4; do for l in $(seq 1 11); do maps+=("$v $l"); done; done
 
 # Maps that hang in upstream NetDuke32 DM mode (even without bots); see design doc.
-skip="${SKIP_MAPS:-E2L8 E3L4}"
+skip="${SKIP_MAPS:-E2L8 E3L4 E3L7}"
 
 for m in "${maps[@]}"; do
     read -r v l <<< "$m"

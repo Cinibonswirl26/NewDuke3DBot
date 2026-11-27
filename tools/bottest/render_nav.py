@@ -75,7 +75,7 @@ def main():
             na, nb = nodes[a], nodes[b]
             d.line([P(na[0], na[1]), P(nb[0], nb[1])], fill=LINK_COLOURS.get(typ, (128, 128, 128)), width=1)
 
-    for i, (x, y, z, sect, flags, comp) in nodes.items():
+    for i, (x, y, z, sect, flags, comp, *_rest) in nodes.items():
         if flags & (1 << 15):
             col = (255, 0, 0)
         elif comp == 0:

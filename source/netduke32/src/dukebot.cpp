@@ -254,6 +254,7 @@ static void DukeBot_Init(int32_t playerNum)
     bot->goalSpriteScore = 0;
     bot->lastGoalSprite = -1;
     bot->roamNode = -1;
+    bot->roamUntil = 0;
 
     bot->moveCount = bot->cycleCount = 0;
 
@@ -570,7 +571,7 @@ void DukeBot_GetInput(int snum, input_t* syn)
             goal = gItemSpr->xyz;
             goalSect = gItemSpr->sectnum;
         }
-        else if (bot->goalPlayer != snum && !goalp->dead_flag)
+        else if (bot->goalPlayer != snum && !goalp->dead_flag && gameTick >= bot->roamUntil)
         {
             goal = gpSpr->xyz;
             goalSect = gpSpr->sectnum;
@@ -614,9 +615,12 @@ void DukeBot_GetInput(int snum, input_t* syn)
 
         if (roaming && (mv.arrived || mv.failed))
             bot->roamNode = -1;
+        else if (!roaming && !gItemSpr && mv.failed)
+            bot->roamUntil = gameTick + 3 * REALGAMETICSPERSEC; // Can't reach the enemy: wander for a bit.
     }
 
     // Dodge incoming projectiles.
+    bool dodging = false;
     for (int spr = headspritestat[STAT_PROJECTILE]; spr >= 0; spr = nextspritestat[spr])
     {
         int32_t dodgeSpeed = 0;
@@ -652,6 +656,7 @@ void DukeBot_GetInput(int snum, input_t* syn)
 
                     syn->fvel -= mulscale17(d.y, dodgeDir);
                     syn->svel += mulscale17(d.x, dodgeDir);
+                    dodging = true;
                 }
 
                 if (dodgeCnt < 7)
@@ -685,7 +690,17 @@ void DukeBot_GetInput(int snum, input_t* syn)
                 strafeVal -= 8192;
 
             if ((gpDist > 256) && !(seed_krand(&bot->rand) % 200) && pSect->lotag != ST_2_UNDERWATER) // Randomly jump around a bit in battle.
-                syn->bits |= BIT(SK_JUMP);
+            {
+                // ...but only where a hop in any direction lands on safe ground.
+                bool safe = true;
+                for (int32_t a = 0; a < 2048 && safe; a += 512)
+                {
+                    int32_t fv = sintable[(a + 512) & 2047] >> 3, sv = sintable[a & 2047] >> 3;
+                    safe = !BotPath_LedgeGuard(snum, &fv, &sv);
+                }
+                if (safe)
+                    syn->bits |= BIT(SK_JUMP);
+            }
         }
 
         syn->fvel += ((sintable[(faceAngle + 1024) & 2047] * strafeVal) >> 17);
@@ -717,6 +732,17 @@ void DukeBot_GetInput(int snum, input_t* syn)
 
     if (seePlayer && (p->inv_amount[GET_STEROIDS] >= 400) && (!(seed_krand(&bot->rand) % 100) || p->curr_weapon == KNEE_WEAPON))
         syn->bits |= BIT(SK_STEROIDS);
+
+    // Don't strafe or dodge off a deadly ledge or into lava. Planned nav
+    // movement is safe by construction and is left alone.
+    // Planned movement only gets the momentum check (brake before a corner
+    // if the slide would carry us over a deadly edge).
+    {
+        bool const unplanned = combatMove || dodging || (moveFlags & BOT_MOVE_STRAFE) || !p->on_ground;
+        int32_t fvel = syn->fvel, svel = syn->svel;
+        if (BotPath_LedgeGuard(snum, &fvel, &svel, !unplanned))
+            syn->fvel = fvel, syn->svel = svel;
+    }
 
     // Cap velocity at what a running human can do.
     syn->fvel = clamp(syn->fvel, -BOT_MAXSPEED, BOT_MAXSPEED);

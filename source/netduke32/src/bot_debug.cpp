@@ -191,6 +191,16 @@ static void BotDebug_UpdateMetrics(void)
                 m->deaths++;
                 if (p->falling_counter > 9)
                     m->fallDeaths++;
+
+                if (bot_debug && g_player[i].isBot)
+                {
+                    auto const bp = &botPaths[i];
+                    auto const wp = (bp->valid && bp->cur < bp->len) ? &bp->wp[bp->cur] : NULL;
+                    OSD_Printf("DEATH p%d pos %d %d %d sect %d (lotag %d floorpic %d) falling %d frag_ps %d wp link %d flags %d\n", i, p->pos.x, p->pos.y,
+                               p->pos.z, p->cursectnum, p->cursectnum >= 0 ? (int)sector[p->cursectnum].lotag : -1,
+                               p->cursectnum >= 0 ? (int)sector[p->cursectnum].floorpicnum : -1, p->falling_counter, p->frag_ps,
+                               wp ? wp->linkType : -1, wp ? wp->linkFlags : -1);
+                }
             }
             m->wasDead     = 1;
             m->lastPos     = p->pos;

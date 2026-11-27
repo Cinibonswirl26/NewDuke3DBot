@@ -451,11 +451,24 @@ void BotPath_MoveTo(int playerNum, vec3_t const *goal, int16_t goalSect, BotMove
                           (goalMoved > 64 && gameTick - bp->planTick > BOTPATH_REPLAN_TICKS) ||
                           (bp->partial && gameTick - bp->planTick > BOTPATH_REPLAN_TICKS);
 
-    if (needPlan && !BotPath_Plan(playerNum, goal, goalSect))
+    if (needPlan)
     {
-        out->failed = 1;
-        bp->goalsFailed++;
-        return;
+        // Don't hammer A* every tick for a goal we just failed to reach.
+        int32_t const goalNode = BotNav_NearestNode(goal, goalSect, 1024);
+        if (goalNode < 0 || (goalNode == bp->failGoalNode && gameTick < bp->failUntil))
+        {
+            out->failed = 1;
+            return;
+        }
+
+        if (!BotPath_Plan(playerNum, goal, goalSect))
+        {
+            bp->failGoalNode = goalNode;
+            bp->failUntil    = gameTick + 2 * REALGAMETICSPERSEC;
+            bp->goalsFailed++;
+            out->failed = 1;
+            return;
+        }
     }
 
     // Final waypoint: steer at the goal itself.
@@ -621,6 +634,43 @@ void BotPath_MoveTo(int playerNum, vec3_t const *goal, int16_t goalSect, BotMove
         bp->useCooldown = 15;
     }
 
+    // Lifts: call them, wait for them, ride them. Waiting is not being stuck.
+    if ((wp->linkFlags & NLF_LIFT) && BotNav_IsLift(wp->linkSect))
+    {
+        int16_t const ls     = wp->linkSect;
+        int32_t const level  = (wp->linkFlags & NLF_LIFTALT) ? 1 : 0;
+        bool const    onLift = (p->cursectnum == ls);
+        bool const    moving = GetAnimationGoal(ls, SECTANIM_FLOOR) != -1;
+
+        if (wp->linkType == NL_RIDE)
+        {
+            // Standing on the lift at `level`: send it to the other level, then wait.
+            if (dist < 48)
+                out->fvel = out->svel = 0;
+            if (onLift && !moving && BotNav_LiftAt(ls, level) && bp->useCooldown <= 0)
+            {
+                out->bits |= BIT(SK_OPEN);
+                bp->useCooldown = 30;
+            }
+            bp->progressTick = gameTick;
+        }
+        else if (!BotNav_LiftAt(ls, level))
+        {
+            // The lift must be at `level` before we step on or off it.
+            if (!onLift && dist < 384)
+                out->fvel = out->svel = 0;
+            else if (onLift)
+                out->fvel = out->svel = 0;
+
+            if (!moving && bp->useCooldown <= 0 && dist < 1024)
+            {
+                out->bits |= BIT(SK_OPEN);
+                bp->useCooldown = 45;
+            }
+            bp->progressTick = gameTick;
+        }
+    }
+
     // Stalled with something usable right in front of us (any door type,
     // including ones the graph does not know about): face it and press Use.
     if (bp->useCooldown <= 0 && gameTick - bp->progressTick > REALGAMETICSPERSEC / 3 && out->faceAngle >= 0)
@@ -661,6 +711,106 @@ void BotPath_MoveTo(int playerNum, vec3_t const *goal, int16_t goalSect, BotMove
         else if (p->pos.z < wantZ - (16 << 8))
             out->bits |= BIT(SK_CROUCH);
     }
+}
+
+// Is the floor at (x, y) a deadly drop or a damaging floor, compared with ours?
+static bool Path_DangerAt(DukePlayer_t const *p, int32_t x, int32_t y, int32_t myFloor, bool boots)
+{
+    int16_t sect = p->cursectnum;
+    updatesector(x, y, &sect);
+    if (sect < 0)
+        return false; // Wall: clipmove will handle it.
+
+    // Narrow probe so a sprite bridge we are about to step off is not "seen".
+    vec3_t probe = { x, y, p->pos.z };
+    int32_t ceilZ, ceilHit, floorZ, floorHit;
+    getzrange(&probe, sect, &ceilZ, &ceilHit, &floorZ, &floorHit, 32L, CLIPMASK0);
+
+    int32_t dropTicks, damage;
+    BotNav_FallModel(floorZ - myFloor, &dropTicks, &damage);
+
+    if ((floorZ - myFloor > (64 << 8)) && damage >= 25 && sector[sect].lotag != ST_1_ABOVE_WATER)
+        return true;
+
+    if (!boots && sector[sect].floorpicnum != sector[p->cursectnum].floorpicnum)
+        switch (tileGetMapping(sector[sect].floorpicnum))
+        {
+            case FLOORPLASMA__:
+            case FLOORSLIME__:
+            case HURTRAIL__:
+                return true;
+        }
+
+    return false;
+}
+
+bool BotPath_LedgeGuard(int playerNum, int32_t *fvel, int32_t *svel, bool momentumOnly)
+{
+    auto const p = g_player[playerNum].ps;
+    if (p->cursectnum < 0 || p->jetpack_on)
+        return false;
+
+    // Following a planned drop / jump / teleport: the plan knows best.
+    auto const bp = &botPaths[playerNum];
+    if (bp->valid && bp->cur < bp->len)
+    {
+        int32_t const t = bp->wp[bp->cur].linkType;
+        if (t == NL_DROP || t == NL_JUMP || t == NL_TELEPORT || t == NL_DIVE)
+            return false;
+    }
+
+    bool const boots = p->inv_amount[GET_BOOTS] > 0;
+
+    // Standing floor including sprite bridges (getzrange in P_ProcessInput);
+    // in the air, measure from where our feet are.
+    int32_t const myFloor = p->on_ground ? (int32_t)actor[p->i].floorz : p->pos.z + NAV_EYE_STAND;
+
+    if (!p->on_ground)
+    {
+        // Airborne over a deadly drop (combat hop, knock-back): air control is
+        // total in Duke, so steer back to the last safe ground.
+        if (Path_DangerAt(p, p->pos.x, p->pos.y, myFloor, boots) && gameTick - bp->safeTick < 3 * REALGAMETICSPERSEC)
+        {
+            int32_t const dx = bp->safePos.x - p->pos.x, dy = bp->safePos.y - p->pos.y;
+            int32_t const d  = max(Path_Dist2D(dx, dy), 1);
+            *fvel = (dx * BOTPATH_MAXINPUT) / d;
+            *svel = (dy * BOTPATH_MAXINPUT) / d;
+            return true;
+        }
+    }
+    else if (!Path_DangerAt(p, p->pos.x, p->pos.y, myFloor, boots))
+    {
+        bp->safePos  = p->pos;
+        bp->safeTick = gameTick;
+    }
+
+    // 1. Momentum: Duke slides a long way. If danger lies within our stopping
+    //    distance along the current velocity, brake hard.
+    int32_t const vx = p->vel.x >> 14, vy = p->vel.y >> 14;
+    int32_t const speed = Path_Dist2D(vx, vy);
+    if (speed > 8)
+    {
+        int32_t const stopDist = min(speed * 3 + 96, 640);
+        for (int32_t ahead = 96; ahead <= stopDist; ahead += 96)
+            if (Path_DangerAt(p, p->pos.x + (vx * ahead) / speed, p->pos.y + (vy * ahead) / speed, myFloor, boots))
+            {
+                *fvel = -(vx * BOTPATH_MAXINPUT) / speed;
+                *svel = -(vy * BOTPATH_MAXINPUT) / speed;
+                return true;
+            }
+    }
+
+    // 2. Requested direction: don't start moving towards danger.
+    int32_t const len = Path_Dist2D(*fvel, *svel);
+    if (len > 0 && !momentumOnly)
+        for (int32_t ahead = 96; ahead <= 288; ahead += 96)
+            if (Path_DangerAt(p, p->pos.x + (*fvel * ahead) / len, p->pos.y + (*svel * ahead) / len, myFloor, boots))
+            {
+                *fvel = *svel = 0;
+                return true;
+            }
+
+    return false;
 }
 
 // ---- Reporting / debug ----------------------------------------------------

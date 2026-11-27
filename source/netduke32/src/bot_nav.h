@@ -46,6 +46,7 @@ enum NavNodeFlags
     NNF_LIFT       = 1 << 6,   // Inside an elevator / platform sector.
     NNF_SPAWN      = 1 << 7,   // Nearest node to a player spawn point.
     NNF_TELEPORTER = 1 << 8,   // Standing here triggers an SE7 teleporter pad.
+    NNF_LIFTALT    = 1 << 9,   // On a lift, at its other (activated) height.
 };
 
 enum NavLinkType
@@ -71,6 +72,7 @@ enum NavLinkFlags
     NLF_LIFT    = 1 << 3,   // Crosses lift sector link.sect; must be at our height.
     NLF_PRESSJUMP   = 1 << 4,   // Hold jump to trigger (surface, jump-up transport).
     NLF_PRESSCROUCH = 1 << 5,   // Hold crouch to trigger (dive).
+    NLF_LIFTALT     = 1 << 6,   // With NLF_LIFT: lift must be at its other height.
 };
 
 typedef struct
@@ -108,6 +110,9 @@ typedef struct
     int32_t    numItems, numItemsReachable;
     int32_t    numSpawns, numSpawnsReachable;
     int32_t    mainComponent, mainComponentSize;
+    int32_t   *liftZ[2];        // Per sector: lift floor at rest / activated, INT32_MIN if not a lift.
+    int32_t   *liftCeil[2];
+    int32_t    numLifts;
     uint8_t    built;
 } NavGraph_t;
 
@@ -131,6 +136,10 @@ int32_t BotNav_NearestNode(vec3_t const *pos, int16_t sect, int32_t maxDist);
 void    BotNav_FallModel(int32_t dropZ, int32_t *ticks, int32_t *damage);
 
 bool    BotNav_IsPickup(int picnum);
+
+// Lifts: is sector `sect` a lift, and is it resting at level 0 / 1?
+bool    BotNav_IsLift(int16_t sect);
+bool    BotNav_LiftAt(int16_t sect, int32_t level);
 
 // Can a standing player at eyePos (in sect) walk straight to node `to`?
 // *maxDrop receives the largest drop on the way.

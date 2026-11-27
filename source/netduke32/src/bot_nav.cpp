@@ -127,6 +127,11 @@ void BotNav_FallModel(int32_t dropZ, int32_t *ticks, int32_t *damage)
 
 void BotNav_Free(void)
 {
+    for (int i = 0; i < 2; i++)
+    {
+        DO_FREE_AND_NULL(g_nav.liftZ[i]);
+        DO_FREE_AND_NULL(g_nav.liftCeil[i]);
+    }
     DO_FREE_AND_NULL(g_nav.nodes);
     DO_FREE_AND_NULL(g_nav.links);
     DO_FREE_AND_NULL(g_nav.sectFirstNode);
@@ -316,6 +321,77 @@ static void Nav_RestoreWorld(void)
     }
 }
 
+// ---- Lifts ------------------------------------------------------------------
+// ST16/17 platforms and ST18/19 elevators move between their resting floor and
+// a neighbour's floor when used (see G_OperateSectors). We sample both levels
+// and link each with the lift held at that level.
+
+bool BotNav_IsLift(int16_t sect)
+{
+    return g_nav.liftZ[0] && (unsigned)sect < (unsigned)numsectors && g_nav.liftZ[0][sect] != INT32_MIN;
+}
+
+bool BotNav_LiftAt(int16_t sect, int32_t level)
+{
+    if (!BotNav_IsLift(sect))
+        return true;
+    return klabs(sector[sect].floorz - g_nav.liftZ[level & 1][sect]) < (2 << 8) && GetAnimationGoal(sect, SECTANIM_FLOOR) == -1;
+}
+
+static void Nav_ComputeLifts(void)
+{
+    for (int i = 0; i < 2; i++)
+    {
+        g_nav.liftZ[i]    = (int32_t *)Xmalloc(numsectors * sizeof(int32_t));
+        g_nav.liftCeil[i] = (int32_t *)Xmalloc(numsectors * sizeof(int32_t));
+    }
+    g_nav.numLifts = 0;
+
+    for (int s = 0; s < numsectors; s++)
+    {
+        g_nav.liftZ[0][s] = g_nav.liftZ[1][s] = INT32_MIN;
+
+        int32_t const lotag = Nav_SectLotag(s);
+        int32_t const floorZ = sector[s].floorz, ceilZ = sector[s].ceilingz;
+        int n = -1;
+
+        if (lotag == ST_16_PLATFORM_DOWN || lotag == ST_17_PLATFORM_UP)
+        {
+            n = nextsectorneighborz(s, floorZ, 1, 1);
+            if (n < 0)
+                n = nextsectorneighborz(s, floorZ, 1, -1);
+        }
+        else if (lotag == ST_18_ELEVATOR_DOWN || lotag == ST_19_ELEVATOR_UP)
+        {
+            n = nextsectorneighborz(s, floorZ, 1, -1);
+            if (n < 0)
+                n = nextsectorneighborz(s, floorZ, 1, 1);
+        }
+
+        if (n < 0 || klabs(sector[n].floorz - floorZ) < (16 << 8))
+            continue;
+
+        g_nav.liftZ[0][s]    = floorZ;
+        g_nav.liftCeil[0][s] = ceilZ;
+        g_nav.liftZ[1][s]    = sector[n].floorz;
+        g_nav.liftCeil[1][s] = (lotag >= ST_18_ELEVATOR_DOWN) ? sector[n].floorz + (ceilZ - floorZ) : ceilZ;
+        g_nav.numLifts++;
+    }
+}
+
+static void Nav_SetLift(int s, int32_t level)
+{
+    sector[s].floorz   = g_nav.liftZ[level][s];
+    sector[s].ceilingz = g_nav.liftCeil[level][s];
+}
+
+static void Nav_SetAllLifts(int32_t level)
+{
+    for (int s = 0; s < numsectors; s++)
+        if (g_nav.liftZ[0][s] != INT32_MIN)
+            Nav_SetLift(s, level);
+}
+
 static int32_t Nav_EyeOffset(int sect, bool crouch)
 {
     switch (Nav_SectLotag(sect))
@@ -460,6 +536,27 @@ static void Nav_SampleSector(int16_t sect)
     }
 
     g_nav.sectNumNodes[sect] = g_nav.numNodes - g_nav.sectFirstNode[sect];
+}
+
+static void Nav_SampleSectorLevels(int16_t sect)
+{
+    int32_t const first = g_nav.numNodes;
+    Nav_SampleSector(sect);
+
+    if (!BotNav_IsLift(sect))
+        return;
+
+    // Same sector again with the lift at its other height.
+    int32_t const levelZeroEnd = g_nav.numNodes;
+    Nav_SetLift(sect, 1);
+    Nav_SampleSector(sect);
+    Nav_SetLift(sect, 0);
+
+    for (int32_t i = levelZeroEnd; i < g_nav.numNodes; i++)
+        g_nav.nodes[i].flags |= NNF_LIFTALT;
+
+    g_nav.sectFirstNode[sect] = first;
+    g_nav.sectNumNodes[sect]  = g_nav.numNodes - first;
 }
 
 // ---- Link tests -----------------------------------------------------------
@@ -637,6 +734,8 @@ static int32_t Nav_TestJumpInner(NavNode_t const *a, NavNode_t const *b)
     return 0;
 }
 
+static int32_t navLiftPass; // 0: lifts at rest, 1: lifts activated.
+
 static NavLink_t *Nav_EmitLink(int32_t to, int32_t type, int32_t costTicks4, NavMoveInfo_t const *info, int32_t damage)
 {
     if (navNumTemp >= navMaxTemp)
@@ -668,6 +767,10 @@ static NavLink_t *Nav_EmitLink(int32_t to, int32_t type, int32_t costTicks4, Nav
     {
         l->flags |= NLF_LIFT;
         l->sect = (int16_t)info->liftSect;
+        if (navLiftPass)
+            l->flags |= NLF_LIFTALT;
+        if (sector[info->liftSect].lotag & 16384)
+            l->flags |= NLF_LOCKED;
     }
 
     g_nav.linkTypeCount[type]++;
@@ -690,7 +793,8 @@ static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
 
     NavMoveInfo_t info;
     int32_t const baseCost = (dist * NAV_COST_SCALE) / NAV_RUNSPEED + 1;
-    int32_t const hazardCost = (b->flags & NNF_HAZARD) ? 30 * NAV_COST_SCALE : 0;
+    // Damaging floors (lava, slime) are a last resort: roughly 10 seconds of detour.
+    int32_t const hazardCost = (b->flags & NNF_HAZARD) ? 300 * NAV_COST_SCALE : 0;
     int32_t const doorCost = 0;
 
     bool const walkOk = Nav_TestMove(a, b, false, &info);
@@ -701,6 +805,10 @@ static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
         info.doorSect = b->sect;
     if (info.doorSect < 0 && (a->flags & NNF_DOOR))
         info.doorSect = a->sect;
+    if (BotNav_IsLift(b->sect))
+        info.liftSect = b->sect;
+    else if (BotNav_IsLift(a->sect))
+        info.liftSect = a->sect;
 
     if (walkOk)
     {
@@ -953,15 +1061,39 @@ static void Nav_BuildLinks(void)
 
     navNumTemp = 0;
 
+    auto liftLevel = [](NavNode_t const *n) -> int32_t {
+        if (!BotNav_IsLift(n->sect))
+            return -1;
+        return (n->flags & NNF_LIFTALT) ? 1 : 0;
+    };
+
+    for (navLiftPass = 0; navLiftPass < 2; navLiftPass++)
+    {
+    if (navLiftPass == 1)
+    {
+        if (g_nav.numLifts == 0)
+            break;
+        Nav_SetAllLifts(1);
+    }
+
     for (int32_t ai = 0; ai < g_nav.numNodes; ai++)
     {
         auto const a = &g_nav.nodes[ai];
         int32_t count = 0;
 
+        int32_t const la = liftLevel(a);
+        if (la >= 0 && la != navLiftPass)
+            continue;
+
         Nav_HashQuery(a->pos.x, a->pos.y, queryRadius, [&](int32_t bi) {
             if (bi <= ai || count >= (int32_t)ARRAY_SIZE(neighbours))
                 return;
             auto const b = &g_nav.nodes[bi];
+            int32_t const lb = liftLevel(b);
+            // Pass 0 links everything with lifts at rest; pass 1 only adds
+            // links touching a lift at its activated height.
+            if ((lb >= 0 && lb != navLiftPass) || (navLiftPass == 1 && la < 1 && lb < 1))
+                return;
             int32_t const dx = b->pos.x - a->pos.x, dy = b->pos.y - a->pos.y;
             // Grid neighbours (including diagonals) at the coarser spacing of the two.
             int32_t const r   = (max(a->spacing, b->spacing) * 8) / 5;
@@ -972,6 +1104,48 @@ static void Nav_BuildLinks(void)
 
         for (int32_t k = 0; k < count; k++)
             Nav_TryPair(ai, neighbours[k]);
+    }
+    }
+
+    if (g_nav.numLifts)
+        Nav_SetAllLifts(0);
+    navLiftPass = 0;
+
+    // Ride links: each activated-height node pairs with the resting node below/above it.
+    for (int32_t xi = 0; xi < g_nav.numNodes; xi++)
+    {
+        auto const x = &g_nav.nodes[xi];
+        if (!(x->flags & NNF_LIFTALT))
+            continue;
+
+        int32_t best = -1, bestD = 97;
+        for (int32_t yi = g_nav.sectFirstNode[x->sect], ye = yi + g_nav.sectNumNodes[x->sect]; yi < ye; yi++)
+        {
+            auto const y = &g_nav.nodes[yi];
+            if (y->flags & NNF_LIFTALT)
+                continue;
+            int32_t const d = Nav_Dist2D(y->pos.x - x->pos.x, y->pos.y - x->pos.y);
+            if (d < bestD)
+                bestD = d, best = yi;
+        }
+        if (best < 0)
+            continue;
+
+        int32_t const s = x->sect;
+        int32_t const speed = max<int32_t>(sector[s].extra, 64);
+        int32_t const cost  = (klabs(g_nav.liftZ[1][s] - g_nav.liftZ[0][s]) / speed + 20) * NAV_COST_SCALE;
+
+        NavMoveInfo_t info;
+        Bmemset(&info, 0, sizeof(info));
+        info.doorSect = -1;
+        info.liftSect = s;
+
+        navCurFrom = best;
+        Nav_EmitLink(xi, NL_RIDE, cost, &info, 0);      // Ride up/down: lift starts at rest.
+        navLiftPass = 1;
+        navCurFrom = xi;
+        Nav_EmitLink(best, NL_RIDE, cost, &info, 0);    // Ride back: lift starts activated.
+        navLiftPass = 0;
     }
 
     Nav_BuildTransportLinks();
@@ -1295,10 +1469,11 @@ void BotNav_BuildForMap(void)
     for (int32_t i = 0; i < NAV_HASH_SIZE; i++)
         navHashHead[i] = -1;
 
+    Nav_ComputeLifts();
     Nav_OpenDoors();
 
     for (int16_t s = 0; s < numsectors; s++)
-        Nav_SampleSector(s);
+        Nav_SampleSectorLevels(s);
 
     Nav_IndexRorTransports();
     Nav_BuildLinks();
@@ -1365,11 +1540,20 @@ int32_t BotNav_RandomNode(int32_t *seed)
     if (!g_nav.built || g_nav.mainComponentSize <= 0)
         return -1;
 
-    // Pick the k-th node of the main component.
-    int32_t k = (int32_t)((uint32_t)seed_krand(seed) % (uint32_t)g_nav.mainComponentSize);
-    for (int32_t i = 0; i < g_nav.numNodes; i++)
-        if (g_nav.nodes[i].component == g_nav.mainComponent && k-- == 0)
-            return i;
+    // Pick the k-th node of the main component, skipping a few tries' worth
+    // of places nobody should idle in (hazards, lifts, teleporters, water).
+    uint16_t const avoid = NNF_HAZARD | NNF_LIFT | NNF_TELEPORTER | NNF_UNDERWATER | NNF_CROUCH | NNF_DOOR | NNF_ORPHAN;
+    for (int tries = 0; tries < 4; tries++)
+    {
+        int32_t k = (int32_t)((uint32_t)seed_krand(seed) % (uint32_t)g_nav.mainComponentSize);
+        for (int32_t i = 0; i < g_nav.numNodes; i++)
+            if (g_nav.nodes[i].component == g_nav.mainComponent && k-- == 0)
+            {
+                if (!(g_nav.nodes[i].flags & avoid))
+                    return i;
+                break;
+            }
+    }
     return -1;
 }
 
