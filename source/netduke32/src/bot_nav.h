@@ -132,4 +132,11 @@ void    BotNav_FallModel(int32_t dropZ, int32_t *ticks, int32_t *damage);
 
 bool    BotNav_IsPickup(int picnum);
 
+// Can a standing player at eyePos (in sect) walk straight to node `to`?
+// *maxDrop receives the largest drop on the way.
+bool    BotNav_CanWalkTo(vec3_t const *eyePos, int16_t sect, int32_t to, int32_t *maxDrop);
+
+// Random node in the main component (for roaming), using the caller's seed.
+int32_t BotNav_RandomNode(int32_t *seed);
+
 #endif

@@ -704,6 +704,7 @@ enum loguru_verbosities_game
 #include "dukebot.h"
 #include "bot_sim.h"
 #include "bot_nav.h"
+#include "bot_path.h"
 #include "bot_debug.h"
 #include "game.h"
 #include "gamedef.h"

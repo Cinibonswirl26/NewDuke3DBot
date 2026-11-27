@@ -278,6 +278,8 @@ static void BotDebug_WriteReport(char const *fileName)
                 first ? "" : ",\n", i, g_player[i].user_name, m->distance, m->aliveTicks, m->stuckSeconds, m->deaths, m->fallDeaths,
                 p->frag - p->fraggedself, usPerThink);
         BotNav_WriteBotJSON(f, i);
+        BotPath_WriteJSON(f, i);
+        fprintf(f, ", \"itemsPicked\": %d", botAI[i].itemsPicked);
         fprintf(f, "}");
         first = false;
     }
@@ -559,4 +561,5 @@ void BotDebug_RegisterCommands(void)
     OSD_RegisterFunction("bot_stats", "bot_stats: print bot navigation metrics", osdcmd_bot_stats);
 
     BotNav_RegisterCommands();
+    BotPath_RegisterCommands();
 }

@@ -94,14 +94,6 @@ static bool DukeBot_CanSee(vec3_t* pos1, int16_t sect1, vec3_t* pos2, int16_t se
             cansee(pos1->x, pos1->y, pos1->z - (48 << 8), sect1, pos2->x, pos2->y, pos2->z - (48 << 8), sect2, CSTAT_WALL_1WAY | CSTAT_WALL_BLOCK_HITSCAN));
 }
 
-static bool DukeBot_CanSeeItem(vec3_t* pos1, int16_t sect1, int32_t spriteNum)
-{
-    auto spr = &sprite[spriteNum];
-    return (cansee(pos1->x, pos1->y, pos1->z - (24 << 8), sect1, spr->x, spr->y, spr->z - (4 << 8), spr->sectnum, CSTAT_WALL_BLOCK) ||
-            cansee(pos1->x, pos1->y, pos1->z - (48 << 8), sect1, spr->x, spr->y, spr->z - (4 << 8), spr->sectnum, CSTAT_WALL_BLOCK) ||
-            cansee(pos1->x, pos1->y, pos1->z - (72 << 8), sect1, spr->x, spr->y, spr->z - (4 << 8), spr->sectnum, CSTAT_WALL_BLOCK));
-}
-
 static int32_t weapScore[MAX_WEAPONS][2] =
 {
     // Weapon, Ammo
@@ -235,59 +227,6 @@ static bool DukeBot_IsSpriteValid(int32_t spriteNum)
     return !((spr->xrepeat <= 0) || (spr->yrepeat <= 0) || ((spr->cstat & 32768) == 32768) || (spr->statnum == MAXSTATUS));
 }
 
-static int32_t DukeBot_GetAngleForWall(int16_t wNum)
-{
-    if ((uint16_t)wNum >= MAXWALLS)
-        return 0;
-
-    auto wall1 = &wall[wNum];
-    auto wall2 = &wall[wall1->point2];
-
-    return (getangle(wall2->x - wall1->x, wall2->y - wall1->y) + 1536) & 2047;
-}
-
-static bool DukeBot_CheckUsableSector(int16_t sectNum)
-{
-    if ((uint16_t)sectNum >= MAXSECTORS)
-        return false;
-
-    if (sector[sectNum].lotag & 16384) // Sector's locked.
-        return false;
-
-    switch (sector[sectNum].lotag)
-    {
-        case ST_15_WARP_ELEVATOR:
-        case ST_16_PLATFORM_DOWN:
-        case ST_17_PLATFORM_UP:
-        case ST_18_ELEVATOR_DOWN:
-        case ST_19_ELEVATOR_UP:
-        case ST_21_FLOOR_DOOR:
-        case ST_28_DROP_FLOOR:
-        case ST_30_ROTATE_RISE_BRIDGE:
-        {
-            if (GetAnimationGoal(sectNum, SECTANIM_FLOOR) == -1)
-                return true;
-
-            break;
-        }
-        case ST_20_CEILING_DOOR:
-        case ST_22_SPLITTING_DOOR:
-        case ST_29_TEETH_DOOR:
-        {
-            if (GetAnimationGoal(sectNum, SECTANIM_CEILING) == -1)
-                return true;
-
-            break;
-        }
-        case ST_23_SWINGING_DOOR:
-        {
-            return true;
-        }
-    }
-
-    return false;
-}
-
 static int32_t DukeBot_GetDistWithDummy(int32_t playerNum, vec3_t* pos)
 {
     auto const p = g_player[playerNum].ps;
@@ -306,226 +245,18 @@ static int32_t DukeBot_GetDistWithDummy(int32_t playerNum, vec3_t* pos)
     return dist1;
 }
 
-// [JM] I think this needs better documentation.
-// Still having a hard time figuring out everything this does.
-int16_t searchsect[MAXSECTORS], searchparent[MAXSECTORS];
-uint8_t dashow2dsector[(MAXSECTORS + 7) >> 3];
-static void DukeBot_GetNextWallForPath(int32_t playerNum, int32_t endsect)
-{
-    auto const bot = &botAI[playerNum];
-    auto const p = g_player[playerNum].ps;
-    auto const pSpr = &sprite[p->i];
-
-    int32_t startsect = pSpr->sectnum; // Player's current sector.
-    if (startsect == -1 || endsect == -1)
-        return;
-
-    // Optimization: If we have a wall, and our start/end sects haven't changed, no point in updating.
-    if ((bot->goalWall != -1) && (startsect == bot->lastStartSect) && (endsect == bot->lastEndSect))
-        return;
-
-    bot->lastStartSect = startsect;
-    bot->lastEndSect = endsect;
-
-    clearbufbyte(dashow2dsector, sizeof(dashow2dsector), 0);
-    searchsect[0] = startsect;
-    searchparent[0] = -1;
-    bitmap_set(dashow2dsector, startsect);
-
-    for (int32_t splc = 0, send = 1; splc < send; splc++)
-    {
-        int16_t curSectNum = searchsect[splc];
-        auto curSect = &sector[curSectNum];
-
-        int32_t startwall = curSect->wallptr;
-        int32_t endwall = startwall + curSect->wallnum;
-
-        for (int32_t wallNum = startwall; wallNum < endwall; wallNum++)
-        {
-            auto wal = &wall[wallNum];
-            int16_t nextSectNum = wal->nextsector;
-
-            if (nextSectNum < 0)
-                continue;
-
-            if (wal->cstat & CSTAT_WALL_BLOCK) // Avoid blocking walls.
-                continue;
-
-            auto nSect = &sector[nextSectNum];
-
-            vec2_t d = { ((wall[wal->point2].x + wal->x) >> 1),
-                         ((wall[wal->point2].y + wal->y) >> 1) };
-
-            int32_t curFloorZ = yax_getflorzofslope(curSectNum, d);
-            int32_t nextFloorZ = nSect->floorz;
-            int32_t nextCeilZ = nSect->ceilingz;
-
-            if ((nSect->floorstat | nSect->ceilingstat) & FLOOR_STAT_SLOPE)
-                yax_getzsofslope(nextSectNum, d.x, d.y, &nextCeilZ, &nextFloorZ);
-
-            // Ceiling too low, and sector is locked or not usable.
-            if (nextCeilZ > nextFloorZ - (28 << 8))
-            {
-                if ((nSect->lotag & 16384) || (nSect->lotag < ST_15_WARP_ELEVATOR) || (nSect->lotag > ST_22_SPLITTING_DOOR))
-                    continue;
-            }
-           
-            // Can't float or fly?
-            if (curSect->lotag != ST_2_UNDERWATER && p->inv_amount[GET_JETPACK] < 106)
-            {
-                if (nextFloorZ < curFloorZ - (72 << 8)) // Floor too high for sector we're searching from?
-                {
-                    // Locked, or not a usable sector.
-                    if ((nSect->lotag & 16384) || !((nSect->lotag >= ST_15_WARP_ELEVATOR && nSect->lotag <= ST_19_ELEVATOR_UP) || (nSect->lotag == ST_21_FLOOR_DOOR) || (nSect->lotag == ST_22_SPLITTING_DOOR)))
-                    {
-                        if((curSect->lotag & 16384) || !(curSect->lotag >= ST_15_WARP_ELEVATOR && curSect->lotag <= ST_19_ELEVATOR_UP))
-                            continue;
-                    }
-                }
-            }
-
-            if(!bitmap_test(dashow2dsector, nextSectNum))
-            {
-                bitmap_set(dashow2dsector, nextSectNum);
-                searchsect[send] = (int16_t)nextSectNum;
-                searchparent[send] = (int16_t)splc;
-                send++;
-                if (nextSectNum == endsect)
-                {
-                    clearbufbyte(dashow2dsector, sizeof(dashow2dsector), 0);
-
-                    int16_t k; // Need a good name for this and description of WTF thes two loops do.
-                    for (k = send - 1; k >= 0; k = searchparent[k])
-                        bitmap_set(dashow2dsector, searchsect[k]);
-
-                    for (k = send - 1; k >= 0; k = searchparent[k])
-                        if (!searchparent[k]) break;
-
-                    int32_t desiredSect = searchsect[k];
-                    startwall = sector[desiredSect].wallptr;
-                    endwall = startwall + sector[desiredSect].wallnum;
-
-                    vec2_t wPos = { 0, 0 };
-                    // CHECKME: Does this break the parent loop?
-                    for (int32_t wNum = startwall; wNum < endwall; wNum++)
-                    {
-                        wPos.x += wall[wNum].x;
-                        wPos.y += wall[wNum].y;
-                    }
-                    wPos.x /= (endwall - startwall);
-                    wPos.y /= (endwall - startwall);
-
-                    startwall = sector[startsect].wallptr;
-                    endwall = startwall + sector[startsect].wallnum;
-                    int32_t lastDist = 0;
-                    int32_t targetWall = startwall;
-
-                    // CHECKME: Does this break the parent loop?
-                    for (int32_t wNum = startwall; wNum < endwall; wNum++)
-                    {
-                        if (wall[wNum].nextsector != desiredSect)
-                            continue;
-
-                        vec2_t d = { wall[wall[wNum].point2].x - wall[wNum].x,
-                                     wall[wall[wNum].point2].y - wall[wNum].y };
-
-                        if ((wPos.x - pSpr->x) * (wall[wNum].y - pSpr->y) <= (wPos.y - pSpr->y) * (wall[wNum].x - pSpr->x))
-                        {
-                            if ((wPos.x - pSpr->x) * (wall[wall[wNum].point2].y - pSpr->y) >= (wPos.y - pSpr->y) * (wall[wall[wNum].point2].x - pSpr->x))
-                            {
-                                targetWall = wNum;
-                                break;
-                            }
-                        }
-
-                        int32_t wallDist = ksqrt(d.x * d.x + d.y * d.y);
-                        if (wallDist > lastDist)
-                        {
-                            lastDist = wallDist;
-                            targetWall = wNum;
-                        }
-                    }
-
-                    int32_t wallAng = DukeBot_GetAngleForWall(targetWall);
-                    bot->goalPos.x = ((wall[targetWall].x + wall[wall[targetWall].point2].x) >> 1) + (sintable[(wallAng + 512) & 2047] >> 8);
-                    bot->goalPos.y = ((wall[targetWall].y + wall[wall[targetWall].point2].y) >> 1) + (sintable[wallAng & 2047] >> 8);
-                    bot->goalPos.z = sector[desiredSect].floorz - (32 << 8);
-                    bot->goalWall = targetWall;
-                    return;
-                }
-            }
-        }
-
-        // Propagate search through teleporters? I think?
-        for (int32_t spr = headspritesect[searchsect[splc]]; spr >= 0; spr = nextspritesect[spr])
-        {
-            if (sprite[spr].lotag == SE_7_TELEPORT)
-            {
-                int16_t sect = sprite[sprite[spr].owner].sectnum;
-                
-                if(!bitmap_test(dashow2dsector, sect))
-                {
-                    bitmap_set(dashow2dsector, sect);
-                    searchsect[send] = (int16_t)sect;
-                    searchparent[send] = (int16_t)splc;
-                    send++;
-                    if (sect == endsect)
-                    {
-                        clearbufbyte(dashow2dsector, sizeof(dashow2dsector), 0);
-
-                        int16_t k; // Need a good name for this and description of WTF thes two loops do.
-                        for (k = send - 1; k >= 0; k = searchparent[k])
-                            bitmap_set(dashow2dsector, searchsect[k]);
-
-                        for (k = send - 1; k >= 0; k = searchparent[k])
-                            if (!searchparent[k]) break;
-
-                        int32_t desiredSect = searchsect[k];
-                        startwall = sector[startsect].wallptr;
-                        endwall = startwall + sector[startsect].wallnum;
-
-                        int32_t lastDist = 0;
-                        int32_t targetWall = startwall;
-                        for (int32_t wNum = startwall; wNum < endwall; wNum++)
-                        {
-                            vec2_t d = { wall[wall[wNum].point2].x - wall[wNum].x,
-                                         wall[wall[wNum].point2].y - wall[wNum].y };
-
-                            int32_t wallDist = ksqrt(d.x * d.x + d.y * d.y);
-                            if ((wall[wNum].nextsector == desiredSect) && (wallDist > lastDist))
-                            {
-                                lastDist = wallDist;
-                                targetWall = wNum;
-                            }
-
-                        }
-
-                        int32_t wallAng = DukeBot_GetAngleForWall(targetWall);
-                        bot->goalPos.x = ((wall[targetWall].x + wall[wall[targetWall].point2].x) >> 1) + (sintable[(wallAng + 512) & 2047] >> 8);
-                        bot->goalPos.y = ((wall[targetWall].y + wall[wall[targetWall].point2].y) >> 1) + (sintable[wallAng & 2047] >> 8);
-                        bot->goalPos.z = sector[desiredSect].floorz - (32 << 8);
-                        bot->goalWall = targetWall;
-                        return;
-                    }
-                }
-            }
-        }
-    }
-}
-
 static void DukeBot_Init(int32_t playerNum)
 {
     auto const bot = &botAI[playerNum];
 
     bot->goalPlayer = playerNum;
-    bot->goalWall = -1;
     bot->goalSprite = -1;
     bot->goalSpriteScore = 0;
     bot->lastGoalSprite = -1;
-    bot->lastStartSect = bot->lastEndSect = -1;
+    bot->roamNode = -1;
 
     bot->moveCount = bot->cycleCount = 0;
-    
+
     bot->seekSpriteCooldown = bot->seekSpriteFailCount = 0;
     bot->waterSubmergeTime = 0;
 
@@ -534,6 +265,8 @@ static void DukeBot_Init(int32_t playerNum)
     bot->goalPos = g_player[playerNum].ps->pos;
     for(int32_t ALL_PLAYERS(i))
         bot->lastSeenPlayerPos[i] = g_player[i].ps->pos;
+
+    BotPath_Reset(playerNum);
 }
 
 void DukeBot_Activate(int32_t playerNum)
@@ -551,6 +284,8 @@ void DukeBot_Activate(int32_t playerNum)
 
 void DukeBot_ResetAll()
 {
+    BotPath_ResetAll();
+
     for(int32_t ALL_PLAYERS(playerNum))
     {
         DukeBotAI_t* bot = &botAI[playerNum];
@@ -562,6 +297,67 @@ void DukeBot_ResetAll()
         else if (ud.playerai)
             DukeBot_Activate(playerNum);
     }
+}
+
+// Pick the pickup worth the most per tick of travel, using real path costs
+// from a Dijkstra cost field (falls back to straight-line distance).
+static void DukeBot_ChooseItem(int snum)
+{
+    auto const bot = &botAI[snum];
+
+    bool const haveField = BotPath_CostField(snum, BOTPATH_MAXEXPAND / 2);
+
+    static int32_t const stat_list[] = { STAT_ACTOR, STAT_ZOMBIEACTOR };
+    int32_t bestSprite = -1, bestUtility = 0, bestScore = 0;
+
+    for (int32_t i = 0; i < (int32_t)ARRAY_SIZE(stat_list); i++)
+    {
+        int32_t spriteNum;
+        for (SPRITES_OF(stat_list[i], spriteNum))
+        {
+            auto spr = &sprite[spriteNum];
+            if (spriteNum == bot->lastGoalSprite || !DukeBot_IsSpriteValid(spriteNum))
+                continue;
+
+            int32_t const score = DukeBot_GetSpriteScore(snum, spriteNum);
+            if (score <= 0)
+                continue;
+
+            int32_t cost;
+            if (haveField)
+            {
+                int32_t const node = BotNav_NearestNode(&spr->xyz, spr->sectnum, 384);
+                cost = (node >= 0) ? BotPath_CostToNode(node) : -1;
+                if (cost < 0)
+                    continue; // Unreachable (or too far to matter).
+            }
+            else
+                cost = (DukeBot_GetDistWithDummy(snum, &spr->xyz) * NAV_COST_SCALE) / NAV_RUNSPEED;
+
+            // Value per unit of travel time; the constant favours nearby small items less.
+            int32_t const utility = (score << 12) / (cost + 8 * NAV_COST_SCALE);
+
+            if (utility > bestUtility)
+            {
+                bestUtility = utility;
+                bestSprite  = spriteNum;
+                bestScore   = score;
+            }
+        }
+    }
+
+    if (bestSprite != -1 && (bot->goalSprite == -1 || bestScore >= bot->goalSpriteScore || bot->seekSpriteFailCount > BOT_SEEK_LOOKFORBETTER))
+    {
+#if BOT_DEBUG == 1
+        OSD_Printf("^06DukeBot %d (%s)^15: Going for sprite %d (score %d).\n", snum, g_player[snum].user_name, bestSprite, bestScore);
+#endif
+        if (bot->goalSprite != bestSprite)
+            bot->seekSpriteFailCount = 0;
+        bot->goalSprite      = bestSprite;
+        bot->goalSpriteScore = bestScore;
+    }
+
+    bot->seekSpriteCooldown = 30;
 }
 
 void DukeBot_GetInput(int snum, input_t* syn)
@@ -584,6 +380,7 @@ void DukeBot_GetInput(int snum, input_t* syn)
     if (p->dead_flag)
     {
         bot->respawnTime++;
+        botPaths[snum].valid = 0;
 
         if ((bot->respawnTime >= BOT_MAX_RESPAWN_TIME) || (bot->respawnTime >= BOT_MIN_RESPAWN_TIME && !(seed_krand(&bot->rand) % 64)))
             syn->bits |= BIT(SK_OPEN);
@@ -648,151 +445,48 @@ void DukeBot_GetInput(int snum, input_t* syn)
         }
     }
 
-    // Look for items to pick up.
+    // ---- Item goal ----------------------------------------------------------
     if (bot->seekSpriteCooldown > 0)
         bot->seekSpriteCooldown--;
 
     if (bot->goalSprite != -1)
     {
-        if (bot->seekSpriteFailCount > BOT_SEEK_GIVEUP || !DukeBot_IsSpriteValid(bot->goalSprite)) // Can't see or reach, abandon.
+        if (bot->seekSpriteFailCount > BOT_SEEK_GIVEUP || !DukeBot_IsSpriteValid(bot->goalSprite) ||
+            DukeBot_GetSpriteScore(snum, bot->goalSprite) <= 0)
         {
-#if BOT_DEBUG == 1
-            OSD_Printf("^06DukeBot %d (%s)^15: Goal sprite unreachable for too long, or is gone. Abandoning.\n", snum, g_player[snum].user_name);
-#endif
+            // Gone (picked up by someone, or respawning) rather than given up on.
+            if (!DukeBot_IsSpriteValid(bot->goalSprite) && bot->seekSpriteFailCount < BOT_SEEK_GIVEUP)
+                bot->itemsPicked++;
+
             bot->lastGoalSprite = bot->goalSprite;
             bot->goalSprite = -1;
             bot->goalSpriteScore = 0;
             bot->seekSpriteFailCount = 0;
-            bot->seekSpriteCooldown = 30;
-        }      
-    }
-
-    if (!bot->seekSpriteCooldown)
-    {
-        // No goal sprite, or haven't seen existing goal sprite for a while.
-        if (bot->goalSprite == -1 || (bot->seekSpriteFailCount > BOT_SEEK_LOOKFORBETTER))
-        {
-#if BOT_DEBUG == 1
-            if (bot->goalSprite != -1)
-                OSD_Printf("^06DukeBot %d (%s)^15: Looking for higher scoring sprite.\n", snum, g_player[snum].user_name);
-            else
-                OSD_Printf("^06DukeBot %d (%s)^15: Looking for new goal sprite.\n", snum, g_player[snum].user_name);
-#endif
-
-            static int32_t stat_list[] = { STAT_ACTOR, STAT_ZOMBIEACTOR };
-            int32_t bestSprite = -1, bestScore = 0;
-            int32_t closestSprite = -1, closestScore = 0, closestDist = INT32_MAX;
-
-            for (int32_t i = 0; i < (int32_t)ARRAY_SIZE(stat_list); i++)
-            {
-                int32_t spriteNum;
-                for (SPRITES_OF(stat_list[i], spriteNum))
-                {
-                    auto spr = &sprite[spriteNum];
-                    if ((spriteNum == bot->lastGoalSprite) || !DukeBot_IsSpriteValid(spriteNum))
-                        continue;
-
-                    int32_t curScore = DukeBot_GetSpriteScore(snum, spriteNum);
-                    if (curScore <= 0)
-                        continue;
-
-                    int32_t curDist = DukeBot_GetDistWithDummy(snum, &spr->xyz);
-                    if (curDist < closestDist) // Which is closer?
-                    {
-                        closestSprite = spriteNum;
-                        closestScore = curScore;
-                        closestDist = curDist;
-                    }
-
-                    if (!DukeBot_CanSeeItem(&pSpr->xyz, pSpr->sectnum, spriteNum))
-                        continue;
-                    
-                    if (curScore > bestScore)
-                    {
-                        bestScore = curScore;
-                        bestSprite = spriteNum;
-                    }
-                }
-            }
-
-            // Already have a sprite, or can't find best sprite, but found something close of equal or greater value.
-            if ((bot->goalSprite != -1 || bestSprite == -1) && (closestSprite != -1) && (closestScore >= bot->goalSpriteScore))
-            {
-#if BOT_DEBUG == 1
-                OSD_Printf("^06DukeBot %d (%s)^15: Getting closest sprite.\n", snum, g_player[snum].user_name);
-#endif
-                bot->goalSprite = closestSprite;
-                bot->goalSpriteScore = closestScore;
-                //bot->seekSpriteFailCount = 0;
-                bot->seekSpriteCooldown = 30;
-            }
-            else if (bestSprite != -1 && (bot->goalSprite == -1 || (bestScore > bot->goalSpriteScore))) // Found best sprite in sight, or didn't have one.
-            {
-#if BOT_DEBUG == 1
-                OSD_Printf("^06DukeBot %d (%s)^15: New best sprite acquired.\n", snum, g_player[snum].user_name);
-#endif
-                bot->goalSprite = bestSprite;
-                bot->goalSpriteScore = bestScore;
-                bot->seekSpriteFailCount = 0;
-                bot->seekSpriteCooldown = 30;
-            }
-            else
-            {
-#if BOT_DEBUG == 1
-                OSD_Printf("^06DukeBot %d (%s)^15: No sprite found.\n", snum, g_player[snum].user_name);
-#endif
-                bot->seekSpriteCooldown = 30;
-            }
+            bot->seekSpriteCooldown = 15;
         }
     }
 
-    // Test for collisions
-    vec3_t curPos = p->pos;
-    int16_t curSect = p->cursectnum;
-    int32_t moveResult = clipmove(&curPos, &curSect, p->vel.x, p->vel.y, 164L, 4L << 8, 4L << 8, CLIPMASK0);
+    if (!bot->seekSpriteCooldown && (bot->goalSprite == -1 || bot->seekSpriteFailCount > BOT_SEEK_LOOKFORBETTER))
+        DukeBot_ChooseItem(snum);
 
-    if (!moveResult)
-    {
-        curPos = p->pos;
-        curPos.z += (24 << 8);
-        curSect = p->cursectnum;
-        moveResult = clipmove(&curPos, &curSect, p->vel.x, p->vel.y, 164L, 4L << 8, 4L << 8, CLIPMASK0);
-    }
-
-    // Now that we have all the info we need, let's put it all together.
+    // ---- Situation ----------------------------------------------------------
     auto const pSect = &sector[pSpr->sectnum];
     auto const gpSpr = &sprite[goalp->i];
     auto const gItemSpr = (bot->goalSprite != -1) ? &sprite[bot->goalSprite] : NULL;
 
-    bool const touchingWall = ((moveResult & 49152) == 32768);
-    bool const touchingSprite = ((moveResult & 49152) == 49152);
     bool const seePlayer = ((bot->goalPlayer != snum) && !goalp->dead_flag && DukeBot_CanSee(&pSpr->xyz, pSpr->sectnum, &gpSpr->xyz, gpSpr->sectnum));
-    bool const seeSprite = (gItemSpr) ? DukeBot_CanSeeItem(&pSpr->xyz, pSpr->sectnum, bot->goalSprite) : false;
     bool const prioritizeItems = ((pSpr->extra <= 50) || (p->curr_weapon == KNEE_WEAPON && p->inv_amount[GET_STEROIDS] == 0) || (p->ammo_amount[p->curr_weapon] <= (p->max_ammo_amount[p->curr_weapon] >> 3)));
 
     int32_t const gpDist = max(ldist(&pSpr->xyz, &gpSpr->xyz), 1);
-    int32_t const sprDist = (bot->goalSprite != -1) ? max(ldist(&pSpr->xyz, &sprite[bot->goalSprite].xyz), 1) : INT32_MAX;
 
     int32_t moveFlags = 0;
     int32_t combatFlags = 0;
-
-    // Search sectors.
-    int32_t endsect = gpSpr->sectnum;
-    if (gItemSpr)
-    {
-        if (prioritizeItems || (seeSprite && (sprDist < gpDist)) || (!seeSprite && (sprDist<<4 < gpDist)))
-            endsect = gItemSpr->sectnum;
-    }
-    
-    DukeBot_GetNextWallForPath(snum, endsect);
-
-    // Get Angle
-    int32_t faceAngle = getangle(bot->goalPos.x - pSpr->x, bot->goalPos.y - pSpr->y);
+    int32_t faceAngle = fix16_to_int(p->q16ang);
 
     if (!seePlayer && !bot->reactionTime)
         bot->reactionTime = BOT_MIN_REACTION_TIME+(seed_krand(&bot->rand) % ((BOT_MAX_REACTION_TIME+1)-BOT_MIN_REACTION_TIME));
 
-    // Move, do stuff. (or override angle if need be).
+    // ---- Combat (unchanged behaviour; improved in the combat phase) ---------
     if (seePlayer)
     {
         int32_t fightDist = max(fdmatrix[p->curr_weapon][goalp->curr_weapon], 128);
@@ -852,10 +546,6 @@ void DukeBot_GetInput(int snum, input_t* syn)
         else if (gpDist < 980 && p->curr_weapon != KNEE_WEAPON) // We're close, give 'em the boot.
             syn->bits |= BIT(SK_QUICK_KICK);
 
-#if 0
-        syn->bits &= ~BIT(SK_FIRE); // DEBUG: STOP SHOOTING, AND HOLD STILL, DAMNIT.
-        moveFlags &= ~BOT_MOVE_STRAFE;
-#endif
         if (!bot->reactionTime) // If we've had time to react, start turning.
         {
             syn->q16horz = min(max(fix16_from_int(zAngle) - p->q16horiz, F16(-MAXHORIZ)), F16(MAXHORIZ));
@@ -863,60 +553,67 @@ void DukeBot_GetInput(int snum, input_t* syn)
         }
     }
 
-    bool const goForItem = seeSprite && !((combatFlags & BOT_COMBAT_MELEE && (gpDist < (prioritizeItems ? sprDist : sprDist << 1))) || combatFlags & BOT_COMBAT_STOMP);
+    // ---- Navigation ---------------------------------------------------------
+    // While fighting at range the combat block positions us directly. Otherwise
+    // walk the nav graph to: the chosen item, else the enemy, else a roam node.
+    bool const combatMove = seePlayer && (!prioritizeItems || (combatFlags & (BOT_COMBAT_MELEE | BOT_COMBAT_STOMP)));
+    bool const fightingNearItem = combatMove && gItemSpr && ldist(&pSpr->xyz, &gItemSpr->xyz) < 1024;
 
-    if (goForItem)
+    if (g_nav.built && (!combatMove || fightingNearItem))
     {
-        if(!seePlayer)
-            faceAngle = getangle(gItemSpr->x - pSpr->x, gItemSpr->y - pSpr->y);
+        vec3_t  goal;
+        int16_t goalSect;
+        bool    roaming = false;
 
-        if (sprDist < 96) // Pretty much on top of it, so let it go.
-            bot->seekSpriteFailCount += 30;
-
-        syn->fvel += ((gItemSpr->x - pSpr->x) * 2047) / sprDist;
-        syn->svel += ((gItemSpr->y - pSpr->y) * 2047) / sprDist;
-
-#if BOT_DEBUG == 2
-        OSD_Printf("DukeBot #%d (%s): Pursuing sprite (Dist: %d)\n", snum, g_player[snum].user_name, sprDist);
-#endif
-    }
-    else if(!seeSprite)
-        bot->seekSpriteFailCount++;
-
-    if (bot->goalWall >= 0)
-    {
-        int32_t goalDist = max(ldist(&pSpr->xyz, &bot->goalPos), 1);
-
-        if (!seePlayer && (bot->goalWall >= 0) && (goalDist < 4096)) // Face wall if we're close and we're targeting one.
-            faceAngle = DukeBot_GetAngleForWall(bot->goalWall);
-
-#if  0
-        // [JM]: Close to our goal wall, start a new search.
-        // NOTE: I want to change this to an intersection check with the player's radius, so it's a bit more... accurate? I guess?
-        //       Someone will have to teach me how to do this, because I'm dumb as shit.
-        if (goalDist < 1024)
-            bot->goalWall = -1;
-#endif
-
-        if (!seeSprite && !(combatFlags & BOT_COMBAT_MELEE))
+        if (gItemSpr)
         {
-            syn->fvel += ((bot->goalPos.x - pSpr->x) * 2047) / goalDist;
-            syn->svel += ((bot->goalPos.y - pSpr->y) * 2047) / goalDist;
+            goal = gItemSpr->xyz;
+            goalSect = gItemSpr->sectnum;
         }
-    }
-    else if (!seeSprite && !seePlayer)
-    {
-        auto lsPos = &bot->lastSeenPlayerPos[bot->goalPlayer];
+        else if (bot->goalPlayer != snum && !goalp->dead_flag)
+        {
+            goal = gpSpr->xyz;
+            goalSect = gpSpr->sectnum;
+        }
+        else
+        {
+            roaming = true;
+            if (bot->roamNode < 0)
+                bot->roamNode = BotNav_RandomNode(&bot->rand);
+            if (bot->roamNode >= 0)
+            {
+                goal = g_nav.nodes[bot->roamNode].pos;
+                goalSect = g_nav.nodes[bot->roamNode].sect;
+            }
+            else
+            {
+                goal = pSpr->xyz;
+                goalSect = pSpr->sectnum;
+            }
+        }
 
-        faceAngle = getangle(lsPos->x - pSpr->x, lsPos->y - pSpr->y);
+        BotMove_t mv;
+        BotPath_MoveTo(snum, &goal, goalSect, &mv);
 
-        int32_t lastSeenDist = max(ldist(&pSpr->xyz, lsPos), 1);
-        syn->fvel += ((lsPos->x - pSpr->x) * 2047) / lastSeenDist;
-        syn->svel += ((lsPos->y - pSpr->y) * 2047) / lastSeenDist;
+        syn->fvel += mv.fvel;
+        syn->svel += mv.svel;
+        syn->bits |= mv.bits;
 
-#if BOT_DEBUG == 1
-        OSD_Printf("DukeBot #%d (%s): ^02Cannot see player %d, heading to XYZ: %d, %d, %d (Dist: %d)\n", snum, g_player[snum].user_name, bot->goalPlayer, lsPos->x, lsPos->y, lsPos->z, lastSeenDist);
-#endif
+        if (!seePlayer && mv.faceAngle >= 0)
+            faceAngle = mv.faceAngle;
+
+        if (gItemSpr)
+        {
+            if (mv.failed)
+                bot->seekSpriteFailCount = BOT_SEEK_GIVEUP + 1; // Abandon now; pick something else.
+            else if (mv.arrived)
+                bot->seekSpriteFailCount += 30;                 // On top of it but it's still there: let it go.
+            else if (botPaths[snum].stuckEvents && (bot->cycleCount & 15) == 0)
+                bot->seekSpriteFailCount++;
+        }
+
+        if (roaming && (mv.arrived || mv.failed))
+            bot->roamNode = -1;
     }
 
     // Dodge incoming projectiles.
@@ -963,161 +660,13 @@ void DukeBot_GetInput(int snum, input_t* syn)
                     projPos.y += (mulscale14(sprite[spr].xvel, sintable[sprite[spr].ang & 2047]) << 2);
                     projPos.z += (sprite[spr].zvel << 2);
                 }
-                else
-                {
-                    // [JM] Doesn't do anything... hit var isn't used anywhere. Leftover crud?
-#if 0
-                    hitscan(&sprite[spr].pos, sprite[spr].sectnum,
-                        mulscale14(sprite[spr].xvel, sintable[(sprite[spr].ang + 512) & 2047]),
-                        mulscale14(sprite[spr].xvel, sintable[sprite[spr].ang & 2047]),
-                        (int)sprite[spr].zvel,
-                        &hit, CLIPMASK1);
-#endif
-                }
             }
         }
     }
 
-    // We're bumping into something.
-    if (moveResult)
-    {
-        bot->moveCount++;
-         
-        if (touchingWall) // Avoid obstructions. (By jumping/crouching, using jetpack, etc)
-        {
-            int32_t wallNum = moveResult & (MAXWALLS - 1);
-            int16_t nextSect = wall[wallNum].nextsector;
-
-            if (nextSect == -1) // No sector, so let's try seeking through TROR.
-            {
-                int32_t nextWallNum = yax_getnextwall(wallNum, YAX_CEILING);
-                if (nextWallNum != -1)
-                {
-                    nextSect = wall[nextWallNum].nextsector;
-                    wallNum = nextWallNum;
-                }
-            }
-
-            // Only strafe if we're not touching the goal wall.
-            // Should make it easier for bots to get up crate stacks and into vents.
-            if (wallNum == bot->goalWall)
-                moveFlags &= ~BOT_MOVE_STRAFE;
-            else
-                moveFlags |= BOT_MOVE_STRAFE;
-
-            if (nextSect >= 0 && !(wall[wallNum].cstat & CSTAT_WALL_BLOCK))
-            {
-                int32_t floorZ = yax_getflorzofslope(nextSect, p->pos.xy);
-                int32_t ceilZ = yax_getceilzofslope(nextSect, p->pos.xy);
-
-                if (floorZ != ceilZ)
-                {
-                    if (pSect->lotag != ST_2_UNDERWATER && !p->jetpack_on)
-                    {
-                        if (floorZ <= p->pos.z + PLAYER_STEP_HEIGHT)
-                            moveFlags |= BOT_MOVE_JUMP;
-
-                        if (ceilZ >= p->pos.z - (24 << 8))
-                            moveFlags |= BOT_MOVE_CROUCH;
-                    }
-
-                    if ((p->jetpack_on || pSect->lotag == ST_2_UNDERWATER) && floorZ <= p->pos.z + PLAYER_STEP_HEIGHT)
-                        moveFlags |= BOT_MOVE_ASCEND;
-                    else if ((p->jetpack_on || pSect->lotag == ST_2_UNDERWATER) && ceilZ >= p->pos.z - PMINHEIGHT)
-                        moveFlags |= BOT_MOVE_DESCEND;
-                    else if ((p->inv_amount[GET_JETPACK] > 106 && pSect->lotag != ST_2_UNDERWATER) && floorZ <= p->pos.z - (72 << 8))
-                        moveFlags |= BOT_MOVE_ASCEND;
-                }
-
-                if (DukeBot_CheckUsableSector(nextSect) || DukeBot_CheckUsableSector(pSpr->sectnum))
-                {
-                    moveFlags |= BOT_MOVE_USE;
-                    faceAngle = DukeBot_GetAngleForWall(wallNum); // Face the wall.
-                }
-                else if (floorZ == ceilZ) // Sector's closed up. Potentially an unknown door type? Try it.
-                    moveFlags |= BOT_MOVE_USE;
-            }
-        }
-        else if (touchingSprite) // Bumped into a sprite.
-        {
-            int32_t spriteNum = moveResult & (MAXSPRITES - 1);
-
-            // Not touching target in melee mode.
-            if(!((combatFlags & BOT_COMBAT_MELEE) && spriteNum == goalp->i))
-                moveFlags |= BOT_MOVE_JUMP;
-
-            moveFlags |= BOT_MOVE_STRAFE;
-        }
-
-        if ((bot->moveCount & 31) == 17)
-            syn->bits |= BIT(SK_QUICK_KICK);
-
-        // Obstructed too many times in a row, give up on this path.
-        if (bot->moveCount > 32)
-        {
-            bot->goalWall = -1;
-            bot->moveCount = 0;
-        }
-    }
-    else bot->moveCount = 0;
-
-    // Handle jetpack and underwater behavior.
-    if (pSect->lotag == ST_1_ABOVE_WATER)
-    {
-        if ((p->on_warping_sector && !seePlayer && sector[gpSpr->sectnum].lotag == ST_2_UNDERWATER) ||
-            (p->on_warping_sector && !seePlayer && gItemSpr && sector[gItemSpr->sectnum].lotag == ST_2_UNDERWATER))
-            bot->waterSubmergeTime = 6;
-    }
-
-    if (bot->waterSubmergeTime > 0)
-    {
-        moveFlags &= ~(BOT_MOVE_ASCEND | BOT_MOVE_JUMP);
-        moveFlags |= BOT_MOVE_DESCEND;
-        bot->waterSubmergeTime--;
-    }
-    else if (pSect->lotag == ST_2_UNDERWATER)
-    {
-        if ((p->on_warping_sector && p->airleft < 5) ||
-            (p->on_warping_sector && !seePlayer && sector[gpSpr->sectnum].lotag == ST_1_ABOVE_WATER) ||
-            (p->on_warping_sector && !seePlayer && gItemSpr && sector[gItemSpr->sectnum].lotag == ST_1_ABOVE_WATER) ||
-            (!touchingWall && !touchingSprite && !goForItem && seePlayer && pSpr->z > gpSpr->z + (48 << 8)) ||
-            (!touchingWall && !touchingSprite && goForItem && pSpr->z > gItemSpr->z + (4 << 8)))
-        {
-            moveFlags &= ~(BOT_MOVE_DESCEND | BOT_MOVE_CROUCH);
-            moveFlags |= BOT_MOVE_ASCEND;
-        }
-        else if ((!touchingWall && !touchingSprite && !goForItem && seePlayer && pSpr->z < gpSpr->z - (48 << 8)) ||
-                 (!touchingWall && !touchingSprite && goForItem && pSpr->z < gItemSpr->z - (4 << 8)))
-        {
-            moveFlags &= ~(BOT_MOVE_ASCEND | BOT_MOVE_JUMP);
-            moveFlags |= BOT_MOVE_DESCEND;
-        }
-    }
-    else
-    {
-        if (p->jetpack_on)
-        {
-            if ((p->inv_amount[GET_JETPACK] < 106) ||
-                ((p->truefz - p->truecz) <= (72 << 8)) ||
-                (!touchingWall && !touchingSprite && !goForItem && seePlayer && (pSpr->z < gpSpr->z - (48 << 8))) ||
-                (!touchingWall && !touchingSprite && goForItem && pSpr->z < gItemSpr->z - (4 << 8)))
-            {
-                moveFlags &= ~(BOT_MOVE_ASCEND | BOT_MOVE_JUMP);
-                moveFlags |= BOT_MOVE_DESCEND;
-            }
-            else if ((!touchingWall && !touchingSprite && !goForItem && seePlayer && pSpr->z > gpSpr->z + (48 << 8)) ||
-                     (!touchingWall && !touchingSprite && goForItem && pSpr->z > gItemSpr->z + (4 << 8)))
-            {
-                moveFlags &= ~(BOT_MOVE_DESCEND | BOT_MOVE_CROUCH);
-                moveFlags |= BOT_MOVE_ASCEND;
-            }
-        }
-    }
-
-    // Process movement flags
+    // Combat strafing.
     if (moveFlags & BOT_MOVE_STRAFE)
     {
-        //Strafe attack
         int32_t strafeClock = (int32_t)(bot->cycleCount * TICSPERFRAME) + snum * 13468;
         int32_t strafeVal = sintable[(strafeClock << 6) & 2047];
 
@@ -1143,41 +692,12 @@ void DukeBot_GetInput(int snum, input_t* syn)
         syn->svel += ((sintable[(faceAngle + 512) & 2047] * strafeVal) >> 17);
     }
 
-    if (moveFlags & BOT_MOVE_JUMP)
-    {
-        if (((bot->moveCount & 31) == 4) || ((bot->moveCount & 31) == 8))
-            syn->bits |= BIT(SK_JUMP);
-
-        if (gItemSpr) // Give up faster if we have to attempt jumping at an item.
-            bot->seekSpriteFailCount++;
-    }
-
-    if (moveFlags & BOT_MOVE_CROUCH)
-        syn->bits |= BIT(SK_CROUCH);
-
-    if (moveFlags & BOT_MOVE_USE && !(bot->moveCount % 2))
-        syn->bits |= BIT(SK_OPEN);
-
-    if (moveFlags & BOT_MOVE_DESCEND)
-    {
-        // Descending, and we're close to the floor.
-        if ((pSect->lotag != ST_2_UNDERWATER && p->jetpack_on) && (p->truefz <= p->pos.z + (72 << 8)))
-            syn->bits |= BIT(SK_JETPACK);
-
-        syn->bits &= ~BIT(SK_JUMP);
-        syn->bits |= BIT(SK_CROUCH);
-    }
-    else if ((moveFlags & BOT_MOVE_ASCEND))
-    {
-        if (pSect->lotag != ST_2_UNDERWATER && !p->jetpack_on)
-            syn->bits |= BIT(SK_JETPACK);
-
-        syn->bits &= ~BIT(SK_CROUCH);
-        syn->bits |= BIT(SK_JUMP);
-    }
+    // Never leave the jetpack on by accident (planned jetpack use comes in M6).
+    if (p->jetpack_on && !(bot->cycleCount & 1))
+        syn->bits |= BIT(SK_JETPACK);
 
     // Handle weapons and inventory.
-    if (((p->curr_weapon <= PISTOL_WEAPON) || (p->curr_weapon == TRIPBOMB_WEAPON)) && !(bot->moveCount % 30))
+    if (((p->curr_weapon <= PISTOL_WEAPON) || (p->curr_weapon == TRIPBOMB_WEAPON)) && !(bot->cycleCount % 30))
     {
         for (int32_t i = MAX_WEAPONS - 1; i > 0; i--)
         {
@@ -1198,11 +718,7 @@ void DukeBot_GetInput(int snum, input_t* syn)
     if (seePlayer && (p->inv_amount[GET_STEROIDS] >= 400) && (!(seed_krand(&bot->rand) % 100) || p->curr_weapon == KNEE_WEAPON))
         syn->bits |= BIT(SK_STEROIDS);
 
-    // Impart a bit of randomness, which may help to get unstuck in some situations.
-    syn->fvel += (seed_krand(&bot->rand) % 512)-256;
-    syn->svel += (seed_krand(&bot->rand) % 512)-256;
-
-    // Cap velocity, so we're not inhumanly fast.
+    // Cap velocity at what a running human can do.
     syn->fvel = clamp(syn->fvel, -BOT_MAXSPEED, BOT_MAXSPEED);
     syn->svel = clamp(syn->svel, -BOT_MAXSPEED, BOT_MAXSPEED);
 

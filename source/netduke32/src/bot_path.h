@@ -1,0 +1,101 @@
+//-------------------------------------------------------------------------
+/*
+Copyright (C) 2026 - NewDuke3DBot contributors
+
+This file is part of NetDuke32.
+
+NetDuke32 is free software; you can redistribute it and/or
+modify it under the terms of the GNU General Public License version 2
+as published by the Free Software Foundation.
+*/
+//-------------------------------------------------------------------------
+
+// Path planning (A* over the nav graph) and path following (turning a path
+// into movement input). Runs inside the game tick on every peer, so it is
+// integer-only and deterministic: ties are broken by node index, no
+// wall-clock budgets, and per-bot randomness comes from the bot's own seed.
+
+#ifndef BOT_PATH_H
+#define BOT_PATH_H
+
+#include "compat.h"
+#include "build.h"
+#include <stdio.h>
+
+#define BOTPATH_MAXLEN      512
+#define BOTPATH_MAXBAD      8
+#define BOTPATH_MAXEXPAND   40000
+
+typedef struct
+{
+    int32_t  node;
+    uint8_t  linkType;      // Link used to arrive at this node.
+    uint8_t  linkFlags;
+    int16_t  linkSect;
+} BotWaypoint_t;
+
+typedef struct
+{
+    BotWaypoint_t wp[BOTPATH_MAXLEN];
+    int32_t len;            // Number of waypoints; wp[0] is the start node.
+    int32_t cur;            // Index of the waypoint we are heading to.
+
+    vec3_t  goalPos;
+    int16_t goalSect;
+    int32_t goalNode;
+    uint8_t valid;
+    uint8_t partial;        // Search hit its budget; path ends near the goal.
+
+    int32_t planTick;       // Game tick of the last plan.
+    int32_t progressDist;   // Best distance to the current waypoint so far.
+    int32_t progressTick;   // Tick at which progressDist last improved.
+
+    int32_t badFrom[BOTPATH_MAXBAD], badTo[BOTPATH_MAXBAD], badUntil[BOTPATH_MAXBAD];
+
+    int32_t jumpHold;       // Ticks left holding jump.
+    int32_t crouchHold;
+    int32_t useCooldown;
+    int32_t stuckJumps;
+
+    // Statistics.
+    int32_t plans, plansFailed, stuckEvents, goalsReached, goalsFailed;
+} BotPath_t;
+
+typedef struct
+{
+    int32_t  fvel, svel;    // World-space velocity request.
+    uint32_t bits;          // SK_JUMP / SK_CROUCH / SK_OPEN / SK_JETPACK.
+    int32_t  faceAngle;     // Angle the bot would like to look at (-1 = don't care).
+    int32_t  waypointDist;
+    uint8_t  arrived;       // Reached the goal.
+    uint8_t  failed;        // No path to the goal.
+} BotMove_t;
+
+extern BotPath_t botPaths[MAXPLAYERS];
+extern int32_t   bot_path_show;
+
+void BotPath_Reset(int playerNum);
+void BotPath_ResetAll(void);
+
+// Plan a path for a bot to a world position. Returns false if unreachable.
+bool BotPath_Plan(int playerNum, vec3_t const *goal, int16_t goalSect);
+
+// Keep heading to `goal`: replans when needed, follows the path, handles
+// jumps / crouches / doors / stuck recovery. Fills `out`.
+void BotPath_MoveTo(int playerNum, vec3_t const *goal, int16_t goalSect, BotMove_t *out);
+
+// Travel cost (NAV_COST_SCALE units per tick) from a bot to a point, or -1.
+// Uses a bounded search; cheap enough for a handful of calls per think.
+int32_t BotPath_EstimateCost(int playerNum, vec3_t const *goal, int16_t goalSect, int32_t maxExpand);
+
+// Dijkstra from the bot's position over at most maxExpand nodes. Afterwards
+// BotPath_CostToNode() returns the travel cost to any reached node, or -1.
+// Valid until the next search of any kind.
+bool    BotPath_CostField(int playerNum, int32_t maxExpand);
+int32_t BotPath_CostToNode(int32_t node);
+
+void BotPath_WriteJSON(FILE *f, int playerNum);
+void BotPath_DrawOverhead(int32_t cposx, int32_t cposy, int32_t xvect, int32_t yvect, int32_t xvect2, int32_t yvect2);
+void BotPath_RegisterCommands(void);
+
+#endif

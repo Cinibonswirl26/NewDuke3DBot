@@ -5,7 +5,7 @@
 #include "player.h"
 
 #define BOT_DEBUG 0
-#define BOT_MAXSPEED 2560
+#define BOT_MAXSPEED 2880 // Same as a running human (MAXVEL rotated into world space).
 #define BOT_SEEK_GIVEUP 150
 #define BOT_SEEK_LOOKFORBETTER 30
 #define BOT_MIN_RESPAWN_TIME 30
@@ -34,9 +34,10 @@ typedef struct
     vec3_t goalPos, lastSeenPlayerPos[MAXPLAYERS];
     int32_t moveCount, cycleCount, seekSpriteFailCount, seekSpriteCooldown, waterSubmergeTime, respawnTime, reactionTime;
     int32_t goalSprite, goalSpriteScore, lastGoalSprite;
-    int32_t goalPlayer, goalWall;
+    int32_t goalPlayer;
     int32_t rand;
-    int16_t lastStartSect, lastEndSect;
+    int32_t roamNode;           // Nav node we wander to when there is nothing better to do.
+    int32_t itemsPicked;
     uint8_t active;
 } DukeBotAI_t;
 

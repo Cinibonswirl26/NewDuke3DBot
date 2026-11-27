@@ -478,7 +478,7 @@ typedef struct
 // Sweep a player-sized cylinder from A to B in short steps, letting it follow
 // the floor (step-ups, drops) exactly as clipmove allows a walking player.
 static int32_t navVerbose;
-static int64_t navStatMoves, navStatJumps, navStatJumpTicks;
+static int64_t navStatMoves, navStatJumps;
 static uint64_t navStatMoveTime, navStatJumpTime;
 
 static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouch, NavMoveInfo_t *info);
@@ -521,7 +521,33 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
         int32_t const ty = a->pos.y + (dy * i) / steps;
         int32_t const flordist = (Nav_SectLotag(sect) == ST_1_ABOVE_WATER) ? (4L << 8) : PLAYER_STEP_HEIGHT;
 
+        vec3_t const  stepFrom = pos;
+        int16_t const sectFrom = sect;
         int32_t const cmRet = clipmove(&pos, &sect, (tx - pos.x) << 14, (ty - pos.y) << 14, PLAYER_WALLDIST, PMINHEIGHT, flordist, CLIPMASK0);
+
+        // Thin door sectors can be crossed inside one step; check the walls of
+        // the sectors we left and entered for door sectors on the segment.
+        if (info->doorSect < 0 && sect >= 0)
+        {
+            int16_t const check[2] = { sectFrom, sect };
+            for (int c = 0; c < 2 && info->doorSect < 0; c++)
+            {
+                if (c == 1 && check[1] == check[0])
+                    break;
+                for (int32_t w = sector[check[c]].wallptr, we = w + sector[check[c]].wallnum; w < we; w++)
+                {
+                    int16_t const ns = wall[w].nextsector;
+                    if (ns < 0 || !Nav_IsDoorLotag(Nav_SectLotag(ns)))
+                        continue;
+                    int32_t ix, iy, iz;
+                    if (lintersect(stepFrom.x, stepFrom.y, 0, pos.x, pos.y, 0, wall[w].x, wall[w].y, wall[wall[w].point2].x, wall[wall[w].point2].y, &ix, &iy, &iz))
+                    {
+                        info->doorSect = ns;
+                        break;
+                    }
+                }
+            }
+        }
 
         if (navVerbose)
             OSD_Printf("  step %d/%d target %d,%d -> pos %d,%d,%d sect %d clip %d\n", i, steps, tx, ty, pos.x, pos.y, pos.z, sect, cmRet);
@@ -667,7 +693,16 @@ static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
     int32_t const hazardCost = (b->flags & NNF_HAZARD) ? 30 * NAV_COST_SCALE : 0;
     int32_t const doorCost = 0;
 
-    if (Nav_TestMove(a, b, false, &info))
+    bool const walkOk = Nav_TestMove(a, b, false, &info);
+
+    // Links into or out of a door sector need the door open, even when the
+    // sweep only touched its edge.
+    if (info.doorSect < 0 && (b->flags & NNF_DOOR))
+        info.doorSect = b->sect;
+    if (info.doorSect < 0 && (a->flags & NNF_DOOR))
+        info.doorSect = a->sect;
+
+    if (walkOk)
     {
         int32_t type = ((a->flags & b->flags) & NNF_UNDERWATER) ? NL_SWIM : NL_WALK;
         int32_t cost = baseCost + hazardCost + doorCost;
@@ -721,6 +756,10 @@ static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
 
     if (!((a->flags | b->flags) & (NNF_UNDERWATER | NNF_WATER)) && Nav_TestMove(a, b, true, &info))
     {
+        if (info.doorSect < 0 && (b->flags & NNF_DOOR))
+            info.doorSect = b->sect;
+        if (info.doorSect < 0 && (a->flags & NNF_DOOR))
+            info.doorSect = a->sect;
         *outInfo = info;
         return Nav_EmitLink(bi, NL_CROUCH, baseCost * 2 + hazardCost + ((info.doorSect >= 0) ? 15 * NAV_COST_SCALE : 0), &info, 0);
     }
@@ -1141,6 +1180,30 @@ static void Nav_ComputeReachStats(void)
     g_nav.numSpawns = g_nav.numSpawnsReachable = 0;
     g_nav.numItems = g_nav.numItemsReachable = 0;
 
+    // Forward reachability from every spawn point: in deathmatch you respawn,
+    // so an item behind a one-way drop still counts as reachable.
+    uint8_t *reach = (uint8_t *)Xcalloc(max(g_nav.numNodes, 1), 1);
+    int32_t *queue = (int32_t *)Xmalloc(max(g_nav.numNodes, 1) * sizeof(int32_t));
+    int32_t  head = 0, tail = 0;
+
+    for (int32_t i = 0; i < g_numPlayerSprites; i++)
+    {
+        vec3_t pos = g_playerSpawnPoints[i].pos;
+        int32_t const node = BotNav_NearestNode(&pos, g_playerSpawnPoints[i].sectnum, 512);
+        if (node >= 0 && !reach[node])
+            reach[node] = 1, queue[tail++] = node;
+    }
+    while (head < tail)
+    {
+        auto const n = &g_nav.nodes[queue[head++]];
+        for (int32_t l = n->firstLink, le = l + n->numLinks; l < le; l++)
+        {
+            auto const link = &g_nav.links[l];
+            if (!(link->flags & NLF_LOCKED) && !reach[link->to])
+                reach[link->to] = 1, queue[tail++] = link->to;
+        }
+    }
+
     for (int32_t i = 0; i < g_numPlayerSprites; i++)
     {
         auto const sp = &g_playerSpawnPoints[i];
@@ -1166,11 +1229,14 @@ static void Nav_ComputeReachStats(void)
         g_nav.numItems++;
         vec3_t pos = spr->xyz;
         int32_t const node = BotNav_NearestNode(&pos, spr->sectnum, 384);
-        if (node >= 0 && g_nav.nodes[node].component == g_nav.mainComponent)
+        if (node >= 0 && reach[node])
             g_nav.numItemsReachable++;
         else if (bot_debug)
             OSD_Printf("nav: unreachable item %d (pic %d) at %d,%d,%d sect %d\n", s, (int)spr->picnum, (int)spr->x, (int)spr->y, (int)spr->z, (int)spr->sectnum);
     }
+
+    Xfree(queue);
+    Xfree(reach);
 }
 
 // ---- Build entry point ----------------------------------------------------
@@ -1268,6 +1334,43 @@ void BotNav_BuildForMap(void)
         Nav_Dump(navPendingDump);
         navPendingDump[0] = 0;
     }
+}
+
+bool BotNav_CanWalkTo(vec3_t const *eyePos, int16_t sect, int32_t to, int32_t *maxDrop)
+{
+    *maxDrop = 0;
+    if (!g_nav.built || (unsigned)sect >= (unsigned)numsectors || (unsigned)to >= (unsigned)g_nav.numNodes)
+        return false;
+
+    NavNode_t a;
+    Bmemset(&a, 0, sizeof(a));
+    a.pos   = { eyePos->x, eyePos->y, getflorzofslope(sect, eyePos->x, eyePos->y) };
+    a.ceilz = getceilzofslope(sect, eyePos->x, eyePos->y);
+    a.sect  = sect;
+
+    int32_t const lotag = Nav_SectLotag(sect);
+    if (lotag == ST_1_ABOVE_WATER)
+        a.flags |= NNF_WATER;
+    else if (lotag == ST_2_UNDERWATER)
+        a.flags |= NNF_UNDERWATER;
+
+    NavMoveInfo_t info;
+    bool const ok = Nav_TestMoveInner(&a, &g_nav.nodes[to], false, &info);
+    *maxDrop = info.maxDrop;
+    return ok;
+}
+
+int32_t BotNav_RandomNode(int32_t *seed)
+{
+    if (!g_nav.built || g_nav.mainComponentSize <= 0)
+        return -1;
+
+    // Pick the k-th node of the main component.
+    int32_t k = (int32_t)((uint32_t)seed_krand(seed) % (uint32_t)g_nav.mainComponentSize);
+    for (int32_t i = 0; i < g_nav.numNodes; i++)
+        if (g_nav.nodes[i].component == g_nav.mainComponent && k-- == 0)
+            return i;
+    return -1;
 }
 
 // ---- Reporting / debug ----------------------------------------------------

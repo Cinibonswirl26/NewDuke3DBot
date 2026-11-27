@@ -2041,6 +2041,7 @@ static void G_DrawOverheadMap(int cposx, int cposy, int czoom, short cang)
     }
 
     BotNav_DrawOverhead(cposx, cposy, xvect, yvect, xvect2, yvect2);
+    BotPath_DrawOverhead(cposx, cposy, xvect, yvect, xvect2, yvect2);
 }
 
 ////////// TINT ACCUMULATOR //////////
