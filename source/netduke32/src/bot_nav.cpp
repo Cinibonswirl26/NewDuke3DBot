@@ -1,0 +1,1421 @@
+//-------------------------------------------------------------------------
+/*
+Copyright (C) 2026 - NewDuke3DBot contributors
+
+This file is part of NetDuke32.
+
+NetDuke32 is free software; you can redistribute it and/or
+modify it under the terms of the GNU General Public License version 2
+as published by the Free Software Foundation.
+*/
+//-------------------------------------------------------------------------
+
+// Nav graph construction. See bot_nav.h.
+//
+// DETERMINISM: this runs on every peer at map load and its output drives
+// bot input inside the lockstep game tick. Only map state is read, loops run
+// in a fixed order, and no floating point or wall-clock value may influence
+// the result (wall-clock is only used for the buildMs statistic).
+
+#include "duke3d.h"
+#include "osd.h"
+#include "timer.h"
+#include "bot_nav.h"
+#include "bot_sim.h"
+
+NavGraph_t g_nav;
+int32_t    bot_nav_show;
+
+#define NAV_MAX_JUMP_UP     (84 << 8)   // Jump peak (63<<8 eye rise) + step tolerance (20<<8), measured.
+#define NAV_DROP_MIN        (24 << 8)
+#define NAV_DEDUPE_DIST     48
+#define NAV_PUSH_MAX        96
+#define NAV_SUBSTEP         64
+#define NAV_HEADROOM_STAND  (44 << 8)
+#define NAV_HEADROOM_CROUCH (22 << 8)
+
+#define NNF_ORPHAN          (1 << 15)
+
+// ---- Small helpers --------------------------------------------------------
+
+static inline int32_t Nav_Dist2D(int32_t dx, int32_t dy)
+{
+    return ksqrt((uint32_t)(dx * dx + dy * dy));
+}
+
+static inline int32_t Nav_SectLotag(int sect)
+{
+    return sector[sect].lotag & 0x3fff; // Strip lock (16384) and toggle (32768) bits.
+}
+
+static bool Nav_IsDoorLotag(int32_t lotag)
+{
+    switch (lotag)
+    {
+        case ST_9_SLIDING_ST_DOOR:
+        case ST_20_CEILING_DOOR:
+        case ST_21_FLOOR_DOOR:
+        case ST_22_SPLITTING_DOOR:
+        case ST_23_SWINGING_DOOR:
+        case ST_25_SLIDING_DOOR:
+        case ST_26_SPLITTING_ST_DOOR:
+        case ST_29_TEETH_DOOR:
+            return true;
+    }
+    return false;
+}
+
+static bool Nav_IsLiftLotag(int32_t lotag)
+{
+    return (lotag >= ST_15_WARP_ELEVATOR && lotag <= ST_19_ELEVATOR_UP) || lotag == ST_28_DROP_FLOOR || lotag == ST_30_ROTATE_RISE_BRIDGE;
+}
+
+static bool Nav_IsHazardFloor(int sect)
+{
+    switch (tileGetMapping(sector[sect].floorpicnum))
+    {
+        case HURTRAIL__:
+        case FLOORSLIME__:
+        case FLOORPLASMA__:
+            return true;
+    }
+    return false;
+}
+
+bool BotNav_IsPickup(int picnum)
+{
+    switch (tileGetMapping(picnum))
+    {
+        case FIRSTGUNSPRITE__: case RPGSPRITE__: case FREEZESPRITE__: case SHRINKERSPRITE__:
+        case HEAVYHBOMB__: case CHAINGUNSPRITE__: case TRIPBOMBSPRITE__: case SHOTGUNSPRITE__:
+        case DEVISTATORSPRITE__: case FREEZEAMMO__: case AMMO__: case BATTERYAMMO__:
+        case DEVISTATORAMMO__: case RPGAMMO__: case CRYSTALAMMO__: case GROWAMMO__:
+        case HBOMBAMMO__: case SHOTGUNAMMO__: case COLA__: case SIXPAK__: case FIRSTAID__:
+        case SHIELD__: case STEROIDS__: case AIRTANK__: case JETPACK__: case HEATSENSOR__:
+        case BOOTS__: case ATOMICHEALTH__: case HOLODUKE__:
+            return true;
+    }
+    return false;
+}
+
+void BotNav_FallModel(int32_t dropZ, int32_t *ticks, int32_t *damage)
+{
+    // Mirrors the falling branch of P_ProcessInput: vel.z grows by
+    // gravity+80 per tick, capped; falling_counter counts ticks above 2400.
+    int32_t z = 0, vz = 0, t = 0, fc = 0;
+
+    while (z < dropZ && t < 400)
+    {
+        vz = min(vz + g_spriteGravity + 80, ACTOR_MAXFALLINGZVEL);
+        if (vz > 2400 && fc < 255)
+            fc++;
+        z += vz;
+        t++;
+    }
+
+    *ticks = t;
+
+    if (fc > 62)
+        *damage = BOTSIM_DEATH_DAMAGE;
+    else if (fc > 9)
+        *damage = fc - 1;
+    else
+        *damage = 0;
+}
+
+// ---- Graph storage --------------------------------------------------------
+
+void BotNav_Free(void)
+{
+    DO_FREE_AND_NULL(g_nav.nodes);
+    DO_FREE_AND_NULL(g_nav.links);
+    DO_FREE_AND_NULL(g_nav.sectFirstNode);
+    DO_FREE_AND_NULL(g_nav.sectNumNodes);
+    Bmemset(&g_nav, 0, sizeof(g_nav));
+}
+
+static NavNode_t *Nav_AddNode(void)
+{
+    if (g_nav.numNodes >= g_nav.maxNodes)
+    {
+        g_nav.maxNodes = max(g_nav.maxNodes * 2, 4096);
+        g_nav.nodes    = (NavNode_t *)Xrealloc(g_nav.nodes, g_nav.maxNodes * sizeof(NavNode_t));
+    }
+    NavNode_t *n = &g_nav.nodes[g_nav.numNodes++];
+    Bmemset(n, 0, sizeof(NavNode_t));
+    return n;
+}
+
+// ---- Spatial hash (build time only) -------------------------------------------
+
+#define NAV_HASH_BITS  16
+#define NAV_HASH_SIZE  (1 << NAV_HASH_BITS)
+#define NAV_CELL_SHIFT 7
+
+static int32_t *navHashHead;
+static int32_t *navHashNext;
+static int32_t  navHashNextCap;
+
+static inline uint32_t Nav_HashCell(int32_t cx, int32_t cy)
+{
+    return ((uint32_t)cx * 73856093u ^ (uint32_t)cy * 19349663u) & (NAV_HASH_SIZE - 1);
+}
+
+static void Nav_HashInsert(int32_t id)
+{
+    if (id >= navHashNextCap)
+    {
+        navHashNextCap = max(navHashNextCap * 2, 4096);
+        navHashNext    = (int32_t *)Xrealloc(navHashNext, navHashNextCap * sizeof(int32_t));
+    }
+    auto const n = &g_nav.nodes[id];
+    uint32_t const h = Nav_HashCell(n->pos.x >> NAV_CELL_SHIFT, n->pos.y >> NAV_CELL_SHIFT);
+    navHashNext[id] = navHashHead[h];
+    navHashHead[h]  = id;
+}
+
+// Calls f(id) for every node within the square [x-r, x+r] x [y-r, y+r].
+// Iteration order is deterministic (depends only on insertion order).
+template <typename F> static void Nav_HashQuery(int32_t x, int32_t y, int32_t r, F f)
+{
+    for (int32_t cy = (y - r) >> NAV_CELL_SHIFT, cye = (y + r) >> NAV_CELL_SHIFT; cy <= cye; cy++)
+        for (int32_t cx = (x - r) >> NAV_CELL_SHIFT, cxe = (x + r) >> NAV_CELL_SHIFT; cx <= cxe; cx++)
+            for (int32_t id = navHashHead[Nav_HashCell(cx, cy)]; id >= 0; id = navHashNext[id])
+            {
+                auto const n = &g_nav.nodes[id];
+                if ((n->pos.x >> NAV_CELL_SHIFT) == cx && (n->pos.y >> NAV_CELL_SHIFT) == cy &&
+                    klabs(n->pos.x - x) <= r && klabs(n->pos.y - y) <= r)
+                    f(id);
+            }
+}
+
+// Links are generated pair by pair into a temporary list, then grouped by
+// source node with a stable counting sort.
+typedef struct { int32_t from; NavLink_t link; } NavTempLink_t;
+static NavTempLink_t *navTemp;
+static int32_t        navNumTemp, navMaxTemp;
+static int32_t        navCurFrom;
+
+// ---- Temporary world changes during the build -------------------------------
+// Doors are opened and player sprites made non-blocking so the sweeps see the
+// map as a bot moving through it would. Everything is restored afterwards.
+// This happens at map load on every peer, identically.
+
+typedef struct { int16_t sect; int32_t floorz, ceilingz; } NavSavedSector_t;
+static NavSavedSector_t *navSavedSectors;
+static int32_t           navNumSavedSectors;
+static uint16_t          navSavedPlayerCstat[MAXPLAYERS];
+
+static void Nav_SaveSector(int sect)
+{
+    navSavedSectors = (NavSavedSector_t *)Xrealloc(navSavedSectors, (navNumSavedSectors + 1) * sizeof(NavSavedSector_t));
+    navSavedSectors[navNumSavedSectors].sect     = sect;
+    navSavedSectors[navNumSavedSectors].floorz   = sector[sect].floorz;
+    navSavedSectors[navNumSavedSectors].ceilingz = sector[sect].ceilingz;
+    navNumSavedSectors++;
+}
+
+static int32_t Nav_NeighborCeilingAbove(int sect)
+{
+    int const n = nextsectorneighborz(sect, sector[sect].ceilingz, -1, -1);
+    return (n >= 0) ? sector[n].ceilingz : sector[sect].ceilingz;
+}
+
+static int32_t Nav_NeighborFloorBelow(int sect, int32_t refz)
+{
+    int const n = nextsectorneighborz(sect, refz, 1, 1);
+    return (n >= 0) ? sector[n].floorz : sector[sect].floorz;
+}
+
+static void Nav_OpenDoors(void)
+{
+    navNumSavedSectors = 0;
+
+    for (int s = 0; s < numsectors; s++)
+    {
+        auto sec = &sector[s];
+        int32_t const lotag = Nav_SectLotag(s);
+
+        if (sec->floorz - sec->ceilingz >= NAV_HEADROOM_STAND + (8 << 8))
+            continue; // Already open.
+
+        switch (lotag)
+        {
+            case ST_20_CEILING_DOOR:
+            case ST_29_TEETH_DOOR:
+                Nav_SaveSector(s);
+                sec->ceilingz = Nav_NeighborCeilingAbove(s);
+                break;
+            case ST_21_FLOOR_DOOR:
+                Nav_SaveSector(s);
+                sec->floorz = Nav_NeighborFloorBelow(s, sec->ceilingz);
+                break;
+            case ST_22_SPLITTING_DOOR:
+            {
+                Nav_SaveSector(s);
+                int32_t const newFloor = Nav_NeighborFloorBelow(s, sec->floorz);
+                int32_t const newCeil  = Nav_NeighborCeilingAbove(s);
+                sec->floorz   = newFloor;
+                sec->ceilingz = newCeil;
+                break;
+            }
+            case ST_9_SLIDING_ST_DOOR:
+            case ST_23_SWINGING_DOOR:
+            case ST_25_SLIDING_DOOR:
+            case ST_26_SPLITTING_ST_DOOR:
+            {
+                // These doors move their walls out of the way. Model "open" as
+                // the panel vanishing: take the heights of the lowest-floored
+                // neighbour that is tall enough to walk in.
+                int32_t bestFloor = INT32_MIN, bestCeil = 0;
+                for (int32_t w = sec->wallptr, we = w + sec->wallnum; w < we; w++)
+                {
+                    int16_t const ns = wall[w].nextsector;
+                    if (ns < 0 || Nav_IsDoorLotag(Nav_SectLotag(ns)))
+                        continue;
+                    if (sector[ns].floorz - sector[ns].ceilingz >= NAV_HEADROOM_STAND && sector[ns].floorz > bestFloor)
+                        bestFloor = sector[ns].floorz, bestCeil = sector[ns].ceilingz;
+                }
+                if (bestFloor != INT32_MIN)
+                {
+                    Nav_SaveSector(s);
+                    sec->floorz   = bestFloor;
+                    sec->ceilingz = bestCeil;
+                }
+                break;
+            }
+        }
+    }
+
+    for (int ALL_PLAYERS(i))
+    {
+        if (g_player[i].ps == NULL || g_player[i].ps->i < 0)
+            continue;
+        auto spr = &sprite[g_player[i].ps->i];
+        navSavedPlayerCstat[i] = spr->cstat;
+        spr->cstat &= ~(CSTAT_SPRITE_BLOCK | CSTAT_SPRITE_BLOCK_HITSCAN);
+    }
+}
+
+static void Nav_RestoreWorld(void)
+{
+    for (int i = navNumSavedSectors - 1; i >= 0; i--)
+    {
+        sector[navSavedSectors[i].sect].floorz   = navSavedSectors[i].floorz;
+        sector[navSavedSectors[i].sect].ceilingz = navSavedSectors[i].ceilingz;
+    }
+
+    DO_FREE_AND_NULL(navSavedSectors);
+    navNumSavedSectors = 0;
+
+    for (int ALL_PLAYERS(i))
+    {
+        if (g_player[i].ps == NULL || g_player[i].ps->i < 0)
+            continue;
+        sprite[g_player[i].ps->i].cstat = navSavedPlayerCstat[i];
+    }
+}
+
+static int32_t Nav_EyeOffset(int sect, bool crouch)
+{
+    switch (Nav_SectLotag(sect))
+    {
+        case ST_1_ABOVE_WATER: return NAV_EYE_WADE;
+        case ST_2_UNDERWATER:  return NAV_EYE_SWIM;
+    }
+    return crouch ? NAV_EYE_CROUCH : NAV_EYE_STAND;
+}
+
+// ---- Node sampling --------------------------------------------------------
+
+static int32_t navCurSpacing = NAV_GRID;
+
+static void Nav_TryAddNode(int32_t x, int32_t y, int16_t sect, uint16_t flags)
+{
+    vec3_t  pos  = { x, y, getflorzofslope(sect, x, y) - Nav_EyeOffset(sect, false) };
+    int16_t psec = sect;
+
+    if (pushmove(&pos, &psec, PLAYER_WALLDIST, (4L << 8), (4L << 8), CLIPMASK0) < 0 || psec != sect)
+        return;
+
+    if (Nav_Dist2D(pos.x - x, pos.y - y) > NAV_PUSH_MAX)
+        return;
+
+    int32_t ceilZ, ceilHit, floorZ, floorHit;
+    getzrange(&pos, sect, &ceilZ, &ceilHit, &floorZ, &floorHit, 163L, CLIPMASK0);
+
+    int32_t const lotag = Nav_SectLotag(sect);
+    int32_t const headroom = floorZ - ceilZ;
+
+    if (headroom < NAV_HEADROOM_CROUCH)
+        return;
+
+    // Dedupe against nodes already placed nearby on the same floor.
+    bool dupe = false;
+    Nav_HashQuery(pos.x, pos.y, NAV_DEDUPE_DIST, [&](int32_t id) {
+        if (klabs(g_nav.nodes[id].pos.z - floorZ) < (16 << 8))
+            dupe = true;
+    });
+    if (dupe)
+        return;
+
+    auto n   = Nav_AddNode();
+    n->pos   = { pos.x, pos.y, floorZ };
+    n->ceilz = ceilZ;
+    n->sect  = sect;
+    n->flags = flags;
+    n->component = -1;
+    n->spacing = (flags & NNF_PORTAL) ? NAV_GRID : (uint16_t)navCurSpacing;
+
+    if (headroom < NAV_HEADROOM_STAND && lotag != ST_2_UNDERWATER)
+        n->flags |= NNF_CROUCH;
+    if (lotag == ST_1_ABOVE_WATER)
+        n->flags |= NNF_WATER;
+    if (lotag == ST_2_UNDERWATER)
+        n->flags |= NNF_UNDERWATER;
+    if (Nav_IsHazardFloor(sect))
+        n->flags |= NNF_HAZARD;
+    if (Nav_IsDoorLotag(lotag))
+        n->flags |= NNF_DOOR;
+    if (Nav_IsLiftLotag(lotag))
+        n->flags |= NNF_LIFT;
+
+    Nav_HashInsert(g_nav.numNodes - 1);
+}
+
+static void Nav_SampleSector(int16_t sect)
+{
+    auto const sec = &sector[sect];
+    int32_t const startWall = sec->wallptr, endWall = startWall + sec->wallnum;
+
+    g_nav.sectFirstNode[sect] = g_nav.numNodes;
+
+    if (sec->wallnum < 3 || sec->floorz - sec->ceilingz < NAV_HEADROOM_CROUCH)
+    {
+        g_nav.sectNumNodes[sect] = 0;
+        return;
+    }
+
+    int32_t minX = INT32_MAX, minY = INT32_MAX, maxX = INT32_MIN, maxY = INT32_MIN;
+    for (int32_t w = startWall; w < endWall; w++)
+    {
+        int32_t const wx = wall[w].x, wy = wall[w].y;
+        minX = min(minX, wx); maxX = max(maxX, wx);
+        minY = min(minY, wy); maxY = max(maxY, wy);
+    }
+
+    // Regular grid, aligned to world coordinates so neighbouring sectors line
+    // up. Big open sectors get a coarser grid: they need fewer waypoints and
+    // would otherwise dominate build time and memory.
+    int32_t const extent  = min(maxX - minX, maxY - minY);
+    int32_t const spacing = (extent >= 8192) ? NAV_GRID * 4 : (extent >= 2048) ? NAV_GRID * 2 : NAV_GRID;
+    navCurSpacing = spacing;
+
+    int32_t const gx0 = (minX >= 0) ? (minX / spacing) * spacing : -(((-minX) + spacing - 1) / spacing) * spacing;
+    int32_t const gy0 = (minY >= 0) ? (minY / spacing) * spacing : -(((-minY) + spacing - 1) / spacing) * spacing;
+
+    for (int32_t y = gy0; y <= maxY; y += spacing)
+        for (int32_t x = gx0; x <= maxX; x += spacing)
+            if (inside(x, y, sect) == 1)
+                Nav_TryAddNode(x, y, sect, 0);
+
+    navCurSpacing = NAV_GRID;
+
+    // Extra samples just inside every opening, so narrow doorways and
+    // corridors that fall between grid points stay connected.
+    for (int32_t w = startWall; w < endWall; w++)
+    {
+        auto const wal = &wall[w];
+        if (wal->nextsector < 0)
+            continue;
+
+        auto const wal2 = &wall[wal->point2];
+        int32_t const dx = wal2->x - wal->x, dy = wal2->y - wal->y;
+        int32_t const len = Nav_Dist2D(dx, dy);
+        if (len < 32)
+            continue;
+
+        int32_t const count = max(1, len / NAV_GRID);
+        // Unit-ish normal, 64 units long.
+        int32_t const nx = (-dy * 64) / len, ny = (dx * 64) / len;
+
+        for (int32_t k = 0; k < count; k++)
+        {
+            int32_t const px = wal->x + (dx * (2 * k + 1)) / (2 * count);
+            int32_t const py = wal->y + (dy * (2 * k + 1)) / (2 * count);
+
+            for (int32_t side = -1; side <= 1; side += 2)
+            {
+                for (int32_t depth = 1; depth <= 3; depth++)
+                {
+                    int32_t const sx = px + side * nx * depth, sy = py + side * ny * depth;
+                    if (inside(sx, sy, sect) == 1)
+                    {
+                        Nav_TryAddNode(sx, sy, sect, NNF_PORTAL);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    g_nav.sectNumNodes[sect] = g_nav.numNodes - g_nav.sectFirstNode[sect];
+}
+
+// ---- Link tests -----------------------------------------------------------
+
+static int32_t Nav_NearestInSector(int32_t x, int32_t y, int32_t z, int16_t sect, int32_t maxDist);
+static int16_t *navSectRorSE;
+
+typedef struct
+{
+    int32_t maxDrop;
+    int32_t doorSect;
+    int32_t liftSect;
+    uint8_t hazard;
+} NavMoveInfo_t;
+
+// Sweep a player-sized cylinder from A to B in short steps, letting it follow
+// the floor (step-ups, drops) exactly as clipmove allows a walking player.
+static int32_t navVerbose;
+static int64_t navStatMoves, navStatJumps, navStatJumpTicks;
+static uint64_t navStatMoveTime, navStatJumpTime;
+
+static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouch, NavMoveInfo_t *info);
+static bool Nav_TestMove(NavNode_t const *a, NavNode_t const *b, bool crouch, NavMoveInfo_t *info)
+{
+    uint64_t const t0 = timerGetPerformanceCounter();
+    bool const r = Nav_TestMoveInner(a, b, crouch, info);
+    navStatMoveTime += timerGetPerformanceCounter() - t0;
+    navStatMoves++;
+    return r;
+}
+
+static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouch, NavMoveInfo_t *info)
+{
+    info->maxDrop  = 0;
+    info->doorSect = -1;
+    info->liftSect = -1;
+    info->hazard   = 0;
+
+    bool const swim = (a->flags & NNF_UNDERWATER) && (b->flags & NNF_UNDERWATER);
+
+    vec3_t  pos  = { a->pos.x, a->pos.y, a->pos.z - Nav_EyeOffset(a->sect, crouch) };
+    int16_t sect = a->sect;
+
+    if (swim)
+    {
+        // Swimmers can move vertically freely; sweep at the shallower floor.
+        pos.z = min(a->pos.z, b->pos.z) - NAV_EYE_SWIM;
+        pos.z = max(pos.z, max(a->ceilz, b->ceilz) + (8 << 8));
+    }
+
+    int32_t const dx = b->pos.x - a->pos.x, dy = b->pos.y - a->pos.y;
+    int32_t const dist  = Nav_Dist2D(dx, dy);
+    int32_t const steps = max(1, (dist + NAV_SUBSTEP - 1) / NAV_SUBSTEP);
+    int32_t prevFloor   = a->pos.z;
+
+    for (int32_t i = 1; i <= steps; i++)
+    {
+        int32_t const tx = a->pos.x + (dx * i) / steps;
+        int32_t const ty = a->pos.y + (dy * i) / steps;
+        int32_t const flordist = (Nav_SectLotag(sect) == ST_1_ABOVE_WATER) ? (4L << 8) : PLAYER_STEP_HEIGHT;
+
+        int32_t const cmRet = clipmove(&pos, &sect, (tx - pos.x) << 14, (ty - pos.y) << 14, PLAYER_WALLDIST, PMINHEIGHT, flordist, CLIPMASK0);
+
+        if (navVerbose)
+            OSD_Printf("  step %d/%d target %d,%d -> pos %d,%d,%d sect %d clip %d\n", i, steps, tx, ty, pos.x, pos.y, pos.z, sect, cmRet);
+
+        if (sect < 0)
+            return false;
+
+        if (klabs(pos.x - tx) > 4 || klabs(pos.y - ty) > 4)
+            return false;
+
+        int32_t ceilZ, ceilHit, floorZ, floorHit;
+        getzrange(&pos, sect, &ceilZ, &ceilHit, &floorZ, &floorHit, 163L, CLIPMASK0);
+
+        if (navVerbose)
+            OSD_Printf("    zrange ceil %d (hit %d) floor %d (hit %d) headroom %d\n", ceilZ, ceilHit, floorZ, floorHit, (floorZ - ceilZ) >> 8);
+
+        if (floorZ - ceilZ < (crouch ? NAV_HEADROOM_CROUCH : NAV_HEADROOM_STAND) && !swim)
+            return false;
+
+        if (floorZ > prevFloor)
+            info->maxDrop = max(info->maxDrop, floorZ - prevFloor);
+        prevFloor = floorZ;
+
+        int32_t const lotag = Nav_SectLotag(sect);
+        if (Nav_IsDoorLotag(lotag))
+            info->doorSect = sect;
+        if (Nav_IsLiftLotag(lotag))
+            info->liftSect = sect;
+        if (Nav_IsHazardFloor(sect))
+            info->hazard = 1;
+
+        if (!swim)
+            pos.z = floorZ - Nav_EyeOffset(sect, crouch);
+    }
+
+    // Must end on B's floor, not on some other layer.
+    return (sect == b->sect) || (klabs(prevFloor - b->pos.z) <= (8 << 8));
+}
+
+// Prove a jump from A up onto B with the physics replica. Returns the number
+// of ticks the jump took, or 0 if it fails.
+static int32_t Nav_TestJumpInner(NavNode_t const *a, NavNode_t const *b);
+static int32_t Nav_TestJump(NavNode_t const *a, NavNode_t const *b)
+{
+    uint64_t const t0 = timerGetPerformanceCounter();
+    int32_t const r = Nav_TestJumpInner(a, b);
+    navStatJumpTime += timerGetPerformanceCounter() - t0;
+    navStatJumps++;
+    return r;
+}
+
+static int32_t Nav_TestJumpInner(NavNode_t const *a, NavNode_t const *b)
+{
+    static int32_t const jumpDelays[] = { 0, 3 };
+
+    for (int32_t const delay : jumpDelays)
+    {
+        BotSimState st;
+        Bmemset(&st, 0, sizeof(st));
+        st.pos       = { a->pos.x, a->pos.y, a->pos.z - Nav_EyeOffset(a->sect, false) };
+        st.sect      = a->sect;
+        st.runspeed  = g_playerFriction;
+        st.on_ground = 1;
+
+        for (int32_t t = 0; t < 32; t++)
+        {
+            BotSimInput in;
+            int32_t const ex = b->pos.x - st.pos.x, ey = b->pos.y - st.pos.y;
+            int32_t const ed = Nav_Dist2D(ex, ey);
+
+            in.fvel = (ed > 16) ? (ex * 2880) / ed : 0;
+            in.svel = (ed > 16) ? (ey * 2880) / ed : 0;
+            in.bits = (t >= delay) ? BIT(SK_JUMP) : 0;
+
+            if (BotSim_Step(&st, &in) < 0)
+                break;
+
+            if (st.fallDamage >= BOTSIM_DEATH_DAMAGE)
+                break;
+
+            if (t > delay + 2 && st.on_ground && ed < 96 && st.jumping_counter == 0 &&
+                (st.sect == b->sect || klabs(st.pos.z + NAV_EYE_STAND - b->pos.z) < (6 << 8)))
+                return t + 1;
+        }
+    }
+
+    return 0;
+}
+
+static NavLink_t *Nav_EmitLink(int32_t to, int32_t type, int32_t costTicks4, NavMoveInfo_t const *info, int32_t damage)
+{
+    if (navNumTemp >= navMaxTemp)
+    {
+        navMaxTemp = max(navMaxTemp * 2, 16384);
+        navTemp    = (NavTempLink_t *)Xrealloc(navTemp, navMaxTemp * sizeof(NavTempLink_t));
+    }
+    auto t = &navTemp[navNumTemp++];
+    Bmemset(t, 0, sizeof(NavTempLink_t));
+    t->from = navCurFrom;
+    auto l   = &t->link;
+    l->sect  = -1;
+    l->to    = to;
+    l->type  = (uint8_t)type;
+    l->cost  = (uint16_t)clamp(costTicks4, 1, 65535);
+    l->damage = (int16_t)damage;
+
+    if (damage > 0 || info->hazard)
+        l->flags |= NLF_DAMAGE;
+
+    if (info->doorSect >= 0)
+    {
+        l->flags |= NLF_DOOR;
+        l->sect = (int16_t)info->doorSect;
+        if (sector[info->doorSect].lotag & 16384)
+            l->flags |= NLF_LOCKED;
+    }
+    else if (info->liftSect >= 0)
+    {
+        l->flags |= NLF_LIFT;
+        l->sect = (int16_t)info->liftSect;
+    }
+
+    g_nav.linkTypeCount[type]++;
+    return l;
+}
+
+// Returns the emitted link (in the temp list) or NULL.
+static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
+{
+    navCurFrom = ai;
+    auto const a = &g_nav.nodes[ai];
+    auto const b = &g_nav.nodes[bi];
+
+    int32_t const dist = Nav_Dist2D(b->pos.x - a->pos.x, b->pos.y - a->pos.y);
+    int32_t const rise = a->pos.z - b->pos.z; // > 0: B is higher.
+
+    // Ledges far above us can only be jetpacked to (M6).
+    if (rise > NAV_MAX_JUMP_UP && !(b->flags & NNF_UNDERWATER))
+        return NULL;
+
+    NavMoveInfo_t info;
+    int32_t const baseCost = (dist * NAV_COST_SCALE) / NAV_RUNSPEED + 1;
+    int32_t const hazardCost = (b->flags & NNF_HAZARD) ? 30 * NAV_COST_SCALE : 0;
+    int32_t const doorCost = 0;
+
+    if (Nav_TestMove(a, b, false, &info))
+    {
+        int32_t type = ((a->flags & b->flags) & NNF_UNDERWATER) ? NL_SWIM : NL_WALK;
+        int32_t cost = baseCost + hazardCost + doorCost;
+        int32_t damage = 0;
+
+        if (type == NL_SWIM)
+            cost = cost * 3 / 2;
+        else if (info.maxDrop > NAV_DROP_MIN && navSectRorSE && navSectRorSE[b->sect] >= 0)
+        {
+            // Falling into this sector passes an SE7: we get warped mid-fall.
+            int32_t const se = navSectRorSE[b->sect], other = sprite[se].owner;
+            int32_t const eyeTop = a->pos.z - NAV_EYE_STAND, eyeBottom = b->pos.z - NAV_EYE_STAND;
+
+            if (sprite[se].z + 6144 > eyeTop && sprite[se].z - 6144 < eyeBottom)
+            {
+                int32_t const to = Nav_NearestInSector(b->pos.x + sprite[other].x - sprite[se].x, b->pos.y + sprite[other].y - sprite[se].y,
+                                                       sprite[other].z + 6144, sprite[other].sectnum, 512);
+                if (to >= 0)
+                {
+                    *outInfo = info;
+                    auto l = Nav_EmitLink(to, NL_TELEPORT, baseCost + 3 * NAV_COST_SCALE, &info, 0);
+                    l->sect = b->sect;
+                    l->flags &= ~(NLF_DOOR | NLF_LIFT);
+                    return l;
+                }
+            }
+            return NULL;
+        }
+        else if (info.maxDrop > NAV_DROP_MIN)
+        {
+            int32_t fallTicks;
+            BotNav_FallModel(info.maxDrop, &fallTicks, &damage);
+
+            // Landing in water never hurts.
+            if (b->flags & NNF_WATER)
+                damage = 0;
+
+            if (damage >= BOTSIM_DEATH_DAMAGE)
+                return NULL;
+
+            type = NL_DROP;
+            cost += fallTicks * NAV_COST_SCALE + damage * NAV_COST_SCALE * 3;
+        }
+
+        if (info.doorSect >= 0)
+            cost += 15 * NAV_COST_SCALE;
+
+        *outInfo = info;
+        return Nav_EmitLink(bi, type, cost, &info, damage);
+    }
+
+    if (!((a->flags | b->flags) & (NNF_UNDERWATER | NNF_WATER)) && Nav_TestMove(a, b, true, &info))
+    {
+        *outInfo = info;
+        return Nav_EmitLink(bi, NL_CROUCH, baseCost * 2 + hazardCost + ((info.doorSect >= 0) ? 15 * NAV_COST_SCALE : 0), &info, 0);
+    }
+
+    if (rise > PLAYER_STEP_HEIGHT - (4 << 8) && !(a->flags & NNF_UNDERWATER) && !(b->flags & NNF_CROUCH))
+    {
+        int32_t const ticks = Nav_TestJump(a, b);
+        if (ticks > 0)
+        {
+            info.maxDrop = 0; info.doorSect = -1; info.liftSect = -1; info.hazard = 0;
+            *outInfo = info;
+            return Nav_EmitLink(bi, NL_JUMP, ticks * NAV_COST_SCALE + 4 * NAV_COST_SCALE + hazardCost, &info, 0);
+        }
+    }
+
+    return NULL;
+}
+
+// Test both directions between two nodes. A flat walk is symmetric, so the
+// reverse link is copied instead of re-tested.
+static void Nav_TryPair(int32_t ai, int32_t bi)
+{
+    auto const a = &g_nav.nodes[ai];
+    auto const b = &g_nav.nodes[bi];
+
+    NavMoveInfo_t info;
+    NavLink_t *ab = Nav_TryLink(ai, bi, &info);
+
+    if (ab && (ab->type == NL_WALK || ab->type == NL_SWIM || ab->type == NL_CROUCH) && info.maxDrop < (16 << 8) &&
+        klabs(a->pos.z - b->pos.z) < (16 << 8) && ((a->flags ^ b->flags) & (NNF_WATER | NNF_UNDERWATER)) == 0)
+    {
+        NavLink_t const copy = *ab;
+        navCurFrom = bi;
+        Nav_EmitLink(ai, copy.type, copy.cost, &info, copy.damage);
+        return;
+    }
+
+    Nav_TryLink(bi, ai, &info);
+}
+
+// ---- Link generation ------------------------------------------------------
+
+// Nearest node in a sector (or its neighbours) to a point, ignoring
+// connectivity. Used while the graph is still being built.
+static int32_t Nav_NearestInSector(int32_t x, int32_t y, int32_t z, int16_t sect, int32_t maxDist)
+{
+    if ((unsigned)sect >= (unsigned)numsectors)
+        return -1;
+
+    int32_t best = -1, bestScore = INT32_MAX;
+
+    auto consider = [&](int16_t s, int32_t penalty) {
+        for (int32_t i = g_nav.sectFirstNode[s], ie = i + g_nav.sectNumNodes[s]; i < ie; i++)
+        {
+            auto const n = &g_nav.nodes[i];
+            int32_t const d = Nav_Dist2D(n->pos.x - x, n->pos.y - y);
+            int32_t const score = d + (klabs(n->pos.z - z) >> 5) + penalty;
+            if (d <= maxDist && score < bestScore)
+            {
+                bestScore = score;
+                best = i;
+            }
+        }
+    };
+
+    consider(sect, 0);
+    if (best < 0)
+        for (int32_t w = sector[sect].wallptr, we = w + sector[sect].wallnum; w < we; w++)
+            if (wall[w].nextsector >= 0)
+                consider(wall[w].nextsector, 64);
+
+    return best;
+}
+
+// SE7 transporters (see G_MoveTransports in actors.cpp):
+//  - teleporter pad: SE7 on the floor of a lotag 0 sector; standing in the sector warps you.
+//  - water: SE7 on the floor of an ST1 (crouch to dive) or ST2 (jump to surface) sector.
+//  - fake room-over-room: SE7 above the floor; your eye passing within 24<<8 of
+//    its height shifts you by the partner offset.
+// navSectRorSE: per sector, an above-floor SE7 transporter sprite, or -1.
+
+static void Nav_IndexRorTransports(void)
+{
+    navSectRorSE = (int16_t *)Xmalloc(numsectors * sizeof(int16_t));
+    for (int32_t i = 0; i < numsectors; i++)
+        navSectRorSE[i] = -1;
+
+    for (int32_t i = headspritestat[STAT_TRANSPORT]; i >= 0; i = nextspritestat[i])
+    {
+        int32_t const other = sprite[i].owner;
+        int16_t const sect  = sprite[i].sectnum;
+        if (other == i || (unsigned)other >= MAXSPRITES || (unsigned)sect >= (unsigned)numsectors)
+            continue;
+        if (sector[sect].floorz != sprite[i].z && navSectRorSE[sect] < 0)
+            navSectRorSE[sect] = (int16_t)i;
+    }
+}
+
+static void Nav_BuildTransportLinks(void)
+{
+    if (bot_debug)
+    {
+        int32_t cnt = 0;
+        for (int32_t i = headspritestat[STAT_TRANSPORT]; i >= 0; i = nextspritestat[i])
+            cnt++;
+        int32_t se7 = 0;
+        for (int32_t i = 0; i < MAXSPRITES; i++)
+            if (sprite[i].statnum != MAXSTATUS && sprite[i].picnum == SECTOREFFECTOR && sprite[i].lotag == SE_7_TELEPORT)
+                se7++;
+        OSD_Printf("nav: %d transport sprites, %d SE7 effectors\n", cnt, se7);
+    }
+
+    NavMoveInfo_t info;
+    Bmemset(&info, 0, sizeof(info));
+    info.doorSect = info.liftSect = -1;
+
+    for (int32_t i = headspritestat[STAT_TRANSPORT]; i >= 0; i = nextspritestat[i])
+    {
+        int32_t const other = sprite[i].owner;
+        if (other == i || (unsigned)other >= MAXSPRITES || sprite[other].statnum == MAXSTATUS)
+            continue;
+
+        int16_t const srcSect = sprite[i].sectnum;
+        int16_t const dstSect = sprite[other].sectnum;
+        if ((unsigned)srcSect >= (unsigned)numsectors || (unsigned)dstSect >= (unsigned)numsectors)
+            continue;
+
+        int32_t const lotag    = Nav_SectLotag(srcSect);
+        bool const    onFloorZ = (sector[srcSect].floorz == sprite[i].z);
+        int32_t const offX = sprite[other].x - sprite[i].x, offY = sprite[other].y - sprite[i].y;
+
+        if (bot_debug)
+            OSD_Printf("nav: SE7 %d -> %d, sect %d (lotag %d, %d nodes, floor %d) -> sect %d, onfloor %d, z %d\n", i, other, srcSect, lotag,
+                       g_nav.sectNumNodes[srcSect], (int)sector[srcSect].floorz, dstSect, onFloorZ, (int)sprite[i].z);
+
+        for (int32_t ai = g_nav.sectFirstNode[srcSect], ae = ai + g_nav.sectNumNodes[srcSect]; ai < ae; ai++)
+        {
+            auto a = &g_nav.nodes[ai];
+            int32_t to = -1, type = NL_TELEPORT, flags = 0;
+
+            if (onFloorZ && lotag == ST_0_NO_EFFECT)
+            {
+                a->flags |= NNF_TELEPORTER;
+                to = Nav_NearestInSector(sprite[other].x, sprite[other].y, sprite[other].z, dstSect, 1024);
+            }
+            else if (onFloorZ && lotag == ST_1_ABOVE_WATER)
+            {
+                type = NL_DIVE, flags = NLF_PRESSCROUCH;
+                to = Nav_NearestInSector(a->pos.x + offX, a->pos.y + offY, sector[dstSect].ceilingz, dstSect, 512);
+            }
+            else if (onFloorZ && lotag == ST_2_UNDERWATER)
+            {
+                type = NL_SURFACE, flags = NLF_PRESSJUMP;
+                to = Nav_NearestInSector(a->pos.x + offX, a->pos.y + offY, sector[dstSect].floorz, dstSect, 512);
+            }
+            else if (!onFloorZ)
+            {
+                int32_t const eye = a->pos.z - NAV_EYE_STAND;
+                int32_t const seZ = sprite[i].z;
+
+                if (klabs(seZ - eye) < 6144)
+                    flags = 0; // Triggers just by being here (falling through).
+                else if (seZ < eye && seZ > eye - (63 << 8) - 6144 && !(a->flags & NNF_CROUCH))
+                    flags = NLF_PRESSJUMP;
+                else
+                    continue; // Jetpack only (M6).
+
+                to = Nav_NearestInSector(a->pos.x + offX, a->pos.y + offY, sprite[other].z + 6144, dstSect, 512);
+            }
+
+            if (to < 0 || to == ai)
+                continue;
+
+            navCurFrom = ai;
+            auto l = Nav_EmitLink(to, type, 3 * NAV_COST_SCALE, &info, 0);
+            l->flags |= flags;
+            l->sect = srcSect;
+        }
+    }
+}
+
+static void Nav_BuildLinks(void)
+{
+    int32_t const rPortal2 = NAV_PORTAL_LINK_RADIUS * NAV_PORTAL_LINK_RADIUS;
+    int32_t       neighbours[512];
+
+    int32_t maxSpacing = NAV_GRID;
+    for (int32_t i = 0; i < g_nav.numNodes; i++)
+        maxSpacing = max<int32_t>(maxSpacing, g_nav.nodes[i].spacing);
+    int32_t const queryRadius = max(NAV_PORTAL_LINK_RADIUS, (maxSpacing * 8) / 5);
+
+    navNumTemp = 0;
+
+    for (int32_t ai = 0; ai < g_nav.numNodes; ai++)
+    {
+        auto const a = &g_nav.nodes[ai];
+        int32_t count = 0;
+
+        Nav_HashQuery(a->pos.x, a->pos.y, queryRadius, [&](int32_t bi) {
+            if (bi <= ai || count >= (int32_t)ARRAY_SIZE(neighbours))
+                return;
+            auto const b = &g_nav.nodes[bi];
+            int32_t const dx = b->pos.x - a->pos.x, dy = b->pos.y - a->pos.y;
+            // Grid neighbours (including diagonals) at the coarser spacing of the two.
+            int32_t const r   = (max(a->spacing, b->spacing) * 8) / 5;
+            int32_t const lim = max(r * r, ((a->flags | b->flags) & NNF_PORTAL) ? rPortal2 : 0);
+            if (dx * dx + dy * dy <= lim)
+                neighbours[count++] = bi;
+        });
+
+        for (int32_t k = 0; k < count; k++)
+            Nav_TryPair(ai, neighbours[k]);
+    }
+
+    Nav_BuildTransportLinks();
+
+    // Group by source node (stable counting sort keeps the order deterministic).
+    g_nav.numLinks = g_nav.maxLinks = navNumTemp;
+    g_nav.links    = (NavLink_t *)Xmalloc(max(navNumTemp, 1) * sizeof(NavLink_t));
+
+    for (int32_t i = 0; i < g_nav.numNodes; i++)
+        g_nav.nodes[i].numLinks = 0;
+    for (int32_t t = 0; t < navNumTemp; t++)
+        g_nav.nodes[navTemp[t].from].numLinks++;
+
+    int32_t offset = 0;
+    for (int32_t i = 0; i < g_nav.numNodes; i++)
+    {
+        g_nav.nodes[i].firstLink = offset;
+        offset += g_nav.nodes[i].numLinks;
+        g_nav.nodes[i].numLinks = 0;
+    }
+    for (int32_t t = 0; t < navNumTemp; t++)
+    {
+        auto n = &g_nav.nodes[navTemp[t].from];
+        g_nav.links[n->firstLink + n->numLinks++] = navTemp[t].link;
+    }
+
+    DO_FREE_AND_NULL(navTemp);
+    navNumTemp = navMaxTemp = 0;
+}
+
+// ---- Reachability ---------------------------------------------------------
+
+// Strongly connected components (Kosaraju, iterative). The "main" component
+// is the one containing the most player spawn points: anything outside it
+// cannot be reached and left again on foot.
+static void Nav_ComputeComponents(void)
+{
+    int32_t const n = g_nav.numNodes;
+    if (n == 0)
+        return;
+
+    // Reverse adjacency (CSR).
+    int32_t *revStart = (int32_t *)Xcalloc(n + 1, sizeof(int32_t));
+    int32_t *revList  = (int32_t *)Xmalloc(max(g_nav.numLinks, 1) * sizeof(int32_t));
+    int32_t *fill     = (int32_t *)Xmalloc(n * sizeof(int32_t));
+
+    for (int32_t l = 0; l < g_nav.numLinks; l++)
+        revStart[g_nav.links[l].to + 1]++;
+    for (int32_t i = 0; i < n; i++)
+        revStart[i + 1] += revStart[i];
+    Bmemcpy(fill, revStart, n * sizeof(int32_t));
+    for (int32_t i = 0; i < n; i++)
+    {
+        auto const node = &g_nav.nodes[i];
+        for (int32_t l = node->firstLink, le = l + node->numLinks; l < le; l++)
+            revList[fill[g_nav.links[l].to]++] = i;
+    }
+
+    // Pass 1: iterative DFS post-order on the forward graph.
+    int32_t *order    = (int32_t *)Xmalloc(n * sizeof(int32_t));
+    int32_t *stack    = (int32_t *)Xmalloc(n * sizeof(int32_t));
+    int32_t *edgeIdx  = (int32_t *)Xmalloc(n * sizeof(int32_t));
+    uint8_t *visited  = (uint8_t *)Xcalloc(n, 1);
+    int32_t  numOrder = 0;
+
+    for (int32_t root = 0; root < n; root++)
+    {
+        if (visited[root])
+            continue;
+
+        int32_t sp = 0;
+        stack[sp++] = root;
+        visited[root] = 1;
+        edgeIdx[root] = 0;
+
+        while (sp > 0)
+        {
+            int32_t const cur  = stack[sp - 1];
+            auto const    node = &g_nav.nodes[cur];
+
+            if (edgeIdx[cur] < node->numLinks)
+            {
+                int32_t const to = g_nav.links[node->firstLink + edgeIdx[cur]++].to;
+                if (!visited[to])
+                {
+                    visited[to] = 1;
+                    edgeIdx[to] = 0;
+                    stack[sp++] = to;
+                }
+            }
+            else
+            {
+                order[numOrder++] = cur;
+                sp--;
+            }
+        }
+    }
+
+    // Pass 2: flood the reverse graph in reverse post-order.
+    int32_t numComps = 0;
+    for (int32_t i = 0; i < n; i++)
+        g_nav.nodes[i].component = -1;
+
+    for (int32_t k = n - 1; k >= 0; k--)
+    {
+        int32_t const root = order[k];
+        if (g_nav.nodes[root].component >= 0)
+            continue;
+
+        int32_t sp = 0;
+        stack[sp++] = root;
+        g_nav.nodes[root].component = numComps;
+
+        while (sp > 0)
+        {
+            int32_t const cur = stack[--sp];
+            for (int32_t e = revStart[cur]; e < revStart[cur + 1]; e++)
+            {
+                int32_t const from = revList[e];
+                if (g_nav.nodes[from].component < 0)
+                {
+                    g_nav.nodes[from].component = numComps;
+                    stack[sp++] = from;
+                }
+            }
+        }
+        numComps++;
+    }
+
+    for (int32_t i = 0; i < n; i++)
+        if (g_nav.nodes[i].numLinks == 0 && revStart[i + 1] == revStart[i])
+            g_nav.nodes[i].flags |= NNF_ORPHAN;
+
+    // Pick the component with the most spawn points (ties: the bigger one).
+    int32_t *compSize   = (int32_t *)Xcalloc(numComps, sizeof(int32_t));
+    int32_t *compSpawns = (int32_t *)Xcalloc(numComps, sizeof(int32_t));
+
+    for (int32_t i = 0; i < n; i++)
+        compSize[g_nav.nodes[i].component]++;
+
+    g_nav.built = 1; // NearestNode needs this.
+    for (int32_t i = 0; i < g_numPlayerSprites; i++)
+    {
+        vec3_t pos = g_playerSpawnPoints[i].pos;
+        int32_t const node = BotNav_NearestNode(&pos, g_playerSpawnPoints[i].sectnum, 512);
+        if (node >= 0)
+            compSpawns[g_nav.nodes[node].component]++;
+    }
+
+    int32_t best = 0;
+    for (int32_t c = 1; c < numComps; c++)
+        if (compSpawns[c] > compSpawns[best] || (compSpawns[c] == compSpawns[best] && compSize[c] > compSize[best]))
+            best = c;
+
+    g_nav.mainComponent     = best;
+    g_nav.mainComponentSize = compSize[best];
+
+    Xfree(compSpawns);
+    Xfree(compSize);
+    Xfree(visited);
+    Xfree(edgeIdx);
+    Xfree(stack);
+    Xfree(order);
+    Xfree(fill);
+    Xfree(revList);
+    Xfree(revStart);
+}
+
+int32_t BotNav_NearestNode(vec3_t const *pos, int16_t sect, int32_t maxDist)
+{
+    if (!g_nav.built || (unsigned)sect >= (unsigned)numsectors)
+        return -1;
+
+    int32_t best = -1, bestScore = INT32_MAX;
+
+    auto consider = [&](int16_t s) {
+        for (int32_t i = g_nav.sectFirstNode[s], ie = i + g_nav.sectNumNodes[s]; i < ie; i++)
+        {
+            auto const n = &g_nav.nodes[i];
+            if (n->flags & NNF_ORPHAN)
+                continue;
+
+            int32_t const d  = Nav_Dist2D(n->pos.x - pos->x, n->pos.y - pos->y);
+            // pos may be an eye position: anything from the floor up to 64<<8 above it is "on" it.
+            int32_t const dz = (pos->z > n->pos.z) ? (pos->z - n->pos.z) : max(0, (n->pos.z - pos->z) - (64 << 8));
+            int32_t const score = d + (dz >> 4) + ((s != sect) ? 64 : 0);
+
+            if (d <= maxDist && score < bestScore)
+            {
+                bestScore = score;
+                best      = i;
+            }
+        }
+    };
+
+    consider(sect);
+    for (int32_t w = sector[sect].wallptr, we = w + sector[sect].wallnum; w < we; w++)
+        if (wall[w].nextsector >= 0)
+            consider(wall[w].nextsector);
+
+    return best;
+}
+
+static void Nav_ComputeReachStats(void)
+{
+    g_nav.numSpawns = g_nav.numSpawnsReachable = 0;
+    g_nav.numItems = g_nav.numItemsReachable = 0;
+
+    for (int32_t i = 0; i < g_numPlayerSprites; i++)
+    {
+        auto const sp = &g_playerSpawnPoints[i];
+        vec3_t pos = sp->pos;
+        int32_t const node = BotNav_NearestNode(&pos, sp->sectnum, 512);
+        g_nav.numSpawns++;
+        if (node >= 0)
+        {
+            g_nav.nodes[node].flags |= NNF_SPAWN;
+            if (g_nav.nodes[node].component == g_nav.mainComponent)
+                g_nav.numSpawnsReachable++;
+        }
+    }
+
+    for (int32_t s = 0; s < MAXSPRITES; s++)
+    {
+        auto const spr = &sprite[s];
+        if (spr->statnum == MAXSTATUS || (spr->statnum != STAT_ACTOR && spr->statnum != STAT_ZOMBIEACTOR))
+            continue;
+        if (!BotNav_IsPickup(spr->picnum) || spr->sectnum < 0)
+            continue;
+
+        g_nav.numItems++;
+        vec3_t pos = spr->xyz;
+        int32_t const node = BotNav_NearestNode(&pos, spr->sectnum, 384);
+        if (node >= 0 && g_nav.nodes[node].component == g_nav.mainComponent)
+            g_nav.numItemsReachable++;
+        else if (bot_debug)
+            OSD_Printf("nav: unreachable item %d (pic %d) at %d,%d,%d sect %d\n", s, (int)spr->picnum, (int)spr->x, (int)spr->y, (int)spr->z, (int)spr->sectnum);
+    }
+}
+
+// ---- Build entry point ----------------------------------------------------
+
+static void Nav_Dump(char const *fileName);
+static char navPendingDump[BMAX_PATH];
+static int32_t navWhyA = -1, navWhyB = -1;
+
+static void Nav_Why(int32_t sa, int32_t sb)
+{
+    if ((unsigned)sa >= (unsigned)numsectors || (unsigned)sb >= (unsigned)numsectors)
+        return;
+
+    // Closest pair of nodes across the two sectors.
+    int32_t bestA = -1, bestB = -1, bestD = INT32_MAX;
+    for (int32_t i = g_nav.sectFirstNode[sa], ie = i + g_nav.sectNumNodes[sa]; i < ie; i++)
+        for (int32_t j = g_nav.sectFirstNode[sb], je = j + g_nav.sectNumNodes[sb]; j < je; j++)
+        {
+            int32_t const d = Nav_Dist2D(g_nav.nodes[i].pos.x - g_nav.nodes[j].pos.x, g_nav.nodes[i].pos.y - g_nav.nodes[j].pos.y);
+            if (d < bestD)
+                bestD = d, bestA = i, bestB = j;
+        }
+
+    OSD_Printf("bot_nav_why: sector %d has %d nodes, sector %d has %d nodes\n", sa, g_nav.sectNumNodes[sa], sb, g_nav.sectNumNodes[sb]);
+    if (bestA < 0)
+        return;
+
+    auto const a = &g_nav.nodes[bestA], b = &g_nav.nodes[bestB];
+    OSD_Printf("  closest pair %d (%d,%d,%d) -> %d (%d,%d,%d), dist %d\n", bestA, a->pos.x, a->pos.y, a->pos.z, bestB, b->pos.x, b->pos.y, b->pos.z, bestD);
+
+    Nav_OpenDoors();
+    NavMoveInfo_t info;
+    navVerbose = 1;
+    OSD_Printf(" stand: %d\n", Nav_TestMove(a, b, false, &info));
+    OSD_Printf(" crouch: %d\n", Nav_TestMove(a, b, true, &info));
+    navVerbose = 0;
+    Nav_RestoreWorld();
+}
+
+void BotNav_BuildForMap(void)
+{
+    BotNav_Free();
+
+    bool anyBots = false;
+    for (int ALL_PLAYERS(i))
+        anyBots |= (g_player[i].isBot != 0);
+
+    if (!anyBots || numsectors <= 0)
+        return;
+
+    uint64_t const t0 = timerGetPerformanceCounter();
+
+    g_nav.sectFirstNode = (int32_t *)Xcalloc(numsectors, sizeof(int32_t));
+    g_nav.sectNumNodes  = (int32_t *)Xcalloc(numsectors, sizeof(int32_t));
+    navHashHead = (int32_t *)Xmalloc(NAV_HASH_SIZE * sizeof(int32_t));
+    for (int32_t i = 0; i < NAV_HASH_SIZE; i++)
+        navHashHead[i] = -1;
+
+    Nav_OpenDoors();
+
+    for (int16_t s = 0; s < numsectors; s++)
+        Nav_SampleSector(s);
+
+    Nav_IndexRorTransports();
+    Nav_BuildLinks();
+    DO_FREE_AND_NULL(navSectRorSE);
+
+    Nav_RestoreWorld();
+
+    DO_FREE_AND_NULL(navHashHead);
+    DO_FREE_AND_NULL(navHashNext);
+    navHashNextCap = 0;
+
+    Nav_ComputeComponents();
+    Nav_ComputeReachStats();
+
+    uint64_t const freq = max<uint64_t>(timerGetPerformanceFrequency(), 1);
+    g_nav.buildMs = (int32_t)((timerGetPerformanceCounter() - t0) * 1000 / freq);
+
+    LOG_F(INFO, "BotNav: %" PRId64 " move tests (%d ms), %" PRId64 " jump tests (%d ms)", navStatMoves, (int)(navStatMoveTime * 1000 / freq),
+          navStatJumps, (int)(navStatJumpTime * 1000 / freq));
+    navStatMoves = navStatJumps = 0;
+    navStatMoveTime = navStatJumpTime = 0;
+    LOG_F(INFO, "BotNav: %d nodes, %d links, %d/%d items and %d/%d spawns reachable, built in %d ms", g_nav.numNodes, g_nav.numLinks,
+          g_nav.numItemsReachable, g_nav.numItems, g_nav.numSpawnsReachable, g_nav.numSpawns, g_nav.buildMs);
+
+    if (navWhyA >= 0)
+    {
+        Nav_Why(navWhyA, navWhyB);
+        navWhyA = navWhyB = -1;
+    }
+
+    if (navPendingDump[0])
+    {
+        Nav_Dump(navPendingDump);
+        navPendingDump[0] = 0;
+    }
+}
+
+// ---- Reporting / debug ----------------------------------------------------
+
+static char const *navLinkTypeNames[NL_NUMTYPES] = { "walk", "crouch", "drop", "jump", "swim", "dive", "surface", "teleport", "ride", "jetpack" };
+
+void BotNav_PrintStats(void)
+{
+    if (!g_nav.built)
+    {
+        OSD_Printf("BotNav: no graph\n");
+        return;
+    }
+
+    OSD_Printf("BotNav: %d nodes, %d links, main component %d nodes, build %d ms\n", g_nav.numNodes, g_nav.numLinks, g_nav.mainComponentSize, g_nav.buildMs);
+    for (int i = 0; i < NL_NUMTYPES; i++)
+        if (g_nav.linkTypeCount[i])
+            OSD_Printf("  %-8s %d\n", navLinkTypeNames[i], g_nav.linkTypeCount[i]);
+    OSD_Printf("  items reachable %d/%d, spawns %d/%d\n", g_nav.numItemsReachable, g_nav.numItems, g_nav.numSpawnsReachable, g_nav.numSpawns);
+}
+
+void BotNav_WriteReportJSON(FILE *f)
+{
+    fprintf(f, "  \"nav\": {\"nodes\": %d, \"links\": %d, \"buildMs\": %d, \"mainComponent\": %d, \"items\": %d, \"itemsReachable\": %d, "
+               "\"itemReachPct\": %.1f, \"spawns\": %d, \"spawnsReachable\": %d, \"linkTypes\": {",
+            g_nav.numNodes, g_nav.numLinks, g_nav.buildMs, g_nav.mainComponentSize, g_nav.numItems, g_nav.numItemsReachable,
+            g_nav.numItems ? 100.0 * g_nav.numItemsReachable / g_nav.numItems : 100.0, g_nav.numSpawns, g_nav.numSpawnsReachable);
+    for (int i = 0; i < NL_NUMTYPES; i++)
+        fprintf(f, "%s\"%s\": %d", i ? ", " : "", navLinkTypeNames[i], g_nav.linkTypeCount[i]);
+    fprintf(f, "}},\n");
+}
+
+void BotNav_WriteBotJSON(FILE *f, int playerNum)
+{
+    UNREFERENCED_PARAMETER(f);
+    UNREFERENCED_PARAMETER(playerNum);
+}
+
+void BotNav_DrawOverhead(int32_t cposx, int32_t cposy, int32_t xvect, int32_t yvect, int32_t xvect2, int32_t yvect2)
+{
+    if (!bot_nav_show || !g_nav.built)
+        return;
+
+    static uint8_t const linkColor[NL_NUMTYPES] = { 192, 160, 208, 248, 145, 145, 145, 120, 120, 96 };
+
+    auto project = [&](int32_t wx, int32_t wy, int32_t *sx, int32_t *sy) {
+        int32_t const ox = wx - cposx, oy = wy - cposy;
+        *sx = dmulscale16(ox, xvect, -oy, yvect) + (xdim << 11);
+        *sy = dmulscale16(oy, xvect2, ox, yvect2) + (ydim << 11);
+    };
+
+    for (int32_t i = 0; i < g_nav.numNodes; i++)
+    {
+        auto const n = &g_nav.nodes[i];
+        int32_t x1, y1;
+        project(n->pos.x, n->pos.y, &x1, &y1);
+
+        if (bot_nav_show >= 2)
+        {
+            for (int32_t l = n->firstLink, le = l + n->numLinks; l < le; l++)
+            {
+                auto const link = &g_nav.links[l];
+                if (link->to < i && link->type == NL_WALK)
+                    continue; // Draw each two-way walk once.
+                int32_t x2, y2;
+                project(g_nav.nodes[link->to].pos.x, g_nav.nodes[link->to].pos.y, &x2, &y2);
+                renderDrawLine(x1, y1, x2, y2, linkColor[link->type]);
+            }
+        }
+
+        uint8_t const col = (n->flags & NNF_ORPHAN) ? 139 : (n->component == g_nav.mainComponent) ? 31 : 234;
+        renderDrawLine(x1 - (2 << 12), y1, x1 + (2 << 12), y1, col);
+        renderDrawLine(x1, y1 - (2 << 12), x1, y1 + (2 << 12), col);
+    }
+}
+
+static void Nav_Dump(char const *fileName)
+{
+    FILE *f = Bfopen(fileName, "w");
+    if (!f)
+        return;
+
+    for (int32_t i = 0; i < numsectors; i++)
+        fprintf(f, "S %d %d %d %d %d %d %d\n", i, (int)sector[i].lotag, (int)sector[i].hitag, (int)sector[i].floorz, (int)sector[i].ceilingz,
+                (int)sector[i].floorpicnum, (int)sector[i].extra);
+    for (int32_t sct = 0; sct < numsectors; sct++)
+        for (int32_t w = sector[sct].wallptr, we = w + sector[sct].wallnum; w < we; w++)
+            fprintf(f, "W %d %d %d %d %d %d %d %d\n", (int)wall[w].x, (int)wall[w].y, (int)wall[wall[w].point2].x, (int)wall[wall[w].point2].y,
+                    wall[w].nextsector >= 0 ? 1 : 0, sct, (int)wall[w].nextsector, (int)wall[w].cstat);
+    for (int32_t i = 0; i < g_nav.numNodes; i++)
+    {
+        auto const n = &g_nav.nodes[i];
+        fprintf(f, "N %d %d %d %d %d %d %d %d\n", i, n->pos.x, n->pos.y, n->pos.z, n->sect, n->flags, n->component == g_nav.mainComponent ? 0 : 1, n->component);
+    }
+    for (int32_t i = 0; i < g_nav.numNodes; i++)
+    {
+        auto const n = &g_nav.nodes[i];
+        for (int32_t l = n->firstLink, le = l + n->numLinks; l < le; l++)
+            fprintf(f, "L %d %d %d %d %d\n", i, g_nav.links[l].to, g_nav.links[l].type, g_nav.links[l].flags, g_nav.links[l].cost);
+    }
+    for (int32_t i = 0; i < g_numPlayerSprites; i++)
+        fprintf(f, "P %d %d %d %d\n", g_playerSpawnPoints[i].pos.x, g_playerSpawnPoints[i].pos.y, g_playerSpawnPoints[i].pos.z, g_playerSpawnPoints[i].sectnum);
+    for (int32_t s = 0; s < MAXSPRITES; s++)
+    {
+        auto const spr = &sprite[s];
+        if (spr->statnum == MAXSTATUS || (spr->statnum != STAT_ACTOR && spr->statnum != STAT_ZOMBIEACTOR) || !BotNav_IsPickup(spr->picnum))
+            continue;
+        vec3_t pos = spr->xyz;
+        fprintf(f, "I %d %d %d %d %d\n", (int)spr->x, (int)spr->y, (int)spr->z, (int)spr->sectnum, BotNav_NearestNode(&pos, spr->sectnum, 384));
+    }
+    for (int ALL_PLAYERS(i))
+        fprintf(f, "B %d %d %d %d\n", i, g_player[i].ps->pos.x, g_player[i].ps->pos.y, g_player[i].isBot);
+
+    Bfclose(f);
+    OSD_Printf("bot_nav_dump: wrote %s\n", fileName);
+}
+
+static int osdcmd_bot_nav_dump(osdcmdptr_t parm)
+{
+    char const *fileName = (parm->numparms >= 1) ? parm->parms[0] : "navdump.txt";
+
+    if (!g_nav.built)
+        Bstrncpyz(navPendingDump, fileName, sizeof(navPendingDump)); // Dump once the next graph is built.
+    else
+        Nav_Dump(fileName);
+
+    return OSDCMD_OK;
+}
+
+static int osdcmd_bot_nav_why(osdcmdptr_t parm)
+{
+    if (parm->numparms < 2)
+        return OSDCMD_SHOWHELP;
+    navWhyA = Batol(parm->parms[0]);
+    navWhyB = Batol(parm->parms[1]);
+    if (g_nav.built)
+    {
+        Nav_Why(navWhyA, navWhyB);
+        navWhyA = navWhyB = -1;
+    }
+    return OSDCMD_OK;
+}
+
+void BotNav_RegisterCommands(void)
+{
+    OSD_RegisterFunction("bot_nav_why", "bot_nav_why <sectA> <sectB>: explain why the closest nodes of two sectors are not linked", osdcmd_bot_nav_why);
+    OSD_RegisterFunction("bot_nav_dump", "bot_nav_dump [file]: write the nav graph, walls, spawns and items to a text file", osdcmd_bot_nav_dump);
+
+    static osdcvardata_t cvar_nav_show = { "bot_nav_show", "bot_nav_show: draw the bot nav graph on the 2D map (1 = nodes, 2 = nodes + links)", (void *)&bot_nav_show, CVAR_INT, 0, 2 };
+    OSD_RegisterCvar(&cvar_nav_show, osdcmd_cvar_set);
+}

@@ -166,3 +166,23 @@ New module directory `source/netduke32/src/bot/`, with all code in integer math:
 5. **Playtest checklist for you** on Windows: watch with `bot_path_show 1`, follow bots, and note anything that looks dumb or robotic.
 
 Sources used in the research: the NetDuke32 wiki (https://wiki.eduke32.com/wiki/NetDuke32), the NetDuke32 forum thread (https://forums.duke4.net/topic/11826-netduke32-enhanced-duke3d-netplay/), the Dukebot wiki (https://dukenukem.fandom.com/wiki/Dukebot), and the NetDuke32 source (voidpoint.io).
+
+
+---
+
+## Measured constants (M1, `bot_physics` on Atomic E1L1, BotSim validated against the engine)
+
+BotSim one-step validation (E1L1, 3 bots, 1800 ticks): 6339 samples, 98.5% exact, 100% within 16 units / 1<<8 z.
+
+| Quantity | Value | Notes |
+|---|---|---|
+| Max input velocity (world space) | 2880 | `MAXVEL` 90 rotated by `mulscale9`; old bot capped at 2560 |
+| Run top speed | 194 units/tick (5820 u/s) | Atomic CON friction 0xCFD0; ~90% after 9 ticks |
+| Crouch speed | ~99 units/tick | |
+| Standing jump | peak eye rise 63<<8, airtime 20 ticks | needs > 56<<8 headroom |
+| Max jumpable ledge | ~83<<8 | jump peak + 20<<8 clipmove step tolerance |
+| Running jump | ~3500 units horizontal | flat ground |
+| Fall damage | 64<<8: 0, 128<<8: 0, 256<<8: 13, 512<<8: 23, 1024<<8: 45 | `BotNav_FallModel` |
+| Jetpack climb | ~9<<8 per tick (272<<8 in 30 ticks) | 1 fuel per tick |
+| Headroom | stand 44<<8, crouch 22<<8 | clipmove ceildist 4<<8 vs eye |
+| Step-up | < 20<<8 standing, ~0 crouched, < 13<<8 wading | clipmove flordist vs eye |

@@ -1,0 +1,39 @@
+//-------------------------------------------------------------------------
+/*
+Copyright (C) 2026 - NewDuke3DBot contributors
+
+This file is part of NetDuke32.
+
+NetDuke32 is free software; you can redistribute it and/or
+modify it under the terms of the GNU General Public License version 2
+as published by the Free Software Foundation.
+*/
+//-------------------------------------------------------------------------
+
+// Bot debugging and automated test harness.
+//
+// Nothing here may influence game state: it only observes. It is safe to
+// use in netgames, but output is local to the machine running it.
+//
+// Console commands:
+//   bot_navtest <ticks> [file]   run <ticks> game ticks, write a JSON report, quit
+//   bot_simtest <0|1>            compare BotSim one-step predictions with the engine
+//   bot_trace <player> [file]    write a per-tick CSV trace of a player (-1 = off)
+//   bot_stats                    print current bot metrics to the console
+
+#ifndef BOT_DEBUG_H
+#define BOT_DEBUG_H
+
+#include "compat.h"
+
+extern int32_t bot_debug;
+extern int32_t bot_turbo;
+
+void BotDebug_RegisterCommands(void);
+void BotDebug_MapLoaded(void);
+void BotDebug_PrePlayerInput(int playerNum);
+void BotDebug_PostPlayerInput(int playerNum);
+void BotDebug_EndTick(void);
+void BotDebug_AddThinkTime(int playerNum, uint64_t perfTicks);
+
+#endif

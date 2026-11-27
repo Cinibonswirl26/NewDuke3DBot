@@ -1,0 +1,562 @@
+//-------------------------------------------------------------------------
+/*
+Copyright (C) 2026 - NewDuke3DBot contributors
+
+This file is part of NetDuke32.
+
+NetDuke32 is free software; you can redistribute it and/or
+modify it under the terms of the GNU General Public License version 2
+as published by the Free Software Foundation.
+*/
+//-------------------------------------------------------------------------
+
+#include "duke3d.h"
+#include "osd.h"
+#include "timer.h"
+#include "bot_debug.h"
+#include "bot_sim.h"
+#include "bot_nav.h"
+
+int32_t bot_debug;
+int32_t bot_turbo;
+
+// ---- Per-bot metrics ------------------------------------------------------
+
+typedef struct
+{
+    int64_t  distance;          // XY units travelled while alive (teleports excluded).
+    int32_t  aliveTicks;
+    int32_t  stuckSeconds;      // 1-second windows with < 256 units of progress.
+    int32_t  deaths;
+    int32_t  fallDeaths;
+    uint64_t thinkTicks;        // Performance-counter ticks spent in DukeBot_GetInput.
+    int32_t  thinkCalls;
+    vec3_t   lastPos;
+    vec3_t   windowPos;
+    int32_t  windowTicks;
+    uint8_t  wasDead;
+} BotMetrics_t;
+
+static BotMetrics_t botMetrics[MAXPLAYERS];
+
+// ---- Sim validation -------------------------------------------------------
+
+typedef struct
+{
+    int64_t  samples, exact, skipped;
+    int64_t  sumErrXY, sumErrZ;
+    int32_t  maxErrXY, maxErrZ;
+    int64_t  within16;          // samples with xy err <= 16 and z err <= 256
+    int64_t  byMode[4][2];      // [ground, air, water, jetpack][samples, within16]
+} SimStats_t;
+
+static int32_t     simTestOn;
+static SimStats_t  simStats;
+static BotSimState simPredicted[MAXPLAYERS];
+static uint8_t     simValid[MAXPLAYERS];
+
+// ---- Nav test / trace -----------------------------------------------------
+
+static int32_t navTestTicks = -1;   // -1 = off.
+static int32_t navTestElapsed;
+static char    navTestFile[BMAX_PATH] = "bot_navtest.json";
+
+static int32_t traceplayer = -1;
+static FILE   *traceFile;
+
+static void BotDebug_MeasurePhysics(int playerNum);
+
+static void BotDebug_ResetMetrics(void)
+{
+    Bmemset(botMetrics, 0, sizeof(botMetrics));
+    Bmemset(&simStats, 0, sizeof(simStats));
+    Bmemset(simValid, 0, sizeof(simValid));
+
+    for (int ALL_PLAYERS(i))
+    {
+        if (g_player[i].ps == NULL)
+            continue;
+        botMetrics[i].lastPos   = g_player[i].ps->pos;
+        botMetrics[i].windowPos = g_player[i].ps->pos;
+    }
+}
+
+void BotDebug_MapLoaded(void)
+{
+    BotDebug_ResetMetrics();
+    navTestElapsed = 0;
+}
+
+static int BotDebug_SimMode(BotSimState const *st)
+{
+    if (st->jetpack_on)
+        return 3;
+    if (st->lastLotag == ST_2_UNDERWATER)
+        return 2;
+    return st->on_ground ? 0 : 1;
+}
+
+void BotDebug_PrePlayerInput(int playerNum)
+{
+    if (!simTestOn)
+        return;
+
+    auto const p = g_player[playerNum].ps;
+    simValid[playerNum] = 0;
+
+    if (p->dead_flag || sprite[p->i].extra <= 0 || p->newowner >= 0 || p->transporter_hold || p->fist_incs || ud.pause_on)
+    {
+        simStats.skipped++;
+        return;
+    }
+
+    BotSimState st;
+    BotSim_FromPlayer(playerNum, &st);
+
+    BotSimInput in;
+    in.fvel = g_player[playerNum].inputBits->fvel;
+    in.svel = g_player[playerNum].inputBits->svel;
+    in.bits = g_player[playerNum].inputBits->bits;
+
+    BotSim_Step(&st, &in);
+
+    simPredicted[playerNum] = st;
+    simValid[playerNum]     = 1;
+}
+
+void BotDebug_PostPlayerInput(int playerNum)
+{
+    if (!simTestOn || !simValid[playerNum])
+        return;
+
+    auto const p = g_player[playerNum].ps;
+    auto const pr = &simPredicted[playerNum];
+
+    // Weapon halts (kicking, tripbombs) and on_warping_sector are not modelled.
+    if (p->knee_incs > 0 || p->access_incs > 0 || p->on_warping_sector)
+    {
+        simStats.skipped++;
+        return;
+    }
+
+    int32_t const errXY = ksqrt((uint32_t)((p->pos.x - pr->pos.x) * (p->pos.x - pr->pos.x) + (p->pos.y - pr->pos.y) * (p->pos.y - pr->pos.y)));
+    int32_t const errZ  = klabs(p->pos.z - pr->pos.z);
+    int const     mode  = BotDebug_SimMode(pr);
+    bool const    good  = (errXY <= 16 && errZ <= 256);
+
+    simStats.samples++;
+    simStats.sumErrXY += errXY;
+    simStats.sumErrZ += errZ;
+    simStats.maxErrXY = max(simStats.maxErrXY, errXY);
+    simStats.maxErrZ  = max(simStats.maxErrZ, errZ);
+    simStats.byMode[mode][0]++;
+
+    if (errXY == 0 && errZ == 0)
+        simStats.exact++;
+
+    if (good)
+    {
+        simStats.within16++;
+        simStats.byMode[mode][1]++;
+    }
+    else if (bot_debug >= 2)
+    {
+        OSD_Printf("simtest: p%d mode %d errXY %d errZ %d (sect %d, lotag %d)\n", playerNum, mode, errXY, errZ, p->cursectnum,
+                   p->cursectnum >= 0 ? sector[p->cursectnum].lotag : -1);
+    }
+}
+
+void BotDebug_AddThinkTime(int playerNum, uint64_t perfTicks)
+{
+    botMetrics[playerNum].thinkTicks += perfTicks;
+    botMetrics[playerNum].thinkCalls++;
+}
+
+static void BotDebug_UpdateMetrics(void)
+{
+    for (int ALL_PLAYERS(i))
+    {
+        auto const p = g_player[i].ps;
+        auto m = &botMetrics[i];
+
+        if (p == NULL)
+            continue;
+
+        bool const dead = (p->dead_flag != 0);
+
+        if (dead)
+        {
+            if (!m->wasDead)
+            {
+                m->deaths++;
+                if (p->falling_counter > 9)
+                    m->fallDeaths++;
+            }
+            m->wasDead     = 1;
+            m->lastPos     = p->pos;
+            m->windowPos   = p->pos;
+            m->windowTicks = 0;
+            continue;
+        }
+
+        if (m->wasDead)
+        {
+            m->wasDead   = 0;
+            m->lastPos   = p->pos;
+            m->windowPos = p->pos;
+        }
+
+        m->aliveTicks++;
+
+        int32_t const step = ldist(&m->lastPos, &p->pos);
+        if (step < 2048) // Bigger jumps are teleports/respawns.
+            m->distance += step;
+        m->lastPos = p->pos;
+
+        if (++m->windowTicks >= REALGAMETICSPERSEC)
+        {
+            if (ldist(&m->windowPos, &p->pos) < 256)
+                m->stuckSeconds++;
+            m->windowPos   = p->pos;
+            m->windowTicks = 0;
+        }
+    }
+}
+
+static void BotDebug_WriteTrace(void)
+{
+    if (traceplayer < 0 || traceFile == NULL || traceplayer >= ud.multimode)
+        return;
+
+    auto const p  = g_player[traceplayer].ps;
+    auto const in = g_player[traceplayer].inputBits;
+
+    fprintf(traceFile, "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%d,%d,%d,%d\n", gameTick, p->pos.x, p->pos.y, p->pos.z, p->cursectnum, p->vel.x, p->vel.y,
+            p->vel.z, in->fvel, in->svel, in->bits, p->on_ground, p->jetpack_on, p->falling_counter, (int)sprite[p->i].extra);
+}
+
+static void BotDebug_WriteReport(char const *fileName)
+{
+    FILE *f = Bfopen(fileName, "w");
+    if (f == NULL)
+    {
+        OSD_Printf("bot_navtest: could not open %s\n", fileName);
+        return;
+    }
+
+    auto const mapInfo = &g_mapInfo[ud.volume_number * MAXLEVELS + ud.level_number];
+    uint64_t const freq = max<uint64_t>(timerGetPerformanceFrequency(), 1);
+
+    fprintf(f, "{\n");
+    fprintf(f, "  \"map\": \"%s\",\n", (mapInfo->filename != NULL) ? mapInfo->filename : currentboardfilename);
+    fprintf(f, "  \"ticks\": %d,\n", navTestElapsed);
+    fprintf(f, "  \"numsectors\": %d,\n  \"numwalls\": %d,\n", numsectors, numwalls);
+
+    BotNav_WriteReportJSON(f);
+
+    fprintf(f, "  \"simtest\": {\"samples\": %" PRId64 ", \"exact\": %" PRId64 ", \"within16\": %" PRId64 ", \"skipped\": %" PRId64
+               ", \"meanErrXY\": %" PRId64 ", \"meanErrZ\": %" PRId64 ", \"maxErrXY\": %d, \"maxErrZ\": %d, \"modes\": [",
+            simStats.samples, simStats.exact, simStats.within16, simStats.skipped, simStats.samples ? simStats.sumErrXY / simStats.samples : 0,
+            simStats.samples ? simStats.sumErrZ / simStats.samples : 0, simStats.maxErrXY, simStats.maxErrZ);
+    for (int i = 0; i < 4; i++)
+        fprintf(f, "%s[%" PRId64 ", %" PRId64 "]", i ? ", " : "", simStats.byMode[i][0], simStats.byMode[i][1]);
+    fprintf(f, "]},\n");
+
+    fprintf(f, "  \"bots\": [\n");
+    bool first = true;
+    for (int ALL_PLAYERS(i))
+    {
+        if (!g_player[i].isBot)
+            continue;
+
+        auto const m = &botMetrics[i];
+        auto const p = g_player[i].ps;
+        int64_t const usPerThink = m->thinkCalls ? (int64_t)(m->thinkTicks * 1000000 / freq) / m->thinkCalls : 0;
+
+        fprintf(f, "%s    {\"player\": %d, \"name\": \"%s\", \"distance\": %" PRId64 ", \"aliveTicks\": %d, \"stuckSeconds\": %d, \"deaths\": %d, "
+                   "\"fallDeaths\": %d, \"frags\": %d, \"usPerThink\": %" PRId64 "",
+                first ? "" : ",\n", i, g_player[i].user_name, m->distance, m->aliveTicks, m->stuckSeconds, m->deaths, m->fallDeaths,
+                p->frag - p->fraggedself, usPerThink);
+        BotNav_WriteBotJSON(f, i);
+        fprintf(f, "}");
+        first = false;
+    }
+    fprintf(f, "\n  ]\n}\n");
+    Bfclose(f);
+
+    OSD_Printf("bot_navtest: wrote %s\n", fileName);
+}
+
+void BotDebug_EndTick(void)
+{
+    if (ud.pause_on)
+        return;
+
+    BotDebug_UpdateMetrics();
+    BotDebug_WriteTrace();
+
+    if (navTestTicks >= 0)
+    {
+        if (navTestElapsed == 1 && bot_debug)
+            BotDebug_MeasurePhysics(myconnectindex);
+
+        if (++navTestElapsed >= navTestTicks)
+        {
+            BotDebug_WriteReport(navTestFile);
+            navTestTicks = -1;
+            if (traceFile)
+            {
+                Bfclose(traceFile);
+                traceFile = NULL;
+            }
+            Net_SendQuit();
+        }
+    }
+}
+
+// ---- Console commands -----------------------------------------------------
+
+static int osdcmd_bot_navtest(osdcmdptr_t parm)
+{
+    if (parm->numparms < 1)
+        return OSDCMD_SHOWHELP;
+
+    navTestTicks   = Batol(parm->parms[0]);
+    navTestElapsed = 0;
+
+    if (parm->numparms >= 2)
+        Bstrncpyz(navTestFile, parm->parms[1], sizeof(navTestFile));
+
+    simTestOn = 1;
+    BotDebug_ResetMetrics();
+    OSD_Printf("bot_navtest: running %d ticks, report -> %s\n", navTestTicks, navTestFile);
+    return OSDCMD_OK;
+}
+
+static int osdcmd_bot_simtest(osdcmdptr_t parm)
+{
+    if (parm->numparms < 1)
+        return OSDCMD_SHOWHELP;
+
+    simTestOn = Batol(parm->parms[0]);
+    Bmemset(&simStats, 0, sizeof(simStats));
+    return OSDCMD_OK;
+}
+
+static int osdcmd_bot_trace(osdcmdptr_t parm)
+{
+    if (parm->numparms < 1)
+        return OSDCMD_SHOWHELP;
+
+    if (traceFile)
+    {
+        Bfclose(traceFile);
+        traceFile = NULL;
+    }
+
+    traceplayer = Batol(parm->parms[0]);
+    if (traceplayer < 0)
+        return OSDCMD_OK;
+
+    char const *fileName = (parm->numparms >= 2) ? parm->parms[1] : "bot_trace.csv";
+    traceFile = Bfopen(fileName, "w");
+    if (traceFile)
+        fprintf(traceFile, "tick,x,y,z,sect,velx,vely,velz,fvel,svel,bits,on_ground,jetpack_on,falling_counter,health\n");
+    return OSDCMD_OK;
+}
+
+static int osdcmd_bot_stats(osdcmdptr_t UNUSED(parm))
+{
+    UNREFERENCED_CONST_PARAMETER(parm);
+    uint64_t const freq = max<uint64_t>(timerGetPerformanceFrequency(), 1);
+
+    BotNav_PrintStats();
+
+    for (int ALL_PLAYERS(i))
+    {
+        if (!g_player[i].isBot)
+            continue;
+        auto const m = &botMetrics[i];
+        OSD_Printf("bot %d %s: dist %" PRId64 " stuck %ds deaths %d think %" PRId64 "us\n", i, g_player[i].user_name, m->distance, m->stuckSeconds,
+                   m->deaths, m->thinkCalls ? (int64_t)(m->thinkTicks * 1000000 / freq) / m->thinkCalls : 0);
+    }
+
+    if (simStats.samples)
+        OSD_Printf("simtest: %" PRId64 " samples, %" PRId64 " within tolerance, %" PRId64 " exact\n", simStats.samples, simStats.within16, simStats.exact);
+
+    return OSDCMD_OK;
+}
+
+// Measure movement physics with BotSim from a player's current position
+// (stand somewhere open and flat). Results feed the nav constants.
+static void BotDebug_MeasurePhysics(int playerNum)
+{
+    BotSimState base;
+    BotSim_FromPlayer(playerNum, &base);
+    base.vel = { 0, 0, 0 };
+    base.on_ground = 1;
+    base.jetpack_on = 0;
+    base.jumping_counter = 0;
+    base.jumping_toggle = 0;
+    base.hard_landing = 0;
+    base.falling_counter = 0;
+    base.steroids = 0;
+    base.shrunk = 0;
+    base.runspeed = g_playerFriction;
+
+    // Find an open, flat, tall spot: the nav node with the longest free run.
+    int32_t bestNode = -1, bestRun = 0, bestAng = 0;
+    for (int32_t i = 0; i < g_nav.numNodes; i += 7)
+    {
+        auto const n = &g_nav.nodes[i];
+        if (n->pos.z - n->ceilz < (160 << 8) || n->spacing < NAV_GRID * 2 || (n->flags & (NNF_WATER | NNF_UNDERWATER)))
+            continue;
+        for (int32_t a = 0; a < 2048; a += 256)
+        {
+            vec3_t pos = { n->pos.x, n->pos.y, n->pos.z - NAV_EYE_STAND };
+            int16_t sect = n->sect;
+            clipmove(&pos, &sect, sintable[(a + 512) & 2047] << 13, sintable[a & 2047] << 13, PLAYER_WALLDIST, PMINHEIGHT, PLAYER_STEP_HEIGHT, CLIPMASK0);
+            int32_t const run = ldist(&pos, &n->pos);
+            int32_t const fz  = (sect >= 0) ? getflorzofslope(sect, pos.x, pos.y) : 0;
+            if (sect >= 0 && klabs(fz - n->pos.z) < 256 && run > bestRun)
+                bestRun = run, bestNode = i, bestAng = a;
+        }
+    }
+
+    if (bestNode >= 0)
+    {
+        auto const n = &g_nav.nodes[bestNode];
+        base.pos  = { n->pos.x, n->pos.y, n->pos.z - NAV_EYE_STAND };
+        base.sect = n->sect;
+        OSD_Printf("physics: measuring at node %d (sector %d), %d units of open floor\n", bestNode, n->sect, bestRun);
+    }
+
+    int32_t const ang = bestAng;
+    int32_t const dirX = sintable[(ang + 512) & 2047], dirY = sintable[ang & 2047];
+
+    auto runInput = [&](uint32_t bits) {
+        BotSimInput in;
+        in.fvel = mulscale14(2880, dirX);
+        in.svel = mulscale14(2880, dirY);
+        in.bits = bits;
+        return in;
+    };
+
+    // 1. Run acceleration and top speed.
+    {
+        BotSimState st = base;
+        int32_t ticksTo90 = -1, lastStep = 0;
+        for (int t = 0; t < 40; t++)
+        {
+            vec3_t const old = st.pos;
+            BotSimInput in = runInput(0);
+            BotSim_Step(&st, &in);
+            lastStep = max(lastStep, ksqrt((uint32_t)((st.pos.x - old.x) * (st.pos.x - old.x) + (st.pos.y - old.y) * (st.pos.y - old.y))));
+            if (ticksTo90 < 0 && lastStep * 10 >= 176 * 9)
+                ticksTo90 = t + 1;
+        }
+        OSD_Printf("physics: run top speed %d units/tick (%d u/s), ~90%% after %d ticks\n", lastStep, lastStep * REALGAMETICSPERSEC, ticksTo90);
+    }
+
+    // 2. Crouch speed.
+    {
+        BotSimState st = base;
+        int32_t lastStep = 0;
+        for (int t = 0; t < 40; t++)
+        {
+            vec3_t const old = st.pos;
+            BotSimInput in = runInput(BIT(SK_CROUCH));
+            BotSim_Step(&st, &in);
+            if (t > 10)
+                lastStep = ksqrt((uint32_t)((st.pos.x - old.x) * (st.pos.x - old.x) + (st.pos.y - old.y) * (st.pos.y - old.y)));
+        }
+        OSD_Printf("physics: crouch speed %d units/tick\n", lastStep);
+    }
+
+    // 3. Standing jump: peak eye rise and airtime.
+    {
+        BotSimState st = base;
+        int32_t const z0 = st.pos.z;
+        int32_t peak = 0, air = 0;
+        for (int t = 0; t < 60; t++)
+        {
+            BotSimInput in = { 0, 0, (uint32_t)(t < 30 ? BIT(SK_JUMP) : 0) };
+            BotSim_Step(&st, &in);
+            peak = max(peak, z0 - st.pos.z);
+            if (!st.on_ground)
+                air = t + 1;
+            else if (t > 2)
+                break;
+        }
+        OSD_Printf("physics: standing jump peak eye rise %d (%d<<8), airtime %d ticks\n", peak, peak >> 8, air);
+    }
+
+    // 4. Running jump: horizontal distance from takeoff to landing (flat ground).
+    {
+        BotSimState st = base;
+        for (int t = 0; t < 30; t++)
+        {
+            BotSimInput in = runInput(0);
+            BotSim_Step(&st, &in);
+        }
+        vec3_t const takeoff = st.pos;
+        int32_t air = 0;
+        for (int t = 0; t < 60; t++)
+        {
+            BotSimInput in = runInput(BIT(SK_JUMP));
+            BotSim_Step(&st, &in);
+            if (!st.on_ground)
+                air = t + 1;
+            else if (t > 2)
+                break;
+        }
+        OSD_Printf("physics: running jump covers %d units in %d ticks\n", ldist(&takeoff, &st.pos), air);
+    }
+
+    // 5. Fall model.
+    for (int32_t h = 64; h <= 1024; h <<= 1)
+    {
+        int32_t ticks, damage;
+        BotNav_FallModel(h << 8, &ticks, &damage);
+        OSD_Printf("physics: drop %4d<<8 -> %d ticks, damage %d\n", h, ticks, damage);
+    }
+
+    // 6. Jetpack: climb rate and takeoff.
+    {
+        BotSimState st = base;
+        st.jetpack_fuel = 1600;
+        BotSim_ToggleJetpack(&st);
+        int32_t const z0 = st.pos.z;
+        for (int t = 0; t < 30; t++)
+        {
+            BotSimInput in = { 0, 0, (uint32_t)BIT(SK_JUMP) };
+            BotSim_Step(&st, &in);
+        }
+        OSD_Printf("physics: jetpack climbs %d (%d<<8) in 30 ticks, fuel left %d\n", z0 - st.pos.z, (z0 - st.pos.z) >> 8, st.jetpack_fuel);
+    }
+}
+
+static int osdcmd_bot_physics(osdcmdptr_t parm)
+{
+    int const pnum = (parm->numparms >= 1) ? Batol(parm->parms[0]) : myconnectindex;
+    if ((unsigned)pnum >= (unsigned)ud.multimode || g_player[pnum].ps == NULL)
+        return OSDCMD_SHOWHELP;
+    BotDebug_MeasurePhysics(pnum);
+    return OSDCMD_OK;
+}
+
+void BotDebug_RegisterCommands(void)
+{
+    OSD_RegisterFunction("bot_physics", "bot_physics [player]: measure jump/run/fall/jetpack physics with BotSim from a player's position", osdcmd_bot_physics);
+    static osdcvardata_t cvar_bot_debug = { "bot_debug", "bot_debug: bot debug output level (0-3)", (void *)&bot_debug, CVAR_INT, 0, 3 };
+    OSD_RegisterCvar(&cvar_bot_debug, osdcmd_cvar_set);
+    static osdcvardata_t cvar_bot_turbo = { "bot_turbo", "bot_turbo: offline only, extra game ticks per frame for fast headless tests", (void *)&bot_turbo, CVAR_INT, 0, 64 };
+    OSD_RegisterCvar(&cvar_bot_turbo, osdcmd_cvar_set);
+
+    OSD_RegisterFunction("bot_navtest", "bot_navtest <ticks> [file]: run ticks, write JSON bot report, then quit", osdcmd_bot_navtest);
+    OSD_RegisterFunction("bot_simtest", "bot_simtest <0|1>: validate BotSim against the engine each tick", osdcmd_bot_simtest);
+    OSD_RegisterFunction("bot_trace", "bot_trace <player|-1> [file]: write a per-tick CSV trace of a player", osdcmd_bot_trace);
+    OSD_RegisterFunction("bot_stats", "bot_stats: print bot navigation metrics", osdcmd_bot_stats);
+
+    BotNav_RegisterCommands();
+}

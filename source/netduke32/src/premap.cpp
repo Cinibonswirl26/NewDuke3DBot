@@ -1867,6 +1867,8 @@ int G_EnterLevel(int g)
     clearfifo();
     G_ClearGametypeStats();
     DukeBot_ResetAll();
+    BotNav_BuildForMap();
+    BotDebug_MapLoaded();
 
     Net_WaitForPlayers();
 

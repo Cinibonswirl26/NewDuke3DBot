@@ -1538,6 +1538,7 @@ static int osdcmd_inittimer(const osdfuncparm_t *parm)
 int registerosdcommands(void)
 {
     FX_InitCvars();
+    BotDebug_RegisterCommands();
 
     unsigned int i;
 

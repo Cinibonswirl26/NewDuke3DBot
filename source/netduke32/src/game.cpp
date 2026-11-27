@@ -2039,6 +2039,8 @@ static void G_DrawOverheadMap(int cposx, int cposy, int czoom, short cang)
                          (sprite[g_player[p].ps->i].cstat&2)>>1,windowxy1.x,windowxy1.y,windowxy2.x,windowxy2.y);
         }
     }
+
+    BotNav_DrawOverhead(cposx, cposy, xvect, yvect, xvect2, yvect2);
 }
 
 ////////// TINT ACCUMULATOR //////////
@@ -8961,6 +8963,10 @@ MAIN_LOOP_RESTART:
 
     do // main loop
     {
+        // Headless bot testing: run the simulation faster than real time. Offline only.
+        if (bot_turbo > 0 && numplayers < 2)
+            totalclock += TICSPERFRAME * bot_turbo;
+
         if (gameHandleEvents() && quitevent)
         {
             // JBF
@@ -9661,7 +9667,11 @@ static int G_DoMoveThings(void)
     {
         auto newInputs = &g_tickData[GAMETICK_CURRENT].playerInput[i];
         if (g_player[i].isBot)
+        {
+            uint64_t const thinkStart = timerGetPerformanceCounter();
             DukeBot_GetInput(i, newInputs);
+            BotDebug_AddThinkTime(i, timerGetPerformanceCounter() - thinkStart);
+        }
 
         *g_player[i].inputBits = *newInputs;
         Net_CheckPlayerQuit(i);
@@ -9715,7 +9725,9 @@ static int G_DoMoveThings(void)
         P_HandleSharedKeys(i);
         if (ud.pause_on == 0)
         {
+            BotDebug_PrePlayerInput(i);
             P_ProcessInput(i);
+            BotDebug_PostPlayerInput(i);
             P_CheckSectors(i);
         }
     }
@@ -9735,6 +9747,8 @@ static int G_DoMoveThings(void)
         G_AnimateWalls();
         A_MoveCyclers();
     }
+
+    BotDebug_EndTick();
 
 #if 0//POLYMER
     //polymer invalidate

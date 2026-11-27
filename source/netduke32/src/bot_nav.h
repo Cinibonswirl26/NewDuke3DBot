@@ -1,0 +1,135 @@
+//-------------------------------------------------------------------------
+/*
+Copyright (C) 2026 - NewDuke3DBot contributors
+
+This file is part of NetDuke32.
+
+NetDuke32 is free software; you can redistribute it and/or
+modify it under the terms of the GNU General Public License version 2
+as published by the Free Software Foundation.
+*/
+//-------------------------------------------------------------------------
+
+// Bot navigation graph.
+//
+// Built once per map load, deterministically, on every peer: only map data
+// is read, iteration order is fixed, and all math is integer. Nodes are
+// floor sample points (about 128 units apart, plus extra samples inside
+// doorways); links are typed moves between nearby nodes, each proven with
+// the engine's own clipmove / getzrange (walks) or with BotSim (jumps).
+
+#ifndef BOT_NAV_H
+#define BOT_NAV_H
+
+#include "compat.h"
+#include "build.h"
+#include <stdio.h>
+
+#define NAV_GRID            128
+#define NAV_LINK_RADIUS     200
+#define NAV_PORTAL_LINK_RADIUS 288   // Doorway samples may link across thin sectors.
+#define NAV_EYE_STAND       (40 << 8)  // PLAYER_ZOFF_NORMAL
+#define NAV_EYE_CROUCH      (18 << 8)  // Crouch equilibrium (40 - 2 * 11).
+#define NAV_EYE_WADE        (17 << 8)  // ST1 water equilibrium.
+#define NAV_EYE_SWIM        (16 << 8)
+#define NAV_RUNSPEED        194        // Units per tick at full run (measured with bot_physics, Atomic CON friction 0xCFD0).
+#define NAV_COST_SCALE      4          // Link cost units per game tick.
+
+enum NavNodeFlags
+{
+    NNF_CROUCH     = 1 << 0,   // Only fits when crouching.
+    NNF_WATER      = 1 << 1,   // ST1 (wading / above-water) sector.
+    NNF_UNDERWATER = 1 << 2,   // ST2 sector.
+    NNF_HAZARD     = 1 << 3,   // Damaging floor (slime, plasma, hurtrail).
+    NNF_PORTAL     = 1 << 4,   // Extra sample placed next to a red wall.
+    NNF_DOOR       = 1 << 5,   // Inside a door sector.
+    NNF_LIFT       = 1 << 6,   // Inside an elevator / platform sector.
+    NNF_SPAWN      = 1 << 7,   // Nearest node to a player spawn point.
+    NNF_TELEPORTER = 1 << 8,   // Standing here triggers an SE7 teleporter pad.
+};
+
+enum NavLinkType
+{
+    NL_WALK = 0,
+    NL_CROUCH,
+    NL_DROP,       // Walk off a ledge.
+    NL_JUMP,       // Jump up onto a ledge (proven with BotSim).
+    NL_SWIM,
+    NL_DIVE,       // ST1 -> ST2 through an SE7 water warp (crouch).
+    NL_SURFACE,    // ST2 -> ST1 through an SE7 water warp (jump).
+    NL_TELEPORT,   // SE7 teleporter.
+    NL_RIDE,       // Elevator / platform.
+    NL_JETPACK,
+    NL_NUMTYPES
+};
+
+enum NavLinkFlags
+{
+    NLF_DOOR    = 1 << 0,   // Crosses door sector link.sect; must be open (press Use).
+    NLF_LOCKED  = 1 << 1,   // Door needs a key or switch.
+    NLF_DAMAGE  = 1 << 2,   // Costs health (fall damage / hazard floor).
+    NLF_LIFT    = 1 << 3,   // Crosses lift sector link.sect; must be at our height.
+    NLF_PRESSJUMP   = 1 << 4,   // Hold jump to trigger (surface, jump-up transport).
+    NLF_PRESSCROUCH = 1 << 5,   // Hold crouch to trigger (dive).
+};
+
+typedef struct
+{
+    vec3_t   pos;           // x, y, floor z.
+    int32_t  ceilz;
+    int32_t  firstLink;
+    int16_t  sect;
+    uint16_t flags;
+    uint16_t numLinks;
+    int32_t  component;     // Strongly connected component id (static links).
+    uint16_t spacing;       // Sampling grid spacing used in this node's sector.
+} NavNode_t;
+
+typedef struct
+{
+    int32_t  to;
+    uint16_t cost;          // NAV_COST_SCALE units per tick of travel time.
+    uint8_t  type;
+    uint8_t  flags;
+    int16_t  sect;          // Door / lift sector for NLF_DOOR / NLF_LIFT, else -1.
+    int16_t  damage;        // Expected health loss.
+} NavLink_t;
+
+typedef struct
+{
+    NavNode_t *nodes;
+    NavLink_t *links;
+    int32_t    numNodes, numLinks;
+    int32_t    maxNodes, maxLinks;
+    int32_t   *sectFirstNode;   // Nodes are stored grouped by sector.
+    int32_t   *sectNumNodes;
+    int32_t    linkTypeCount[NL_NUMTYPES];
+    int32_t    buildMs;
+    int32_t    numItems, numItemsReachable;
+    int32_t    numSpawns, numSpawnsReachable;
+    int32_t    mainComponent, mainComponentSize;
+    uint8_t    built;
+} NavGraph_t;
+
+extern NavGraph_t g_nav;
+extern int32_t    bot_nav_show;
+
+void    BotNav_RegisterCommands(void);
+void    BotNav_BuildForMap(void);
+void    BotNav_Free(void);
+void    BotNav_PrintStats(void);
+void    BotNav_WriteReportJSON(FILE *f);
+void    BotNav_WriteBotJSON(FILE *f, int playerNum);
+void    BotNav_DrawOverhead(int32_t cposx, int32_t cposy, int32_t xvect, int32_t yvect, int32_t xvect2, int32_t yvect2);
+
+// Nearest node to a point (floor or eye height) in or around a sector.
+// Returns -1 if nothing is within maxDist.
+int32_t BotNav_NearestNode(vec3_t const *pos, int16_t sect, int32_t maxDist);
+
+// Fall model shared with the path planner: ticks spent falling and the
+// expected damage (BOTSIM_DEATH_DAMAGE if lethal) for a drop of dropZ units.
+void    BotNav_FallModel(int32_t dropZ, int32_t *ticks, int32_t *damage);
+
+bool    BotNav_IsPickup(int picnum);
+
+#endif
