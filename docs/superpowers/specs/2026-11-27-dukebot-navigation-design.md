@@ -1,0 +1,168 @@
+# DukeBot Navigation Design (Phase 1)
+
+Status: approved 2026-11-27. This is the living design doc; measured constants are filled in as milestones land.
+
+## Context
+
+Goal: a Duke Nukem 3D Atomic Edition deathmatch opponent running in **NetDuke32**. This phase is **navigation only**; combat comes later.
+What you chose:
+- **Nav goals (all four):** use the whole map (elevators, doors, water, teleporters, jumps, jetpack), smart item routes, human-like movement, and any map with no hand-placed waypoints.
+- **Code home:** fork NetDuke32 with its git history into `cinibonswirl26/NewDuke3DBot` and build on top.
+- **Design:** a nav graph sampled from the engine's collision code, with typed links, A* routing and path following.
+- **Testing:** you upload your own Atomic `DUKE3D.GRP` to this session for automated runs, and you playtest on your PC.
+
+### What exists today (verified in the source)
+- Source: `https://voidpoint.io/StrikerTheHedgefox/eduke32-csrefactor.git`, branch `netduke32_main` (HEAD `a1113aa`, 2026-11-09). The game code is in `source/netduke32/src/`. Build with `make netduke32`. License is GPL-2.0, which our code inherits.
+- The existing bot, `source/netduke32/src/dukebot.cpp` (1215 lines, by StrikerTheHedgefox), descends from Ken Silverman's 1996 bot:
+  - **Pathing** (`DukeBot_GetNextWallForPath`, line 313): an unweighted BFS over sectors that steers to the midpoint of the next red (passable) wall. Height checks happen only at the wall midpoint, against a fixed `72<<8`. There are no costs, jump planning, drop/fall-damage handling or switch and key logic.
+  - **Unsticking** (lines 981–1061): random jump, crouch, Use and kick after collisions, and drops the goal after 32 bumps.
+  - **Item choice** (`DukeBot_GetSpriteScore`, line 141): a fixed score table using straight-line distance, plus the CON hook `EVENT_BOTGETSPRITESCORE`, which must be kept.
+  - **Combat** (lines 796–864, plus the `fdmatrix` fight distances and projectile dodging) stays as it is for now.
+- **Hook points:**
+  - Bots are created in `game.cpp:8542-8558`.
+  - Per-map reset is at `premap.cpp:1869` (`DukeBot_ResetAll`).
+  - Per-tick input is at `game.cpp:9663`: `DukeBot_GetInput(i, &g_tickData[GAMETICK_CURRENT].playerInput[i])`.
+  - Bots are started with `-q<N> -a`.
+- **Hard constraint: determinism.** NetDuke32 is lockstep, and bot input is computed **inside the game tick on every peer** (`net_shared.cpp:2482` shows a server-side attempt that was abandoned because it desynced). So every bot computation must:
+  - use only synchronized game state;
+  - use integer math only (no floats in decision paths);
+  - draw random numbers from per-bot seeded `seed_krand(&bot->rand)`, never `krand()` or `rand()`;
+  - iterate in a fixed order;
+  - never budget work by wall-clock time. Search time-slicing counts **node expansions**, not milliseconds.
+
+---
+
+## Research summary: bot navigation best practices that apply here
+
+| Practice | Source / prior art | How we use it |
+|---|---|---|
+| Precomputed area graph with **typed reachabilities** (walk, jump, drop, swim, teleport, elevator…) | Quake III AAS (van Waveren, *The Quake III Arena Bot*, 2001); UT99 `ReachSpec` flags | The core of our nav graph: each link has a type, a cost and requirements. |
+| **Off-mesh links** for jumps and drops, validated by simulation | Recast/Detour off-mesh connections | Jump, gap-jump and jetpack links are proven by a side-effect-free physics replica. |
+| **Hierarchical search** (areas, then cells) | HPA* (Botea et al. 2004) | Coarse A* over sectors and portals, refined at cell level. Keeps the per-tick cost low on all peers. |
+| **Path smoothing** (string-pulling, funnel) | "Simple Stupid Funnel"; Detour straight path | Removes the robotic wall-midpoint zig-zag. Needed for human-like movement. |
+| **Steering and arrival** with lookahead, plus local avoidance | Reynolds steering behaviors | Smooth turning, slowing down near ledges, run-up before gap jumps. |
+| **Stuck detection, edge penalties and replanning** | Standard in all production bots | Replaces random flailing. A link that fails gets a temporary cost penalty. |
+| **Utility-based goal selection** using *path cost* | Modern FPS bots (e.g. Q3 fuzzy logic item weights) | Item value ÷ (travel time + respawn wait), using real routes instead of straight-line distance. |
+| Learned links from human play (optional, later) | Eraser / Reaper bot node-dropping | Record human jetpack and trick-jump traces to add links. |
+
+Rejected: **Recast as a library.** It uses floating point (a lockstep risk), and it fits Build's sector-over-sector rooms (SE7/TROR), moving sectors and sprite bridges badly. **Keeping the sector BFS** can't deliver human-like movement or fine platforming.
+
+---
+
+## Duke3D mechanics reference (refreshed against the engine source)
+
+All values are engine units. `<<8` means the value is ×256 in Z. These must be **confirmed by measurement in M1**.
+- **Tick rate:** game logic runs at 30 ticks/s (`REALGAMETICSPERSEC`, `duke3d.h:257`).
+- **Player size and steps:**
+  - eye height `PHEIGHT 38<<8`;
+  - floor offset `PLAYER_ZOFF_NORMAL 40<<8`;
+  - free step-up `PLAYER_STEP_HEIGHT 20<<8` (`player.h:10-17`);
+  - crouch lowers by `11<<8`;
+  - clip radius about 164 (`clipmove(..., 164, ...)` in dukebot).
+- **Jump** (`player.cpp:3547-3590`):
+  - needs headroom of more than `56<<8`;
+  - `jumping_counter` adds 180 per tick up to 1280;
+  - gravity is `g_spriteGravity` (176) + 80 per tick, capped at 6144.
+  - My simulation of that code: **peak ≈ 63<<8, airtime ≈ 20 ticks**. Treat this as an estimate to confirm in M1.
+  - In ST1 water, a jump is cut off past 768.
+- **Fall damage:** `falling_counter` counts ticks with `vel.z > 2400`. Above 9 it does damage (`falling_counter - rand&3`), and above 62 it kills (`player.cpp:3456-3470`). Drop links get a cost from the damage, and lethal drops are banned. Landing in ST1 water is safe.
+- **Jetpack** (`P_DoJetpack`, `player.cpp:2904`):
+  - takeoff rises `jetpack_on<<7` per tick for 11 ticks;
+  - the Jump key climbs 2048 per tick (512 when shrunk), and Crouch descends;
+  - fuel is 1600, using 1 per tick, which is about 53 s (`player.cpp:1766`);
+  - the existing bot reserves 106.
+  - The jetpack opens up 3D routes: ledges, rooftops and the tops of pits.
+- **Water:** sectors are ST1 (above water) and ST2 (underwater), linked by SE7 "warping" sectors (dive and surface). `airleft` runs down underwater, and the scuba gear (`GET_SCUBA`) extends it. Crouching swims down and jumping swims up.
+- **Doors and elevators** (sector lotags, `ST_*`): 15 warp elevator, 16/17 platforms, 18/19 elevators, 20 ceiling door, 21 floor door, 22 split door, 23 swinging, 25 sliding, 26 split star, 28 drop floor, 29 teeth, 30 rotate-rise bridge. The flag `lotag & 16384` means locked. Doors are opened with Use (SK_OPEN). They animate (`GetAnimationGoal`), and SE10 closes them automatically.
+- **Puzzles and switches** (`sector.cpp`):
+  - `P_ActivateSwitch` (1232), `G_OperateActivators(lotag)` (1115), `G_OperateMasterSwitches` (1192), `G_OperateForceFields` (1203), `G_OperateSectors` (648) and `P_CheckSectors` (3333).
+  - Switches (walls or sprites) with lotag L drive the ACTIVATOR, MASTERSWITCH and TOUCHPLATE sprites with lotag L, which in turn operate sectors.
+  - ACCESSSWITCH plus the keycard palette gates locked doors.
+  - SE13 explosive walls and cracks need an explosion, so they are deferred to the combat phase.
+- **Transport:** SE7 teleporters (paired by lotag/hitag), SE23 one-way, SE17 warp elevators, SE6/14 subways, SE30 trains, SE24 conveyors and SE0 rotating sectors.
+- **Hazards:** damaging floors (slime, lava, plasma; `P_CheckTouchDamage`, `player.cpp:2832`); protective boots (`GET_BOOTS`) negate them. Also crushers and moving sectors.
+- **Geometry gotchas:** sloped floors, sector-over-sector faked with SE7, TROR (SE40/41/`yax_*`), floor-sprite bridges (`spritebridge`), blocking wall sprites, and masked blocking walls (`CSTAT_WALL_BLOCK`). Sampling with `getzrange` and `clipmove` handles most of these for free.
+- **DM items:** weapons, ammo, health (cola, sixpak, atomic), armor, medkit, steroids, jetpack, scuba, boots, holoduke and heat sensor. Items respawn (respawn timing constants to be confirmed in `gamedef.cpp:5295` and the actor code). `RESPAWNMARKERGREEN` sprites signal an imminent respawn.
+
+---
+
+## Architecture
+
+New module directory `source/netduke32/src/bot/`, with all code in integer math:
+
+| File | Responsibility |
+|---|---|
+| `botsim.cpp/.h` | A side-effect-free replica of the player movement physics (horizontal accel/friction, gravity, jump, jetpack, water, `clipmove`/`getzrange`). Used to validate links and plan jumps. It makes no sounds, fires no events and changes no sprites. |
+| `botnav_build.cpp/.h` | Builds the graph at map load: grid-samples each sector's floor (about 128 spacing, plus extra samples along every red-wall portal and on sprite bridges and TROR layers). Classifies each node as stand, crouch-only, water, hazard or ledge. |
+| `botnav_links.cpp` | Link generation and typing. **Static links:** WALK, STEP, CROUCH, DROP(cost=damage), JUMP_UP, GAP_JUMP, SWIM, DIVE/SURFACE. **Conditional links:** TELEPORT, ELEVATOR, DOOR, LOCKED(key), SWITCH_GATED(lotag), JETPACK(fuel). Each jump-type link is proven with `botsim`. |
+| `botnav_world.cpp` | Per-tick dynamic state, read from synced sector and sprite state: whether doors are open, elevator positions, locked flags, which switch drives which sector, and which items are available. Updates link costs and availability without a rebuild. |
+| `botnav_path.cpp` | Hierarchical A*: an area (sector and portal) level, then a cell level. Time-sliced by node-expansion budget, with cached paths and failed-link penalties. Returns a typed path that includes subgoals such as "press switch S" or "get the blue key". |
+| `botnav_follow.cpp` | Turns a path into `input_t`. Covers string-pulling, a lookahead point, turn-rate limits, slowing at ledges, run-up and jump timing, elevator wait/ride, and Use at doors and switches. Also stuck detection, then replanning, then recovery moves. |
+| `botgoals.cpp` | Utility goal selection: item need × value ÷ (path cost + estimated respawn wait). Bots know where items spawn but learn respawn timing only from what they observe (fair knowledge). Also roam, hunt the last-seen position, and personality weights. Keeps `EVENT_BOTGETSPRITESCORE`. |
+| `botdebug.cpp` | OSD cvars and commands (`bot_nav_show`, `bot_path_show`, `bot_goto`, `bot_stats`, `bot_navtest`). Draws the graph and paths on the 2D automap. Writes a trace/metrics dump to JSON. |
+
+**Changes to existing code:**
+- `dukebot.cpp`: delete `DukeBot_GetNextWallForPath` and the bump-and-flail block. `DukeBot_GetInput` becomes an orchestrator: pick a goal, request a path, follow it, then let the existing combat code adjust aim and fire.
+- `DukeBotAI_t` in `dukebot.h`: add path and goal state.
+- `premap.cpp`: build the nav graph next to `DukeBot_ResetAll` at map load.
+- Build files (`GNUmakefile`/`Common.mak` and the MSVC project): add the new sources.
+- `.gitignore`: add `*.grp`, `*.GRP`, `*.zip` and test output.
+
+**Interface left for the combat phase:** follow takes a "movement request" (go to point, hold position, strafe around point, keep distance), so combat can steer the bot later without touching navigation.
+
+**Performance budget** (all peers run every bot):
+- under 0.3 ms per tick for 8 bots;
+- graph build under 1 s per official map;
+- memory under 8 MB.
+`bot_stats` measures all three.
+
+---
+
+## Milestones (each ends with a commit and push to `ccr-86567447-6r9gz7`)
+
+- **M0. Setup:**
+  - Import NetDuke32 history (`git remote add upstream …`, fetch `netduke32_main`, and base our branch on it). Push. *Risk:* EDuke32's history is large (hundreds of MB). If GitHub rejects it, fall back to a history-trimmed import and tell you.
+  - Install `libsdl2-dev` and its dependencies, then `make netduke32`.
+  - Get a headless run working with `xvfb-run` and your GRP.
+  - Commit the design doc to `docs/superpowers/specs/2026-11-27-dukebot-navigation-design.md` (this plan, expanded).
+- **M1. Instruments and physics truth:**
+  - Build the debug overlay and the trace recorder.
+  - Write `botsim` and check it against real engine traces: jump height and distance, standing and running gap-jump distance, run speed, fall-damage thresholds, jetpack climb rate and fuel, swim speed. Record the measured constants in the design doc.
+- **M2. Nav graph (static):**
+  - Node sampling plus WALK/STEP/CROUCH/DROP/JUMP_UP/GAP_JUMP links.
+  - An overlay to inspect the result.
+  - A per-map report: node and link counts, and the percentage of item spawns and player spawns reachable from each other.
+- **M3. Routing and following:**
+  - A*, smoothing, steering and stuck recovery. Replaces the old BFS.
+  - Bots roam to random goals and items on every E1–E4 map.
+- **M4. Dynamic world:** doors, elevators and platforms (wait and ride), teleporters, water (dive, surface, air), hazards and boots.
+- **M5. Puzzles:** links gated by switches, activators and masterswitches, plus keycard dependencies. A path that is blocked turns into sub-goals: go press switch S, or get the key, then continue.
+- **M6. Jetpack and advanced platforming:**
+  - 3D fly links with fuel cost; the bot picks up and uses the jetpack for shortcuts and high ledges.
+  - Run-up gap jumps and crouch-jumps into vents.
+- **M7. Smart item routes and human feel:**
+  - Utility goals using path cost and respawn memory, so bots control power weapons and atomic health.
+  - Turn-rate limits, natural look direction and per-bot personality seeds.
+- **M8. Hardening:**
+  - Determinism tests and 2-player loopback netgame sync with bots.
+  - A sweep over user maps (you supply map packs).
+  - Profiling, and cleanup of `BOT_DEBUG` logs.
+
+**Out of scope for this phase:** combat improvements (aim, weapon choice, tactics), and SE13 breakable walls, which need explosives.
+
+---
+
+## Verification
+
+1. **Build:** `make netduke32` succeeds on Linux here, and the code stays MinGW/MSVC-compatible for your Windows playtests.
+2. **Headless nav test:** run `xvfb-run ./netduke32 -nosetup -map E1L1.MAP -q8 -a +bot_navtest 9000 out.json` (5 minutes of game time) on every Atomic map. The test fails if any metric drops below its threshold:
+   - item spawns reachable (≥ 95% of the non-secret ones);
+   - goals reached divided by goals attempted;
+   - stuck events per bot-minute (target < 0.5);
+   - average path time compared with the straight-line estimate;
+   - per-tick ms.
+3. **Synthetic scenario maps:** small `.map` files generated by a Python script, each testing one mechanic: step, max jump ledge, gap jump, vent crouch, lethal vs safe drop, water dive, jetpack tower, switch door, keycard door, elevator, teleporter. Each has a pass/fail "bot reaches marker within N ticks" test.
+4. **Determinism:** the same map and seed run twice give an identical hash of bot trajectories. A 2-instance netgame over loopback with bots runs 10 minutes without NetDuke32 sync errors (`sync.cpp`).
+5. **Playtest checklist for you** on Windows: watch with `bot_path_show 1`, follow bots, and note anything that looks dumb or robotic.
+
+Sources used in the research: the NetDuke32 wiki (https://wiki.eduke32.com/wiki/NetDuke32), the NetDuke32 forum thread (https://forums.duke4.net/topic/11826-netduke32-enhanced-duke3d-netplay/), the Dukebot wiki (https://dukenukem.fandom.com/wiki/Dukebot), and the NetDuke32 source (voidpoint.io).

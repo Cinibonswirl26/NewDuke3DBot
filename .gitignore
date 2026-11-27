@@ -89,3 +89,11 @@ project.xcworkspace/
 /source/voidwrap/sdk/
 /source/discordrpc/obj_linux
 /source/discordrpc/obj_win
+
+# NewDuke3DBot
+/netduke32
+*.grp
+*.GRP
+*.rar
+/botrun/
+/tools/bottest/out/
