@@ -58,6 +58,8 @@ typedef struct
     int32_t detourSwitch;  // Switch we are going to press (-1 = none)...
     int16_t detourSect;    // ...to unlock this sector...
     int32_t detourUntil;   // ...giving up at this tick.
+    int16_t giveUpSect;    // Locked sector whose switch we failed to use...
+    int32_t giveUpUntil;   // ...avoided until this tick.
 
     vec3_t  safePos;  // Last position where we stood on safe ground.
     int32_t safeTick;
@@ -69,7 +71,25 @@ typedef struct
 
     // Statistics.
     int32_t plans, plansFailed, stuckEvents, goalsReached, goalsFailed;
+
+    int32_t lastCallTick;  // Last tick MoveTo ran (combat skips it).
+
+    // Debug only (bot_debug STUCK lines); never read by decisions.
+    int32_t lastGap, lastGapTick;
+    vec2_t  posRing[8];
+    uint8_t dbgCtx;  // Set by dukebot before MoveTo: see BOTPATH_CTX_*.
+    uint8_t dbgPrevCtx;
+    int32_t dbgPrevFvel, dbgPrevSvel;
+    int32_t dbgUses, dbgUseVetoes;
 } BotPath_t;
+
+#define BOTPATH_CTX_COMBAT  1  // Fighting near the item we head for.
+#define BOTPATH_CTX_STRAFE  2
+#define BOTPATH_CTX_DODGE   4
+#define BOTPATH_CTX_SEE     8
+#define BOTPATH_CTX_LEDGE   16  // Ledge guard changed our velocity.
+#define BOTPATH_CTX_ITEM    32
+#define BOTPATH_CTX_ROAM    64
 
 typedef struct
 {

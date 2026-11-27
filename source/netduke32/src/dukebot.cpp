@@ -605,6 +605,9 @@ void DukeBot_GetInput(int snum, input_t *syn)
             }
         }
 
+        botPaths[snum].dbgCtx = (fightingNearItem ? BOTPATH_CTX_COMBAT : 0) | (seePlayer ? BOTPATH_CTX_SEE : 0) | (gItemSpr ? BOTPATH_CTX_ITEM : 0)
+                                | (roaming ? BOTPATH_CTX_ROAM : 0) | ((moveFlags & BOT_MOVE_STRAFE) ? BOTPATH_CTX_STRAFE : 0);
+
         BotMove_t mv;
         BotPath_MoveTo(snum, &goal, goalSect, &mv);
 
@@ -755,8 +758,15 @@ void DukeBot_GetInput(int snum, input_t *syn)
     {
         bool const unplanned = combatMove || dodging || (moveFlags & BOT_MOVE_STRAFE) || !p->on_ground;
         int32_t    fvel = syn->fvel, svel = syn->svel;
-        if (BotPath_LedgeGuard(snum, &fvel, &svel, !unplanned))
+        bool const guarded = BotPath_LedgeGuard(snum, &fvel, &svel, !unplanned);
+        if (guarded)
             syn->fvel = fvel, syn->svel = svel;
+
+        // Debug context for the next STUCK line (observation only).
+        auto const bp  = &botPaths[snum];
+        bp->dbgPrevCtx = (dodging ? BOTPATH_CTX_DODGE : 0) | (guarded ? BOTPATH_CTX_LEDGE : 0) | ((moveFlags & BOT_MOVE_STRAFE) ? BOTPATH_CTX_STRAFE : 0)
+                         | (combatMove ? BOTPATH_CTX_COMBAT : 0);
+        bp->dbgPrevFvel = syn->fvel, bp->dbgPrevSvel = syn->svel;
     }
 
     // Cap velocity at what a running human can do.

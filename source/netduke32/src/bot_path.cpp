@@ -171,14 +171,35 @@ static inline int32_t AStar_Heuristic(int32_t node, vec3_t const *goal)
 
 #define BOTPATH_LOCKED_PENALTY (20 * REALGAMETICSPERSEC * NAV_COST_SCALE)
 
-// Locked and shut. A locked door that something else opened is passable.
+// Use reverses a door that is moving (G_OperateSectors toggles lotag bit
+// 0x8000, which is set while the door is opening or open). Pressing it again
+// while the door opens would shut it in our face: only press when it is not
+// already on its way open.
+static bool Path_DoorOpening(int16_t sect)
+{
+    if ((unsigned)sect >= (unsigned)numsectors)
+        return false;
+    bool const moving = GetAnimationGoal(sect, SECTANIM_CEILING) != -1 || GetAnimationGoal(sect, SECTANIM_FLOOR) != -1;
+    return (sector[sect].lotag & 0x8000) && moving;
+}
+
+// Locked and shut, or a remote door that is shut: needs a switch. A locked
+// door that something else opened is passable.
 static inline bool Path_SectorLockedShut(int16_t sect)
 {
-    if ((unsigned)sect >= (unsigned)numsectors || !(sector[sect].lotag & 16384))
+    if ((unsigned)sect >= (unsigned)numsectors)
         return false;
+    bool const    locked     = (sector[sect].lotag & 16384) != 0;
     int32_t const lotag      = sector[sect].lotag & 0x3fff;
     bool const    heightDoor = (lotag == ST_20_CEILING_DOOR || lotag == ST_21_FLOOR_DOOR || lotag == ST_22_SPLITTING_DOOR || lotag == ST_29_TEETH_DOOR);
-    return !heightDoor || (sector[sect].floorz - sector[sect].ceilingz) < (44 << 8);
+    bool const    shut       = (sector[sect].floorz - sector[sect].ceilingz) < (44 << 8);
+
+    if (locked)
+        return !heightDoor || shut;
+    if (!BotNav_IsRemoteDoor(sect))
+        return false;
+    // Remote door: shut and not already on its way open.
+    return heightDoor ? (shut && !Path_DoorOpening(sect)) : !(sector[sect].lotag & 0x8000);
 }
 
 static inline bool Path_StillLocked(NavLink_t const *l)
@@ -186,17 +207,94 @@ static inline bool Path_StillLocked(NavLink_t const *l)
     return (l->flags & NLF_LOCKED) && Path_SectorLockedShut(l->sect);
 }
 
+// Extra planning cost for a link that needs a switch first. Remote doors'
+// switches are usually right next to them.
+static inline int32_t Path_LockedPenalty(NavLink_t const *l)
+{
+    if (!Path_StillLocked(l))
+        return 0;
+    return BotNav_IsRemoteDoor(l->sect) ? BOTPATH_LOCKED_PENALTY / 4 : BOTPATH_LOCKED_PENALTY;
+}
+
 static int32_t astarFuel;  // Jetpack fuel of the bot we are planning for.
+
+static BotPath_t const *astarBot;  // Bot we are planning for (NULL: no per-bot state).
 
 static bool Path_LinkUsable(NavLink_t const *l)
 {
     if (l->type == NL_JETPACK)
         return astarFuel >= l->damage + NAV_JETPACK_RESERVE;
 
-    // Locked doors/lifts are usable if we know which switch unlocks them.
+    // Locked doors/lifts are usable if we know which switch unlocks them, but
+    // not on the way to that switch (no detours inside detours: the card for
+    // a door must not be fetched through that door), and not where this bot
+    // recently gave up on the switch.
     if (Path_StillLocked(l))
+    {
+        if (astarBot && (astarBot->detourSwitch >= 0 || (astarBot->giveUpSect == l->sect && gameTick < astarBot->giveUpUntil)))
+            return false;
         return BotNav_UnlockSwitch(l->sect) >= 0;
+    }
     return true;
+}
+
+// ---- Shared link failure memory -------------------------------------------
+// Links where bots got stuck get more expensive for every bot; getting
+// through makes them cheaper again. All inputs are synchronized game state,
+// so every peer keeps the same counts.
+
+#define BOTPATH_FAIL_PENALTY (4 * REALGAMETICSPERSEC * NAV_COST_SCALE)
+#define BOTPATH_FAIL_MAX     12
+
+static uint8_t *linkFail;
+static int32_t  linkFailCap;
+static uint32_t linkFailGen;
+
+static void Path_LinkFailReserve(void)
+{
+    if (linkFailGen == g_nav.generation && linkFail)
+        return;
+    linkFailGen = g_nav.generation;
+    if (g_nav.numLinks > linkFailCap)
+    {
+        linkFailCap = g_nav.numLinks;
+        linkFail    = (uint8_t *)Xrealloc(linkFail, linkFailCap);
+    }
+    if (linkFail)
+        Bmemset(linkFail, 0, linkFailCap);
+}
+
+static int32_t Path_FindLink(int32_t from, int32_t to)
+{
+    if ((unsigned)from >= (unsigned)g_nav.numNodes)
+        return -1;
+    auto const n = &g_nav.nodes[from];
+    for (int32_t li = n->firstLink, le = li + n->numLinks; li < le; li++)
+        if (g_nav.links[li].to == to)
+            return li;
+    return -1;
+}
+
+static void Path_LinkFailed(int32_t from, int32_t to)
+{
+    Path_LinkFailReserve();
+    int32_t const li = Path_FindLink(from, to);
+    if (li >= 0 && linkFail[li] < BOTPATH_FAIL_MAX)
+        linkFail[li]++;
+}
+
+static void Path_LinkSucceeded(int32_t from, int32_t to)
+{
+    if (linkFailGen != g_nav.generation || !linkFail)
+        return;
+    int32_t const li = Path_FindLink(from, to);
+    if (li >= 0 && linkFail[li] > 0)
+        linkFail[li]--;
+}
+
+static inline int32_t Path_FailPenalty(int32_t li)
+{
+    return (linkFailGen == g_nav.generation && linkFail) ? linkFail[li] * BOTPATH_FAIL_PENALTY : 0;
 }
 
 static int32_t Path_BadPenalty(BotPath_t const *bp, int32_t from, int32_t to)
@@ -216,6 +314,7 @@ static int32_t AStar_Search(BotPath_t const *bp, int32_t start, int32_t goalNode
         // Which player is this for? (bp points into botPaths.)
         int32_t const pn = bp ? (int32_t)(bp - botPaths) : -1;
         astarFuel        = (pn >= 0 && g_player[pn].ps) ? g_player[pn].ps->inv_amount[GET_JETPACK] : 0;
+        astarBot         = bp;
     }
 
     if (++astarGen >= 0x7fffffff)
@@ -269,7 +368,7 @@ static int32_t AStar_Search(BotPath_t const *bp, int32_t start, int32_t goalNode
             if (astarStamp[to] == closedStamp || !Path_LinkUsable(link))
                 continue;
 
-            int32_t const g = astarG[cur] + link->cost + (bp ? Path_BadPenalty(bp, cur, to) : 0) + (Path_StillLocked(link) ? BOTPATH_LOCKED_PENALTY : 0);
+            int32_t const g = astarG[cur] + link->cost + (bp ? Path_BadPenalty(bp, cur, to) : 0) + Path_LockedPenalty(link) + Path_FailPenalty(li);
 
             if (astarStamp[to] != openStamp || g < astarG[to])
             {
@@ -293,7 +392,7 @@ static int32_t Path_BotNode(int playerNum)
         return -1;
     vec3_t pos = p->pos;
     pos.z += NAV_EYE_STAND;  // Approximate floor.
-    return BotNav_NearestNode(&pos, p->cursectnum, 1024);
+    return BotNav_NearestNodeEx(&pos, p->cursectnum, 1024, p->on_ground != 0);
 }
 
 bool BotPath_Plan(int playerNum, vec3_t const *goal, int16_t goalSect)
@@ -388,6 +487,7 @@ bool BotPath_CostField(int playerNum, int32_t maxExpand)
 
     AStar_Reserve();
     astarFuel = g_player[playerNum].ps->inv_amount[GET_JETPACK];
+    astarBot  = &botPaths[playerNum];
     if (++astarGen >= 0x7fffffff)
     {
         Bmemset(astarStamp, 0, astarCap * sizeof(uint32_t));
@@ -419,7 +519,7 @@ bool BotPath_CostField(int playerNum, int32_t maxExpand)
             int32_t const to   = link->to;
             if (astarStamp[to] == closedStamp || !Path_LinkUsable(link))
                 continue;
-            int32_t const g = astarG[cur] + link->cost + Path_BadPenalty(bp, cur, to) + (Path_StillLocked(link) ? BOTPATH_LOCKED_PENALTY : 0);
+            int32_t const g = astarG[cur] + link->cost + Path_BadPenalty(bp, cur, to) + Path_LockedPenalty(link) + Path_FailPenalty(li);
             if (astarStamp[to] != openStamp || g < astarG[to])
             {
                 astarStamp[to] = openStamp;
@@ -496,15 +596,71 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
 
 void BotPath_MoveTo(int playerNum, vec3_t const *goal, int16_t goalSect, BotMove_t *out)
 {
+    {
+        auto const bp = &botPaths[playerNum];
+        auto const p  = g_player[playerNum].ps;
+
+        // Not following the path for a while (fighting): time spent away is
+        // not a lack of progress, so restart the stuck timer.
+        if (gameTick - bp->lastCallTick > 4)
+        {
+            bp->progressTick = gameTick;
+            bp->progressDist = INT32_MAX;
+        }
+
+        // Debug bookkeeping for STUCK lines only.
+        if (gameTick - bp->lastCallTick > 1)
+            bp->lastGap = gameTick - bp->lastCallTick, bp->lastGapTick = gameTick;
+        bp->lastCallTick = gameTick;
+        if ((gameTick & 7) == 0)
+            bp->posRing[(gameTick >> 3) & 7] = { p->pos.x, p->pos.y };
+    }
+
     BotPath_MoveToChecked(playerNum, goal, goalSect, out);
 
     if (out->bits & BIT(SK_OPEN))
     {
         auto const    p     = g_player[playerNum].ps;
         int32_t const angle = (out->faceAngle >= 0) ? out->faceAngle : fix16_to_int(p->q16ang);
+        botPaths[playerNum].dbgUses++;
         if (!Path_SafeToUse(p, angle) || !Path_SafeToUse(p, fix16_to_int(p->q16ang)))
+        {
             out->bits &= ~BIT(SK_OPEN);
+            botPaths[playerNum].dbgUseVetoes++;
+        }
     }
+}
+
+// The switch to press for a locked / remote sector. For remote doors, any
+// switch or touchplate with the activator's lotag works: take the cheapest to
+// reach (switches in index order, so ties break the same on every peer).
+static int32_t Path_PickUnlockSwitch(int playerNum, int16_t sect)
+{
+    int32_t const fallback = BotNav_UnlockSwitch(sect);
+    int32_t const lotag    = BotNav_RemoteLotag(sect);
+    if (!lotag)
+        return fallback;
+
+    int32_t candidates = 0;
+    for (int32_t i = 0; i < g_nav.numSwitches; i++)
+        candidates += (g_nav.switches[i].lotag == lotag && !g_nav.switches[i].keyBit && g_nav.switches[i].standNode >= 0);
+    if (candidates < 2)
+        return fallback;
+
+    // Bounded: at most 3 short searches (think-time budget).
+    int32_t best = -1, bestCost = INT32_MAX, tried = 0;
+    for (int32_t i = 0; i < g_nav.numSwitches && tried < 3; i++)
+    {
+        auto const sw = &g_nav.switches[i];
+        if (sw->lotag != lotag || sw->keyBit || sw->standNode < 0)
+            continue;
+        tried++;
+        auto const    n    = &g_nav.nodes[sw->standNode];
+        int32_t const cost = BotPath_EstimateCost(playerNum, &n->pos, n->sect, 4000);
+        if (cost >= 0 && cost < bestCost)
+            bestCost = cost, best = i;
+    }
+    return (best >= 0) ? best : fallback;
 }
 
 static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goalSect, BotMove_t *out)
@@ -518,6 +674,12 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
 
         if (!Path_SectorLockedShut(bp->detourSect) || gameTick > bp->detourUntil)
         {
+            if (gameTick > bp->detourUntil)
+            {
+                // Gave up: treat that sector as impassable for a while.
+                bp->giveUpSect  = bp->detourSect;
+                bp->giveUpUntil = gameTick + 60 * REALGAMETICSPERSEC;
+            }
             bp->detourSwitch = -1;  // Unlocked (or gave up): back to the real goal.
             bp->valid        = 0;
         }
@@ -540,6 +702,22 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
 
             auto const    stand = &g_nav.nodes[sw->standNode];
             int32_t const d     = Path_Dist2D(stand->pos.x - p->pos.x, stand->pos.y - p->pos.y);
+
+            if (sw->touch && d < 256)
+            {
+                // Touchplate: step into its sector and stay on the floor there.
+                int16_t const tsect = sprite[sw->spriteNum].sectnum;
+                Bmemset(out, 0, sizeof(BotMove_t));
+                out->faceAngle = -1;
+                if (p->cursectnum != tsect)
+                {
+                    int32_t const td = max(Path_Dist2D(sw->pos.x - p->pos.x, sw->pos.y - p->pos.y), 1);
+                    out->fvel        = ((sw->pos.x - p->pos.x) * BOTPATH_MAXINPUT) / td;
+                    out->svel        = ((sw->pos.y - p->pos.y) * BOTPATH_MAXINPUT) / td;
+                }
+                bp->progressTick = gameTick;
+                return;
+            }
 
             if (d < 96)
             {
@@ -571,8 +749,8 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
         auto const wp = &bp->wp[bp->cur];
         if ((wp->linkFlags & NLF_LOCKED) && Path_SectorLockedShut(wp->linkSect))
         {
-            int32_t const sw = BotNav_UnlockSwitch(wp->linkSect);
-            if (sw >= 0 && bp->detourUntil < gameTick - 10 * REALGAMETICSPERSEC)
+            int32_t const sw = (bp->detourUntil < gameTick - 10 * REALGAMETICSPERSEC) ? Path_PickUnlockSwitch(playerNum, wp->linkSect) : -1;
+            if (sw >= 0)
             {
                 bp->detourSwitch = sw;
                 bp->detourSect   = wp->linkSect;
@@ -669,6 +847,7 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
 
         bp->cur++;
         advanced = true;
+        Path_LinkSucceeded(bp->wp[bp->cur - 1].node, bp->wp[bp->cur].node);
         wp       = &bp->wp[bp->cur];
         target   = g_nav.nodes[wp->node].pos;
         dist     = Path_Dist2D(target.x - p->pos.x, target.y - p->pos.y);
@@ -721,6 +900,48 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
             auto const n = &g_nav.nodes[wp->node];
             OSD_Printf("STUCK p%d pos %d %d %d sect %d -> wp %d/%d node %d (%d %d %d sect %d) type %d flags %d lsect %d dist %d\n", playerNum, p->pos.x, p->pos.y,
                        p->pos.z, p->cursectnum, bp->cur, bp->len, wp->node, n->pos.x, n->pos.y, n->pos.z, n->sect, wp->linkType, wp->linkFlags, wp->linkSect, dist);
+            {
+                vec2_t const  old   = bp->posRing[((gameTick >> 3) + 3) & 7];  // About 40 ticks ago.
+                int32_t const moved = Path_Dist2D(p->pos.x - old.x, p->pos.y - old.y);
+                int32_t       near  = INT32_MAX, nearP = -1;
+                for (int32_t ALL_PLAYERS(j))
+                    if (j != playerNum && g_player[j].ps->i >= 0 && sprite[g_player[j].ps->i].extra > 0)
+                    {
+                        int32_t const d = Path_Dist2D(g_player[j].ps->pos.x - p->pos.x, g_player[j].ps->pos.y - p->pos.y);
+                        if (d < near)
+                            near = d, nearP = j;
+                    }
+                auto const s = &sector[max<int16_t>(p->cursectnum, 0)];
+                OSD_Printf("STUCKX p%d moved %d gap %d gapago %d near %d(p%d) ctx %d pin %d %d vel %d %d gnd %d slo %d shi %d dz %d lastwp %d partial %d plannedago %d\n",
+                           playerNum, moved, bp->lastGap, gameTick - bp->lastGapTick, near, nearP, bp->dbgPrevCtx | bp->dbgCtx, bp->dbgPrevFvel, bp->dbgPrevSvel,
+                           p->vel.x >> 8, p->vel.y >> 8, p->on_ground, s->lotag, s->hitag, (n->pos.z - floorZ) >> 8, lastWaypoint, bp->partial,
+                           gameTick - bp->planTick);
+                // What is in the way: hitscan towards the waypoint at knee and chest height.
+                for (int32_t h = 0; h < 2; h++)
+                {
+                    int32_t const ang = getangle(n->pos.x - p->pos.x, n->pos.y - p->pos.y);
+                    vec3_t const  src = { p->pos.x, p->pos.y, p->pos.z + NAV_EYE_STAND - (h ? (36 << 8) : (16 << 8)) };
+                    hitdata_t     hit;
+                    hitscan(&src, p->cursectnum, sintable[(ang + 512) & 2047], sintable[ang & 2047], 0, &hit, CLIPMASK1);
+                    int32_t const hd = Path_Dist2D(hit.x - p->pos.x, hit.y - p->pos.y);
+                    if (hit.sprite >= 0)
+                        OSD_Printf("STUCKH p%d h%d dist %d sprite %d pic %d cstat %d sect %d\n", playerNum, h, hd, hit.sprite, sprite[hit.sprite].picnum,
+                                   sprite[hit.sprite].cstat, sprite[hit.sprite].sectnum);
+                    else if (hit.wall >= 0)
+                        OSD_Printf("STUCKH p%d h%d dist %d wall %d cstat %d next %d hsect %d\n", playerNum, h, hd, hit.wall, wall[hit.wall].cstat, wall[hit.wall].nextsector,
+                                   hit.sect);
+                    else
+                        OSD_Printf("STUCKH p%d h%d dist %d none hsect %d\n", playerNum, h, hd, hit.sect);
+                }
+                if ((unsigned)wp->linkSect < (unsigned)numsectors)
+                {
+                    auto const ls = &sector[wp->linkSect];
+                    OSD_Printf("STUCKL p%d lsect %d lo %d hi %d gap %d anim %d %d uses %d vetoes %d ang %d face %d\n", playerNum, wp->linkSect, ls->lotag, ls->hitag,
+                               (ls->floorz - ls->ceilingz) >> 8, GetAnimationGoal(wp->linkSect, SECTANIM_CEILING) != -1,
+                               GetAnimationGoal(wp->linkSect, SECTANIM_FLOOR) != -1, bp->dbgUses, bp->dbgUseVetoes, fix16_to_int(p->q16ang), out->faceAngle);
+                }
+                bp->dbgUses = bp->dbgUseVetoes = 0;
+            }
             if (bot_debug >= 2)
                 for (int32_t k = max(bp->cur - 3, 0); k < min(bp->cur + 2, bp->len); k++)
                 {
@@ -730,7 +951,10 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
                 }
         }
         if (bp->cur > 0)
+        {
             Path_MarkBad(bp, bp->wp[bp->cur - 1].node, bp->wp[bp->cur].node);
+            Path_LinkFailed(bp->wp[bp->cur - 1].node, bp->wp[bp->cur].node);
+        }
         bp->valid        = 0;
         bp->jumpHold     = 8;  // Hop: frees us from small snags.
         bp->progressTick = gameTick;
@@ -762,10 +986,15 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
             {
                 auto const    from     = &g_nav.nodes[bp->wp[max(bp->cur - 1, 0)].node];
                 int32_t const fromDist = Path_Dist2D(from->pos.x - p->pos.x, from->pos.y - p->pos.y);
-                if (p->on_ground && fromDist < 128 && p->jumping_counter == 0)
+                // Jump from the proven take-off point, or when stalled below
+                // the ledge after arriving some other way (pushed, skipped).
+                bool const stalled = gameTick - bp->progressTick > 8 && dist < 384;
+                if (p->on_ground && (fromDist < 128 || stalled) && p->jumping_counter == 0 && bp->jumpHold <= 0)
                     bp->jumpHold = 10;
-                // Jumping into a vent: tuck in after take-off.
-                if ((g_nav.nodes[wp->node].flags & NNF_CROUCH) && !p->on_ground)
+                // Jumping into a vent: tuck in 4 ticks after take-off, as the
+                // link was proven (Nav_TestJump); jumping_counter grows by 180
+                // per tick. Crouching sooner kills the jump.
+                if ((g_nav.nodes[wp->node].flags & NNF_CROUCH) && !p->on_ground && (p->jumping_counter > 4 * 180 || p->jumping_counter == 0))
                     out->bits |= BIT(SK_CROUCH);
                 break;
             }
@@ -837,15 +1066,20 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
     // a fresh key press, so we never hold it on consecutive ticks.
     if ((wp->linkFlags & NLF_DOOR) && Path_DoorClosed(wp->linkSect) && dist < 768)
     {
-        if (bp->useCooldown <= 0)
+        if (Path_DoorOpening(wp->linkSect))
+            bp->progressTick = gameTick;  // Waiting for it to open is not being stuck.
+        else if (bp->useCooldown <= 0)
         {
             out->bits |= BIT(SK_OPEN);
             bp->useCooldown = 8;
         }
     }
-    else if ((wp->linkFlags & NLF_DOOR) && dist < 512 && gameTick - bp->progressTick > 10 && bp->useCooldown <= 0)
+    else if ((wp->linkFlags & NLF_DOOR) && dist < 512 && gameTick - bp->progressTick > 10 && bp->useCooldown <= 0
+             && (!(sector[wp->linkSect].lotag & 0x8000) || gameTick - bp->progressTick > 2 * REALGAMETICSPERSEC))
     {
-        // Wall-moving doors (swinging / sliding) do not change height: just try Use when stalled.
+        // Wall-moving doors (swinging / sliding) do not change height: try Use
+        // when stalled, but not while one is already opening (bit 0x8000),
+        // which would reverse it.
         out->bits |= BIT(SK_OPEN);
         bp->useCooldown = 15;
     }
@@ -899,7 +1133,8 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
         if (tagSect >= 0)
         {
             int32_t const lotag = sector[tagSect].lotag & 0x3fff;
-            usable              = (lotag >= ST_9_SLIDING_ST_DOOR && lotag <= ST_31_TWO_WAY_TRAIN) && !(sector[tagSect].lotag & 16384);
+            usable              = (lotag >= ST_9_SLIDING_ST_DOOR && lotag <= ST_31_TWO_WAY_TRAIN) && !(sector[tagSect].lotag & 16384)
+                     && !Path_DoorOpening(tagSect) && (!(sector[tagSect].lotag & 0x8000) || gameTick - bp->progressTick > 2 * REALGAMETICSPERSEC);
         }
 
         if (usable)

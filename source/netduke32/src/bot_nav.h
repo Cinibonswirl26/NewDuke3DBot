@@ -109,6 +109,7 @@ typedef struct
     int16_t lotag;
     int16_t wallNum, spriteNum;
     uint8_t keyBit;  // Access switch: ud.got_access bit needed (1 blue, 2 red, 4 yellow), else 0.
+    uint8_t touch;   // TOUCHPLATE: fires when we stand in its sector, no Use.
 } NavSwitch_t;
 
 typedef struct
@@ -130,7 +131,10 @@ typedef struct
     NavSwitch_t *switches;
     int32_t      numSwitches;
     int16_t     *sectUnlockSwitch;  // Per sector: switch that toggles its lock, or -1.
+    uint8_t     *sectRemote;        // Per sector: door that ignores Use (has an ACTIVATOR / MASTERSWITCH).
+    int16_t     *sectRemoteLotag;   // ...and the lotag of the switches / touchplates that operate it.
     uint8_t      built;
+    uint32_t     generation;  // Changes with every build (per-map state keyed on it).
 } NavGraph_t;
 
 extern NavGraph_t g_nav;
@@ -147,6 +151,8 @@ void BotNav_DrawOverhead(int32_t cposx, int32_t cposy, int32_t xvect, int32_t yv
 // Nearest node to a point (floor or eye height) in or around a sector.
 // Returns -1 if nothing is within maxDist.
 int32_t BotNav_NearestNode(vec3_t const *pos, int16_t sect, int32_t maxDist);
+// Same, for a player standing at pos (feet): nodes above step height are a last resort.
+int32_t BotNav_NearestNodeEx(vec3_t const *pos, int16_t sect, int32_t maxDist, bool standing, uint16_t excludeFlags = 0);
 
 // Fall model shared with the path planner: ticks spent falling and the
 // expected damage (BOTSIM_DEATH_DAMAGE if lethal) for a drop of dropZ units.
@@ -157,6 +163,12 @@ bool BotNav_IsPickup(int picnum);
 // Puzzles: switch that unlocks a locked sector (-1 if none known), and the
 // access card sprite for a key bit (-1 if none on the map).
 int32_t BotNav_UnlockSwitch(int16_t sect);
+
+// Remote doors: door sectors that Use cannot open (P_CheckSectors ignores
+// sectors holding an ACTIVATOR or MASTERSWITCH); a switch or touchplate with
+// BotNav_RemoteLotag() operates them.
+bool    BotNav_IsRemoteDoor(int16_t sect);
+int32_t BotNav_RemoteLotag(int16_t sect);
 int32_t BotNav_KeyCardSprite(uint8_t keyBit);
 
 // Lifts: is sector `sect` a lift, and is it resting at level 0 / 1?

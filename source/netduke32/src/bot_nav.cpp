@@ -156,6 +156,8 @@ void BotNav_Free(void)
 {
     DO_FREE_AND_NULL(g_nav.switches);
     DO_FREE_AND_NULL(g_nav.sectUnlockSwitch);
+    DO_FREE_AND_NULL(g_nav.sectRemote);
+    DO_FREE_AND_NULL(g_nav.sectRemoteLotag);
     for (int i = 0; i < 2; i++)
     {
         DO_FREE_AND_NULL(g_nav.liftZ[i]);
@@ -849,6 +851,38 @@ static int32_t Nav_TestJumpInner(NavNode_t const *a, NavNode_t const *b)
     return 0;
 }
 
+// The sweep in Nav_TestMove follows getzrange, which near a ledge reports the
+// ledge's floor and lets the sweep "climb" it. Real movement only steps up
+// PLAYER_STEP_HEIGHT. Walks that rise more than a step are replayed with the
+// physics replica; returns true if walking (no jump) really gets onto B.
+static bool Nav_TestWalkSim(NavNode_t const *a, NavNode_t const *b)
+{
+    BotSimState st;
+    Bmemset(&st, 0, sizeof(st));
+    st.pos       = { a->pos.x, a->pos.y, a->pos.z - Nav_EyeOffset(a->sect, false) };
+    st.sect      = a->sect;
+    st.runspeed  = g_playerFriction;
+    st.on_ground = 1;
+
+    int32_t const maxT = Nav_Dist2D(b->pos.x - a->pos.x, b->pos.y - a->pos.y) / 96 + 24;
+    for (int32_t t = 0; t < maxT; t++)
+    {
+        BotSimInput   in;
+        int32_t const ex = b->pos.x - st.pos.x, ey = b->pos.y - st.pos.y;
+        int32_t const ed = Nav_Dist2D(ex, ey);
+
+        in.fvel = (ed > 16) ? (ex * 2880) / ed : 0;
+        in.svel = (ed > 16) ? (ey * 2880) / ed : 0;
+        in.bits = 0;
+
+        if (BotSim_Step(&st, &in) < 0)
+            return false;
+        if (st.on_ground && ed < 64 && klabs(st.pos.z + NAV_EYE_STAND - b->pos.z) < (10 << 8))
+            return true;
+    }
+    return false;
+}
+
 static int32_t navLiftPass;  // 0: lifts at rest, 1: lifts activated.
 
 static NavLink_t *Nav_EmitLink(int32_t to, int32_t type, int32_t costTicks4, NavMoveInfo_t const *info, int32_t damage)
@@ -875,7 +909,7 @@ static NavLink_t *Nav_EmitLink(int32_t to, int32_t type, int32_t costTicks4, Nav
     {
         l->flags |= NLF_DOOR;
         l->sect = (int16_t)info->doorSect;
-        if (sector[info->doorSect].lotag & 16384)
+        if ((sector[info->doorSect].lotag & 16384) || BotNav_IsRemoteDoor(info->doorSect))
             l->flags |= NLF_LOCKED;
     }
     else if (info->liftSect >= 0)
@@ -912,8 +946,15 @@ static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
     int32_t const hazardCost = (b->flags & NNF_HAZARD) ? 300 * NAV_COST_SCALE : 0;
     int32_t const doorCost   = 0;
 
-    bool const          walkOk   = Nav_TestMove(a, b, false, &info);
+    bool                walkOk   = Nav_TestMove(a, b, false, &info);
     NavMoveInfo_t const walkInfo = info;  // Why the walk failed, for the jump check below.
+
+    // Rises more than a step: the sweep can be fooled near ledges (see
+    // Nav_TestWalkSim). If walking does not really get up, try a jump.
+    bool const tallRise = !((a->flags | b->flags) & (NNF_UNDERWATER | NNF_WATER)) && rise > PLAYER_STEP_HEIGHT;
+    bool       simFail  = false;
+    if (walkOk && tallRise && !Nav_TestWalkSim(a, b))
+        walkOk = false, simFail = true;
 
     // Links into or out of a door sector need the door open, even when the
     // sweep only touched its edge.
@@ -978,7 +1019,7 @@ static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
         return Nav_EmitLink(bi, type, cost, &info, damage);
     }
 
-    if (!((a->flags | b->flags) & (NNF_UNDERWATER | NNF_WATER)) && Nav_TestMove(a, b, true, &info))
+    if (!simFail && !((a->flags | b->flags) & (NNF_UNDERWATER | NNF_WATER)) && Nav_TestMove(a, b, true, &info))
     {
         if (info.doorSect < 0 && (b->flags & NNF_DOOR))
             info.doorSect = b->sect;
@@ -990,7 +1031,7 @@ static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
 
     // A jump can only help if what stopped us is a step (a passable red wall
     // whose floor is within jump reach) or a sprite to hop onto.
-    bool jumpable = false;
+    bool jumpable = simFail;
     {
         int32_t const hit = walkInfo.blockHit;
         if ((hit & 49152) == 49152)
@@ -1529,6 +1570,11 @@ static void Nav_ComputeComponents(void)
 
 int32_t BotNav_NearestNode(vec3_t const *pos, int16_t sect, int32_t maxDist)
 {
+    return BotNav_NearestNodeEx(pos, sect, maxDist, false);
+}
+
+int32_t BotNav_NearestNodeEx(vec3_t const *pos, int16_t sect, int32_t maxDist, bool standing, uint16_t excludeFlags)
+{
     if (!g_nav.built || (unsigned)sect >= (unsigned)numsectors)
         return -1;
 
@@ -1539,13 +1585,18 @@ int32_t BotNav_NearestNode(vec3_t const *pos, int16_t sect, int32_t maxDist)
         for (int32_t i = g_nav.sectFirstNode[s], ie = i + g_nav.sectNumNodes[s]; i < ie; i++)
         {
             auto const n = &g_nav.nodes[i];
-            if (n->flags & NNF_ORPHAN)
+            if ((n->flags & NNF_ORPHAN) || (n->flags & excludeFlags))
                 continue;
 
             int32_t const d = Nav_Dist2D(n->pos.x - pos->x, n->pos.y - pos->y);
             // pos may be an eye position: anything from the floor up to 64<<8 above it is "on" it.
             int32_t const dz    = (pos->z > n->pos.z) ? (pos->z - n->pos.z) : max(0, (n->pos.z - pos->z) - (64 << 8));
-            int32_t const score = d + (dz >> 4) + ((s != sect) ? 64 : 0);
+            int32_t       score = d + (dz >> 4) + ((s != sect) ? 64 : 0);
+
+            // pos is the feet of someone standing there: a node more than a
+            // step above can't be walked to, so it is a bad place to start.
+            if (standing && pos->z - n->pos.z > (24 << 8))
+                score += 4096;
 
             if (d <= maxDist && score < bestScore)
             {
@@ -1720,10 +1771,24 @@ static void Nav_AddSwitch(int16_t wallNum, int16_t spriteNum)
     {
         case ACCESSSWITCH__:
         case ACCESSSWITCH2__: sw.keyBit = Nav_KeyBitForPal(pal); break;
+        case TOUCHPLATE__: sw.touch = 1; break;
     }
 
+    // Never stand inside a door: it may be the very door this switch opens.
     vec3_t standPos = { standXY.x, standXY.y, getflorzofslope(sect, standXY.x, standXY.y) };
-    sw.standNode    = BotNav_NearestNode(&standPos, sect, 384);
+    sw.standNode    = BotNav_NearestNodeEx(&standPos, sect, 384, false, sw.touch ? 0 : NNF_DOOR);
+    if (sw.standNode < 0 && !sw.touch)
+    {
+        // Switch in a niche too small to stand in: Use reaches 1280 units,
+        // so any node in sight a bit further away will do.
+        int32_t const n = BotNav_NearestNodeEx(&standPos, sect, 768, false, NNF_DOOR);
+        if (n >= 0)
+        {
+            auto const nn = &g_nav.nodes[n];
+            if (cansee(nn->pos.x, nn->pos.y, nn->pos.z - NAV_EYE_STAND, nn->sect, sw.pos.x, sw.pos.y, sw.pos.z - (4 << 8), sect))
+                sw.standNode = n;
+        }
+    }
     if (sw.standNode < 0)
         return;
 
@@ -1744,7 +1809,8 @@ static void Nav_IndexPuzzles(void)
             Nav_AddSwitch(w, -1);
 
     for (int16_t s = 0; s < MAXSPRITES; s++)
-        if (sprite[s].statnum != MAXSTATUS && sprite[s].lotag != 0 && (uint16_t)sprite[s].lotag != 65535 && Nav_IsSwitchPic(sprite[s].picnum))
+        if (sprite[s].statnum != MAXSTATUS && sprite[s].lotag != 0 && (uint16_t)sprite[s].lotag != 65535
+            && (Nav_IsSwitchPic(sprite[s].picnum) || sprite[s].picnum == TOUCHPLATE))
             Nav_AddSwitch(-1, s);
 
     g_nav.sectUnlockSwitch = (int16_t *)Xmalloc(numsectors * sizeof(int16_t));
@@ -1775,22 +1841,84 @@ static void Nav_IndexPuzzles(void)
         if (best >= 0 && g_nav.sectUnlockSwitch[sect] < 0)
             g_nav.sectUnlockSwitch[sect] = (int16_t)best;
     }
+
+    // Remote doors: any switch or touchplate with the activator's lotag
+    // operates them. Record the closest one (the path follower picks the
+    // cheapest to reach when it needs one).
+    for (int16_t sect = 0; sect < numsectors; sect++)
+    {
+        if (!BotNav_IsRemoteDoor(sect))
+            continue;
+
+        // A door can hold several activators: use the first whose lotag has a
+        // switch we can press. Activators with hitag 2 only close the door.
+        int32_t best = -1;
+        for (int32_t a = headspritesect[sect]; a >= 0 && best < 0; a = nextspritesect[a])
+        {
+            if ((sprite[a].picnum != ACTIVATOR && sprite[a].picnum != MASTERSWITCH) || (sprite[a].picnum == ACTIVATOR && sprite[a].hitag == 2))
+                continue;
+
+            int32_t bestD = INT32_MAX;
+            for (int32_t i = 0; i < g_nav.numSwitches; i++)
+            {
+                if (g_nav.switches[i].lotag != sprite[a].lotag || g_nav.switches[i].keyBit)
+                    continue;
+                int32_t const d = Nav_Dist2D(g_nav.switches[i].pos.x - sprite[a].x, g_nav.switches[i].pos.y - sprite[a].y);
+                if (d < bestD)
+                    bestD = d, best = i;
+            }
+            if (best >= 0)
+                g_nav.sectRemoteLotag[sect] = sprite[a].lotag;
+        }
+        g_nav.sectUnlockSwitch[sect] = (int16_t)best;
+    }
+}
+
+// Before links are built: which door sectors ignore Use.
+static void Nav_MarkRemoteDoors(void)
+{
+    g_nav.sectRemote      = (uint8_t *)Xcalloc(numsectors, sizeof(uint8_t));
+    g_nav.sectRemoteLotag = (int16_t *)Xcalloc(numsectors, sizeof(int16_t));
+
+    for (int16_t sect = 0; sect < numsectors; sect++)
+    {
+        if (!Nav_IsDoorLotag(Nav_SectLotag(sect)) || (sector[sect].lotag & 16384))
+            continue;
+        for (int32_t i = headspritesect[sect]; i >= 0; i = nextspritesect[i])
+            if (sprite[i].picnum == ACTIVATOR || sprite[i].picnum == MASTERSWITCH)
+            {
+                g_nav.sectRemote[sect]      = 1;
+                g_nav.sectRemoteLotag[sect] = sprite[i].lotag;
+                break;
+            }
+    }
+}
+
+bool BotNav_IsRemoteDoor(int16_t sect)
+{
+    return g_nav.sectRemote && (unsigned)sect < (unsigned)numsectors && g_nav.sectRemote[sect];
+}
+
+int32_t BotNav_RemoteLotag(int16_t sect)
+{
+    return BotNav_IsRemoteDoor(sect) ? g_nav.sectRemoteLotag[sect] : 0;
 }
 
 static void Nav_DebugPuzzles(void)
 {
     for (int s = 0; s < numsectors; s++)
     {
-        if (!(sector[s].lotag & 16384) || (uint16_t)sector[s].lotag >= 32767)
+        bool const remote = BotNav_IsRemoteDoor(s);
+        if (!remote && (!(sector[s].lotag & 16384) || (uint16_t)sector[s].lotag >= 32767))
             continue;
-        OSD_Printf("locked sect %d lotag %d hitag %d unlock %d:", s, (int)sector[s].lotag, (int)sector[s].hitag, g_nav.sectUnlockSwitch[s]);
+        OSD_Printf("%s sect %d lotag %d hitag %d unlock %d:", remote ? "remote" : "locked", s, (int)sector[s].lotag, (int)sector[s].hitag, g_nav.sectUnlockSwitch[s]);
         for (int32_t i = headspritesect[s]; i >= 0; i = nextspritesect[i])
             OSD_Printf(" [spr %d pic %d stat %d lo %d hi %d]", i, (int)sprite[i].picnum, (int)sprite[i].statnum, (int)sprite[i].lotag, (int)sprite[i].hitag);
         OSD_Printf("\n");
     }
     for (int32_t i = 0; i < g_nav.numSwitches; i++)
-        OSD_Printf("switch %d lotag %d wall %d sprite %d key %d\n", i, g_nav.switches[i].lotag, g_nav.switches[i].wallNum, g_nav.switches[i].spriteNum,
-                   g_nav.switches[i].keyBit);
+        OSD_Printf("switch %d lotag %d wall %d sprite %d key %d touch %d stand %d\n", i, g_nav.switches[i].lotag, g_nav.switches[i].wallNum, g_nav.switches[i].spriteNum,
+                   g_nav.switches[i].keyBit, g_nav.switches[i].touch, g_nav.switches[i].standNode);
 }
 
 int32_t BotNav_UnlockSwitch(int16_t sect)
@@ -1907,6 +2035,7 @@ void BotNav_BuildForMap(void)
             Nav_SampleSectorLevels(s);
 
     Nav_IndexRorTransports();
+    Nav_MarkRemoteDoors();
     Nav_BuildLinks();
     DO_FREE_AND_NULL(navSectRorSE);
 
@@ -1924,6 +2053,10 @@ void BotNav_BuildForMap(void)
 
     uint64_t const freq = max<uint64_t>(timerGetPerformanceFrequency(), 1);
     g_nav.buildMs       = (int32_t)((timerGetPerformanceCounter() - t0) * 1000 / freq);
+    {
+        static uint32_t buildCount;
+        g_nav.generation = ++buildCount;
+    }
 
     LOG_F(INFO, "BotNav: %" PRId64 " move tests (%d ms), %" PRId64 " jump tests (%d ms)", navStatMoves, (int)(navStatMoveTime * 1000 / freq), navStatJumps,
           (int)(navStatJumpTime * 1000 / freq));

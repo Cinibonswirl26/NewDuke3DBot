@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Like sweep.sh, but runs maps in parallel and keeps each map's console log,
+# with bot_debug on, for analysing STUCK / DEATH lines (see stuckreport.py).
+#
+# Usage: tools/bottest/logsweep.sh [ticks] [bots] [maps...]
+#   maps default to all Atomic maps (E1L1 ... E4L11).
+# Env: DUKE3D_GRP (required), JOBS (default: nproc), BOT_DEBUG (default 1),
+#      LOGOUT (default tools/bottest/logs).
+# Output: $LOGOUT/<map>.log and $LOGOUT/<map>.json.
+set -euo pipefail
+
+repo="$(cd "$(dirname "$0")/../.." && pwd)"
+ticks="${1:-3600}"
+bots="${2:-8}"
+shift $(( $# > 2 ? 2 : $# )) || true
+
+: "${DUKE3D_GRP:?set DUKE3D_GRP to your Atomic DUKE3D.GRP}"
+jobs="${JOBS:-$(nproc)}"
+out="${LOGOUT:-$repo/tools/bottest/logs}"
+mkdir -p "$out"
+
+maps=("$@")
+if [[ ${#maps[@]} -eq 0 ]]; then
+    for l in 1 2 3 4 5 6 7 8; do maps+=("E1L$l"); done
+    for v in 2 3 4; do for l in $(seq 1 11); do maps+=("E${v}L$l"); done; done
+fi
+
+run_map() {
+    local name="$1" v l dir
+    v="${name:1:1}"
+    l="${name#E?L}"
+    dir="$repo/botrun-par/$name"
+    rm -rf "$dir"
+    mkdir -p "$dir"
+    {
+        echo "r_maxfps 0"
+        echo "bot_turbo 16"
+        echo "bot_debug ${BOT_DEBUG:-1}"
+        echo "bot_navtest $ticks $name.json"
+    } > "$dir/autoexec.cfg"
+    BOTRUN_DIR="$dir" "$repo/tools/bottest/run.sh" --timeout 900 -- "-q$bots" -a "-v$v" "-l$l" > /dev/null 2>&1 || true
+    cp -f "$dir/netduke32.log" "$out/$name.log" 2>/dev/null || cp -f "$dir/stdout.log" "$out/$name.log" 2>/dev/null || true
+    if [[ -f "$dir/$name.json" ]]; then
+        mv -f "$dir/$name.json" "$out/$name.json"
+    else
+        echo "{\"map\": \"$name\", \"error\": \"no report\"}" > "$out/$name.json"
+    fi
+    rm -rf "$dir"
+    echo "done $name"
+}
+
+running=0
+for m in "${maps[@]}"; do
+    run_map "$m" &
+    sleep 2  # Let xvfb-run pick a free display before the next one starts.
+    running=$((running + 1))
+    if [[ $running -ge $jobs ]]; then
+        wait -n
+        running=$((running - 1))
+    fi
+done
+wait
