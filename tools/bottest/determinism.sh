@@ -14,15 +14,18 @@ export BOTRUN_DIR="$repo/botrun"
 mkdir -p "$BOTRUN_DIR"
 tmp="$(mktemp -d)"
 
+tracePlayer=$((bots - 1))
+
 for run in 1 2; do
+    rm -f "$BOTRUN_DIR/det_trace.csv" "$BOTRUN_DIR/det.json"
     {
         echo "r_maxfps 0"
         echo "bot_turbo 16"
-        for p in $(seq 1 $((bots - 1))); do echo "bot_trace $p trace_p$p.csv"; done | tail -n 1
+        echo "bot_trace $tracePlayer det_trace.csv"
         echo "bot_navtest $ticks det.json"
     } > "$BOTRUN_DIR/autoexec.cfg"
     "$repo/tools/bottest/run.sh" --timeout 600 -- "-q$bots" -a "-v$vol" "-l$lev" > /dev/null || true
-    cp "$BOTRUN_DIR"/trace_p*.csv "$tmp/trace$run.csv"
+    cp "$BOTRUN_DIR/det_trace.csv" "$tmp/trace$run.csv"
     # Drop fields that legitimately differ: timings and the cosmetic bot names.
     python3 -I - "$BOTRUN_DIR/det.json" "$tmp/report$run.json" <<'EOF'
 import json, sys

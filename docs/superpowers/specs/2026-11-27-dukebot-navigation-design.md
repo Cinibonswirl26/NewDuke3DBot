@@ -186,3 +186,49 @@ BotSim one-step validation (E1L1, 3 bots, 1800 ticks): 6339 samples, 98.5% exact
 | Jetpack climb | ~9<<8 per tick (272<<8 in 30 ticks) | 1 fuel per tick |
 | Headroom | stand 44<<8, crouch 22<<8 | clipmove ceildist 4<<8 vs eye |
 | Step-up | < 20<<8 standing, ~0 crouched, < 13<<8 wading | clipmove flordist vs eye |
+
+---
+
+## Status (end of phase 1 session, 2026-11-27)
+
+### What is built
+
+| Area | Where | State |
+|---|---|---|
+| Physics replica (`BotSim`) | `bot_sim.cpp` | Done; validated every tick against the engine (`bot_simtest`). |
+| Test harness | `bot_debug.cpp`, `tools/bottest/` | `bot_navtest`, `bot_trace`, `bot_physics`, `bot_turbo`, sweep, summary, renderer, boundary analyser, determinism check. |
+| Nav graph | `bot_nav.cpp` | Adaptive grid (128/256/512) plus doorway and thin-strip samples. Walk, crouch, drop (fall-damage model), jump and crouch-jump (BotSim-proven), swim. SE7 teleporters, water dive/surface and fall-through transports. Lifts at both heights with ride links. Doors modelled open. Switch, lock and keycard index. Jetpack flights. Strongly connected components and reachability stats. |
+| Planning and following | `bot_path.cpp` | A* with deterministic tie-breaks, Dijkstra cost fields, lazy string-pulling, link actions, door Use with `neartag` fallback, lift call/wait/ride, switch detours with keycard fetch, jetpack take-off/climb/cruise/land, stuck detection with link penalties, failed-goal caching, ledge guard (sprite-bridge aware, momentum braking, airborne recovery). |
+| Bot brain | `dukebot.cpp` | Movement goes through the nav graph. Items are valued per tick of real travel time, including respawn timing read from the respawn markers. Roams when idle or when the enemy is unreachable. Turning is proportional and capped. Combat is unchanged (next phase). |
+| Engine fix | `baselayer.cpp` | `engineFPSLimit` no longer hangs on 0 Hz displays (headless X, some VMs and remote desktops). |
+
+### Console commands (playtesting)
+
+| Command | What it does |
+|---|---|
+| `bot_nav_show 1` / `2` | Draws nav nodes (white = main area, magenta = cut off, red = orphan); `2` also draws links. Shown on the 2D map (Tab). |
+| `bot_path_show 1` | Draws each bot's current path on the 2D map. |
+| `bot_stats` | Prints graph statistics and per-bot distance, stuck time and think time. |
+| `bot_debug 1` / `2` | Logs stuck events, deaths, lock detours and jetpack flights to the console and log. `2` adds waypoint context. |
+| `bot_nav_dump <file>` | Writes the graph, walls, spawns and items to a text file. Render it with `tools/bottest/render_nav.py`. |
+| `bot_nav_why <sectA> <sectB> [liftLevel]` | Explains step by step why the closest nodes of two sectors are or aren't linked. |
+| `bot_physics` | Measures run, jump, fall and jetpack physics with BotSim. |
+| `bot_navtest <ticks> [file]` | Runs a match, writes a JSON report, then quits (used by the sweep). |
+| `bot_turbo <n>` | Offline only: runs the game faster than real time. |
+| `bot_give_jetpack` | Offline test cheat: gives every bot a full jetpack. |
+
+Start a bot match with, for example, `netduke32 -q8 -a -v1 -l1` (7 bots on E1L1).
+
+### Automated checks
+
+- `DUKE3D_GRP=... tools/bottest/sweep.sh 9000 8` runs every Atomic map for 5 minutes with 8 players and prints a summary.
+- `DUKE3D_GRP=... tools/bottest/determinism.sh 2 4 3000 6` runs the same match twice and requires identical per-tick bot traces and reports. It passes.
+- A real 2-instance netgame couldn't be run in the cloud sandbox: it has no IPv6, which NetDuke32's ENet needs. **Please check a LAN or online game with bots on your PC.** In the console, desyncs show as `Desynchronized!`.
+
+### Known gaps / next steps
+
+1. **Map-load cost.** The graph build is about 1.5 s on typical maps but up to about 7 s on the largest (E4L9) on every peer. Next: a disk cache keyed by a hash of the map, the physics constants and a nav format version; or a cheaper link test.
+2. **Stuck events.** Still about 12 per bot-minute on average. The big remaining causes are: sectors moved by SE effectors (SE31/32 risers, subways, trains), wall-moving doors (ST23/25/9/26) modelled as simply "open", sprite-top nodes, and the crowding of 8 bots in narrow spaces. Local avoidance of other players is not implemented yet.
+3. **Connectivity.** Some areas still only connect by mechanisms we don't model: SE effector-driven sectors, ST15/SE17 warp elevators, breakable walls (SE13, which need explosives), and a few raised vents whose crouch-jump the replica doesn't find.
+4. **Human feel.** Per-bot personality (route preferences, aggression), look-ahead viewing and fair-knowledge enemy tracking (bots still know where their target is) belong with the combat phase.
+5. **Combat phase.** Aiming, weapon choice and tactics. The follower's goal interface (move to a point) is ready for combat to drive positioning.

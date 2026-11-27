@@ -48,6 +48,14 @@ static inline int32_t Nav_SectLotag(int sect)
     return sector[sect].lotag & 0x3fff; // Strip lock (16384) and toggle (32768) bits.
 }
 
+// Sectors that end the level when entered (-1) or start the exit timer (-2).
+// In deathmatch that ends the round for everyone: bots must never go there.
+static inline bool Nav_IsExitSector(int sect)
+{
+    uint16_t const lotag = (uint16_t)sector[sect].lotag;
+    return lotag == 65535 || lotag == 65534;
+}
+
 static bool Nav_IsDoorLotag(int32_t lotag)
 {
     switch (lotag)
@@ -473,7 +481,7 @@ static void Nav_SampleSector(int16_t sect)
 
     g_nav.sectFirstNode[sect] = g_nav.numNodes;
 
-    if (sec->wallnum < 3 || sec->floorz - sec->ceilingz < NAV_HEADROOM_CROUCH)
+    if (sec->wallnum < 3 || sec->floorz - sec->ceilingz < NAV_HEADROOM_CROUCH || Nav_IsExitSector(sect))
     {
         g_nav.sectNumNodes[sect] = 0;
         return;
@@ -718,7 +726,7 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
         if (navVerbose)
             OSD_Printf("  step %d/%d target %d,%d -> pos %d,%d,%d sect %d clip %d\n", i, steps, tx, ty, pos.x, pos.y, pos.z, sect, cmRet);
 
-        if (sect < 0)
+        if (sect < 0 || Nav_IsExitSector(sect))
             return false;
 
         // pushmove leaves nodes a few units inside walldist of walls, so a sweep
@@ -1137,7 +1145,7 @@ static void Nav_BuildTransportLinks(void)
                 to = Nav_NearestInSector(a->pos.x + offX, a->pos.y + offY, sprite[other].z + 6144, dstSect, 512);
             }
 
-            if (to < 0 || to == ai)
+            if (to < 0 || to == ai || Nav_IsExitSector(g_nav.nodes[to].sect))
                 continue;
 
             navCurFrom = ai;
@@ -1693,12 +1701,13 @@ static void Nav_IndexPuzzles(void)
 {
     g_nav.numSwitches = 0;
 
+    // Exit switches (lotag 65535) end the level: never a puzzle step.
     for (int16_t w = 0; w < numwalls; w++)
-        if (wall[w].lotag != 0 && (Nav_IsSwitchPic(wall[w].picnum) || Nav_IsSwitchPic(wall[w].overpicnum)))
+        if (wall[w].lotag != 0 && (uint16_t)wall[w].lotag != 65535 && (Nav_IsSwitchPic(wall[w].picnum) || Nav_IsSwitchPic(wall[w].overpicnum)))
             Nav_AddSwitch(w, -1);
 
     for (int16_t s = 0; s < MAXSPRITES; s++)
-        if (sprite[s].statnum != MAXSTATUS && sprite[s].lotag != 0 && Nav_IsSwitchPic(sprite[s].picnum))
+        if (sprite[s].statnum != MAXSTATUS && sprite[s].lotag != 0 && (uint16_t)sprite[s].lotag != 65535 && Nav_IsSwitchPic(sprite[s].picnum))
             Nav_AddSwitch(-1, s);
 
     g_nav.sectUnlockSwitch = (int16_t *)Xmalloc(numsectors * sizeof(int16_t));

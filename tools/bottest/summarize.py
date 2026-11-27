@@ -43,6 +43,7 @@ def map_row(rep):
         "sectors": rep.get("numsectors", 0),
         "speed": sum(b["distance"] for b in bots) / (alive / TICKS_PER_SEC),
         "stuck_per_min": sum(b["stuckSeconds"] for b in bots) / alive_min,
+        "stuck_ev_per_min": sum(b.get("stuckEvents", 0) for b in bots) / alive_min,
         "deaths": sum(b["deaths"] for b in bots),
         "fall_deaths": sum(b["fallDeaths"] for b in bots),
         "frags": sum(b["frags"] for b in bots),
@@ -72,8 +73,8 @@ def main():
     directory = sys.argv[1]
     rows = [map_row(r) for r in load(directory)]
 
-    hdr = "%-6s %5s %6s %6s %5s %6s %6s %6s %6s %6s %5s %6s %6s" % (
-        "map", "sect", "nodes", "links", "bld", "reach%", "sim%", "speed", "stuck", "deaths", "fall", "goals", "us")
+    hdr = "%-6s %5s %6s %6s %5s %6s %6s %6s %6s %6s %6s %5s %6s %6s %6s" % (
+        "map", "sect", "nodes", "links", "bld", "reach%", "sim%", "speed", "stuck", "stkEv", "deaths", "fall", "goals", "items", "us")
     print(hdr)
     print("-" * len(hdr))
     for r in rows:
@@ -81,19 +82,21 @@ def main():
             print("%-6s ERROR %s" % (r["map"], r["error"]))
             continue
         goals = r["goals_ok"] + r["goals_fail"]
-        print("%-6s %5d %6s %6s %5s %6s %6s %6.0f %6.2f %6d %5d %6s %6d" % (
+        print("%-6s %5d %6s %6s %5s %6s %6s %6.0f %6.2f %6.2f %6d %5d %6s %6d %6d" % (
             r["map"], r["sectors"], fmt(r.get("nodes"), "d"), fmt(r.get("links"), "d"),
             fmt(r.get("build_ms"), "d"), fmt(r.get("item_reach"), ".1f"), fmt(r["sim_ok"], ".1f"),
-            r["speed"], r["stuck_per_min"], r["deaths"], r["fall_deaths"],
-            ("%d%%" % (100 * r["goals_ok"] // goals)) if goals else "-", r["us_think"]))
+            r["speed"], r["stuck_per_min"], r["stuck_ev_per_min"], r["deaths"], r["fall_deaths"],
+            ("%d%%" % (100 * r["goals_ok"] // goals)) if goals else "-", r["items"], r["us_think"]))
 
     ok = [r for r in rows if "error" not in r]
     if ok:
         print("-" * len(hdr))
         avg = lambda k: sum(r[k] for r in ok) / len(ok)
-        print("avg speed %.0f u/s, stuck %.2f s/bot-min, max think %d us, fall deaths %d, errors %d" % (
-            avg("speed"), avg("stuck_per_min"), max(r["us_think"] for r in ok),
-            sum(r["fall_deaths"] for r in ok), len(rows) - len(ok)))
+        print("avg speed %.0f u/s, stuck %.2f s/bot-min, stuck events %.2f/bot-min, item reach %.1f%%, items picked %d, "
+              "max think %d us, fall deaths %d, errors %d" % (
+            avg("speed"), avg("stuck_per_min"), avg("stuck_ev_per_min"),
+            sum(r.get("item_reach") or 0 for r in ok) / len(ok), sum(r["items"] for r in ok),
+            max(r["us_think"] for r in ok), sum(r["fall_deaths"] for r in ok), len(rows) - len(ok)))
 
     if "--json" in sys.argv:
         with open(sys.argv[sys.argv.index("--json") + 1], "w") as f:

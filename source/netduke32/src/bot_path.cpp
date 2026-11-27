@@ -35,6 +35,40 @@ static inline int32_t Path_Dist2D(int32_t dx, int32_t dy)
     return ksqrt((uint32_t)(dx * dx + dy * dy));
 }
 
+// Use presses whatever neartag finds first. Never press it when that is an
+// exit switch or the nuke button: in deathmatch it would end the round.
+static bool Path_SafeToUse(DukePlayer_t const *p, int32_t angle)
+{
+    // Anything that ends the level within reach: don't touch Use at all.
+    for (int32_t i = headspritesect[p->cursectnum]; i >= 0; i = nextspritesect[i])
+        if (tileGetMapping(sprite[i].picnum) >= NUKEBUTTON__ && tileGetMapping(sprite[i].picnum) <= NUKEBUTTON__ + 3)
+            return false;
+
+    // Same probes as P_CheckSectors: eye height, then 8 and 16 units lower.
+    for (int32_t dz = 0; dz <= (16 << 8); dz += (8 << 8))
+    {
+        int16_t tagSect, tagWall, tagSprite;
+        int32_t tagDist;
+        neartag(p->pos.x, p->pos.y, p->pos.z + dz, p->cursectnum, angle, &tagSect, &tagWall, &tagSprite, &tagDist, 1280L, 1, NULL);
+
+        if (tagWall >= 0 && (uint16_t)wall[tagWall].lotag == 65535)
+            return false;
+        if (tagSprite >= 0 && ((uint16_t)sprite[tagSprite].lotag == 65535 ||
+                               (tileGetMapping(sprite[tagSprite].picnum) >= NUKEBUTTON__ && tileGetMapping(sprite[tagSprite].picnum) <= NUKEBUTTON__ + 3)))
+            return false;
+        if (tagSect >= 0 || tagWall >= 0 || tagSprite >= 0)
+            break; // The engine stops at the first height that finds something.
+    }
+
+    // Nuke buttons nearby in other sectors.
+    for (int32_t i = headspritestat[STAT_ACTOR]; i >= 0; i = nextspritestat[i])
+        if (tileGetMapping(sprite[i].picnum) >= NUKEBUTTON__ && tileGetMapping(sprite[i].picnum) <= NUKEBUTTON__ + 3 &&
+            klabs(sprite[i].x - p->pos.x) < 1400 && klabs(sprite[i].y - p->pos.y) < 1400)
+            return false;
+
+    return true;
+}
+
 void BotPath_Reset(int playerNum)
 {
     auto bp = &botPaths[playerNum];
@@ -456,7 +490,22 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
 // Puzzle layer on top of path following: when the next link is a door or lift
 // that is still locked, go press the switch that unlocks it (fetching the
 // keycard first for access switches), then carry on.
+static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goalSect, BotMove_t *out);
+
 void BotPath_MoveTo(int playerNum, vec3_t const *goal, int16_t goalSect, BotMove_t *out)
+{
+    BotPath_MoveToChecked(playerNum, goal, goalSect, out);
+
+    if (out->bits & BIT(SK_OPEN))
+    {
+        auto const p = g_player[playerNum].ps;
+        int32_t const angle = (out->faceAngle >= 0) ? out->faceAngle : fix16_to_int(p->q16ang);
+        if (!Path_SafeToUse(p, angle) || !Path_SafeToUse(p, fix16_to_int(p->q16ang)))
+            out->bits &= ~BIT(SK_OPEN);
+    }
+}
+
+static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goalSect, BotMove_t *out)
 {
     auto bp = &botPaths[playerNum];
     auto const p = g_player[playerNum].ps;
