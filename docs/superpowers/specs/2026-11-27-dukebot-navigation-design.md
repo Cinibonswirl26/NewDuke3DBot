@@ -232,3 +232,18 @@ Start a bot match with, for example, `netduke32 -q8 -a -v1 -l1` (7 bots on E1L1)
 3. **Connectivity.** Some areas still only connect by mechanisms we don't model: SE effector-driven sectors, ST15/SE17 warp elevators, breakable walls (SE13, which need explosives), and a few raised vents whose crouch-jump the replica doesn't find.
 4. **Human feel.** Per-bot personality (route preferences, aggression), look-ahead viewing and fair-knowledge enemy tracking (bots still know where their target is) belong with the combat phase.
 5. **Combat phase.** Aiming, weapon choice and tactics. The follower's goal interface (move to a point) is ready for combat to drive positioning.
+
+### Final sweep (all 41 Atomic maps, 8 players, 5 minutes each, commit ebdb8d184)
+
+- All maps load and run, with 0 errors.
+- The physics replica matched the engine on 92–100% of bot-ticks per map.
+- **Item reach** (non-secret pickups reachable from a spawn) averages 62.7%. It ranges from 27% (E1L6) to 100%.
+- **Average bot speed** is 2,310 units/s.
+- **Items picked:** 5,977 across all maps.
+- **Fall deaths:** 27 in total. The old bot lost up to 75 per map on E2L4.
+- **Stuck events** average 12.1 per bot-minute.
+- **Think time** peaks at 179 µs per bot.
+- **Graph build** takes 0.3–4.9 s, and 7.7 s on E4L9.
+- The determinism check gives identical traces and reports.
+
+The per-map table can be regenerated with `tools/bottest/sweep.sh 9000 8`.
