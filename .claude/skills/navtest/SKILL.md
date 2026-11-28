@@ -22,18 +22,19 @@ Arguments (all optional, in any order):
    SDL headers, the environment setup script did not run: install the dependencies listed
    in `CLAUDE.md`.
 3. **Run.**
-   - For `all`: `DUKE3D_GRP=... tools/bottest/sweep.sh <ticks> <bots>`. It takes about
-     8 minutes, so run it in the background and wait for completion.
-   - For named maps: for each `EvLl`, write `botrun/autoexec.cfg` with `r_maxfps 0`,
-     `bot_turbo 16` and `bot_navtest <ticks> EvLl.json`, run
-     `tools/bottest/run.sh --timeout 600 -- -q<bots> -a -v<v> -l<l>`, and move
-     `botrun/EvLl.json` into `tools/bottest/out/`. Then run
-     `python3 -I tools/bottest/summarize.py tools/bottest/out`.
+   - For `all`: `SEEDS="1 2" JOBS=4 DUKE3D_GRP=... tools/bottest/logsweep.sh <ticks> <bots>`
+     (two seeds, about 4 minutes; results in `tools/bottest/logs-s1` and `-s2`). Run it in
+     the background and wait for completion. One seed (`SEED=1`, about 2 minutes) is enough
+     for a quick look, but single runs are noisy (secrets found moves by about ±6).
+   - For named maps: add the map names after `<ticks> <bots>`.
    - Always also run `tools/bottest/determinism.sh 1 1 3000 8`.
-4. **Compare** with the last results recorded in
-   `docs/superpowers/specs/2026-11-27-dukebot-navigation-design.md` (the most recent
-   sweep table at the end of the doc; for single maps, rerun `logsweep.sh` on the
-   parent commit for a per-map baseline):
+4. **Compare.** If there is a previous run of the parent commit (same seeds, e.g. kept
+   from before the change), use
+   `python3 -I tools/bottest/compare.py <old>-s1,<old>-s2 tools/bottest/logs-s1,tools/bottest/logs-s2`.
+   It prints headline deltas, the maps that changed most, stuck causes and stranded
+   bots. Otherwise compare `python3 -I tools/bottest/summarize.py tools/bottest/logs-s1 tools/bottest/logs-s2`
+   with the last sweep table in
+   `docs/superpowers/specs/2026-11-27-dukebot-navigation-design.md`. Key numbers:
    - item reach % (higher is better);
    - stuck events per bot-minute (lower is better);
    - fall deaths (lower is better);

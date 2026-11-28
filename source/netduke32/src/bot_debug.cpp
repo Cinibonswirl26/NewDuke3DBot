@@ -689,10 +689,54 @@ static void BotDebug_WriteReport(char const *fileName)
     OSD_Printf("bot_navtest: wrote %s\n", fileName);
 }
 
+// bot_at: console commands scheduled for a game tick (offline tests: a
+// bot_mark or bot_nav_dump mid-match, a bot_goto after the bots spread out).
+static struct
+{
+    int32_t tick;
+    char    cmd[120];
+} botAt[16];
+static int32_t botAtCount;
+
+static int osdcmd_bot_at(osdcmdptr_t parm)
+{
+    if (numplayers > 1)
+    {
+        OSD_Printf("bot_at: offline tests only\n");
+        return OSDCMD_OK;
+    }
+    if (parm->numparms < 2)
+        return OSDCMD_SHOWHELP;
+    if (botAtCount >= (int32_t)ARRAY_SIZE(botAt))
+    {
+        OSD_Printf("bot_at: queue full\n");
+        return OSDCMD_OK;
+    }
+    auto e  = &botAt[botAtCount++];
+    e->tick = Batol(parm->parms[0]);
+    e->cmd[0] = 0;
+    for (int i = 1, o = 0; i < parm->numparms && o < (int)sizeof(e->cmd) - 2; i++)
+        o += Bsnprintf(e->cmd + o, sizeof(e->cmd) - o, "%s%s", i > 1 ? " " : "", parm->parms[i]);
+    return OSDCMD_OK;
+}
+
 void BotDebug_EndTick(void)
 {
     if (ud.pause_on)
         return;
+
+    // Due bot_at commands, in the order given.
+    for (int32_t i = 0; i < botAtCount;)
+        if (gameTick >= botAt[i].tick && numplayers < 2)
+        {
+            char cmd[120];
+            Bstrncpyz(cmd, botAt[i].cmd, sizeof(cmd));
+            for (int32_t j = i + 1; j < botAtCount; j++) botAt[j - 1] = botAt[j];
+            botAtCount--;
+            OSD_Dispatch(cmd);
+        }
+        else
+            i++;
 
     if (giveJetpackPending)
     {
@@ -973,6 +1017,35 @@ static int osdcmd_bot_goto(osdcmdptr_t parm)
     return OSDCMD_OK;
 }
 
+int32_t bot_seed = 0;  // Offline tests: shifts every bot's random seed (sweeps over several seeds).
+
+// Observation only: one log line per bot, to tie a moment in a video (or a
+// playtest note) to the bots' state. Bind it to a key: bind "F12" "bot_mark".
+static int osdcmd_bot_mark(osdcmdptr_t parm)
+{
+    char note[128] = "";
+    for (int i = 0, o = 0; i < parm->numparms && o < (int)sizeof(note) - 2; i++)
+        o += Bsnprintf(note + o, sizeof(note) - o, "%s%s", i ? " " : "", parm->parms[i]);
+    OSD_Printf("MARK tick %d map E%dL%d note \"%s\"\n", gameTick, ud.volume_number + 1, ud.level_number + 1, note);
+    for (int i = 0; i < ud.multimode; i++)
+    {
+        auto const p = g_player[i].ps;
+        if (!p || !g_player[i].isBot)
+            continue;
+        auto const bp  = &botPaths[i];
+        auto const bot = &botAI[i];
+        int32_t    node = -1, ltype = -1, lflags = 0, lsect = -1;
+        if (bp->valid && bp->cur < bp->len)
+            node = bp->wp[bp->cur].node, ltype = bp->wp[bp->cur].linkType, lflags = bp->wp[bp->cur].linkFlags, lsect = bp->wp[bp->cur].linkSect;
+        OSD_Printf("MARK p%d %s pos %d %d %d sect %d hp %d dead %d | wp %d/%d node %d (sect %d) link %d flags %d lsect %d | goal %d %d %d goalnode %d sprite %d "
+                   "| stalled %d stuck %d repaths %d detour %d blast %d\n",
+                   i, g_player[i].user_name, p->pos.x, p->pos.y, p->pos.z, p->cursectnum, sprite[p->i].extra, p->dead_flag, bp->cur, bp->len, node,
+                   node >= 0 ? g_nav.nodes[node].sect : -1, ltype, lflags, lsect, bot->goalPos.x, bot->goalPos.y, bot->goalPos.z, bp->goalNode, bot->goalSprite,
+                   gameTick - bp->progressTick, bp->stuckEvents, bp->repaths, bp->detourSwitch, bp->blastSect);
+    }
+    return OSDCMD_OK;
+}
+
 static int osdcmd_bot_give_jetpack(osdcmdptr_t UNUSED(parm))
 {
     UNREFERENCED_CONST_PARAMETER(parm);
@@ -992,6 +1065,11 @@ void BotDebug_RegisterCommands(void)
     OSD_RegisterFunction("bot_physics", "bot_physics [player]: measure jump/run/fall/jetpack physics with BotSim from a player's position", osdcmd_bot_physics);
     static osdcvardata_t cvar_bot_debug = { "bot_debug", "bot_debug: bot debug output level (0-3)", (void *)&bot_debug, CVAR_INT, 0, 3 };
     OSD_RegisterCvar(&cvar_bot_debug, osdcmd_cvar_set);
+    OSD_RegisterFunction("bot_at", "bot_at <tick> <command...>: (offline tests) run a console command at a game tick (the count restarts at each map)", osdcmd_bot_at);
+    OSD_RegisterFunction("bot_mark", "bot_mark [note]: log every bot's position, path and goal (to match a video or note to the log)", osdcmd_bot_mark);
+    static osdcvardata_t cvar_bot_seed
+    = { "bot_seed", "bot_seed: offline tests only, shifts every bot's random seed (set before the map loads)", (void *)&bot_seed, CVAR_INT | CVAR_NOSAVE, 0, 65535 };
+    OSD_RegisterCvar(&cvar_bot_seed, osdcmd_cvar_set);
     static osdcvardata_t cvar_bot_turbo
     = { "bot_turbo", "bot_turbo: offline only, extra game ticks per frame for fast headless tests", (void *)&bot_turbo, CVAR_INT, 0, 64 };
     OSD_RegisterCvar(&cvar_bot_turbo, osdcmd_cvar_set);

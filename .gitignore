@@ -97,6 +97,6 @@ project.xcworkspace/
 *.rar
 /botrun/
 /tools/bottest/out/
-/tools/bottest/logs/
+/tools/bottest/logs*/
 /tools/bottest/__pycache__/
 /botrun-par/

@@ -2738,7 +2738,9 @@ int32_t BotNav_KeyCardSprite(uint8_t keyBit)
 
 static void    Nav_Dump(char const *fileName);
 static char    navPendingDump[BMAX_PATH];
-static int32_t navWhyA = -1, navWhyB = -1, navWhyLevel = 0;
+static int32_t navWhyLevel = 0;  // Lift level of the query being run.
+// Queries made before the map is built (autoexec.cfg), run in order after it.
+static int32_t navWhyQueue[16][3], navWhyQueued;
 
 static void Nav_SetAllLifts(int32_t level);
 
@@ -2971,11 +2973,14 @@ void BotNav_BuildForMap(void)
     LOG_F(INFO, "BotNav: %d nodes, %d links, %d/%d items and %d/%d spawns reachable, built in %d ms", g_nav.numNodes, g_nav.numLinks, g_nav.numItemsReachable,
           g_nav.numItems, g_nav.numSpawnsReachable, g_nav.numSpawns, g_nav.buildMs);
 
-    if (navWhyA >= 0)
+    // Queued from autoexec.cfg, which runs before any netgame is set up:
+    // check again that this is offline (Nav_Why edits sectors for a moment).
+    for (int32_t q = 0; q < navWhyQueued && numplayers < 2; q++)
     {
-        Nav_Why(navWhyA, navWhyB);
-        navWhyA = navWhyB = -1;
+        navWhyLevel = navWhyQueue[q][2];
+        Nav_Why(navWhyQueue[q][0], navWhyQueue[q][1]);
     }
+    navWhyQueued = 0;
 
     if (navPendingDump[0])
     {
@@ -3180,14 +3185,19 @@ static int osdcmd_bot_nav_why(osdcmdptr_t parm)
 
     if (parm->numparms < 2)
         return OSDCMD_SHOWHELP;
-    navWhyA     = Batol(parm->parms[0]);
-    navWhyB     = Batol(parm->parms[1]);
-    navWhyLevel = (parm->numparms >= 3) ? Batol(parm->parms[2]) : 0;
+    int32_t const a = Batol(parm->parms[0]), b = Batol(parm->parms[1]), level = (parm->numparms >= 3) ? Batol(parm->parms[2]) : 0;
     if (g_nav.built)
     {
-        Nav_Why(navWhyA, navWhyB);
-        navWhyA = navWhyB = -1;
+        navWhyLevel = level;
+        Nav_Why(a, b);
     }
+    else if (navWhyQueued < (int32_t)ARRAY_SIZE(navWhyQueue))
+    {
+        navWhyQueue[navWhyQueued][0] = a, navWhyQueue[navWhyQueued][1] = b, navWhyQueue[navWhyQueued][2] = level;
+        navWhyQueued++;
+    }
+    else
+        OSD_Printf("bot_nav_why: queue full (%d), dropped\n", (int)ARRAY_SIZE(navWhyQueue));
     return OSDCMD_OK;
 }
 

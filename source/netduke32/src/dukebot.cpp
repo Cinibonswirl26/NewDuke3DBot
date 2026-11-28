@@ -245,7 +245,8 @@ static void DukeBot_Init(int32_t playerNum)
     bot->seekSpriteCooldown = bot->seekSpriteFailCount = 0;
     bot->waterSubmergeTime                             = 0;
 
-    bot->rand = 1996 + playerNum;
+    // bot_seed is a per-client cvar: offline tests only, never in a netgame.
+    bot->rand = 1996 + playerNum + ((numplayers < 2) ? bot_seed * MAXPLAYERS : 0);
 
     bot->goalPos     = g_player[playerNum].ps->pos;
     bot->patrolUntil = 0;

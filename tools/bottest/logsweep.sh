@@ -5,11 +5,22 @@
 # Usage: tools/bottest/logsweep.sh [ticks] [bots] [maps...]
 #   maps default to all Atomic maps (E1L1 ... E4L11).
 # Env: DUKE3D_GRP (required), JOBS (default: nproc), BOT_DEBUG (default 1),
-#      LOGOUT (default tools/bottest/logs).
+#      LOGOUT (default tools/bottest/logs), SEED (bot_seed, default 0),
+#      SEEDS (e.g. "1 2 3": one sweep per seed into $LOGOUT-s<N>; average them
+#      with summarize.py or compare.py, which take several folders).
 # Output: $LOGOUT/<map>.log and $LOGOUT/<map>.json.
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
+
+if [[ -n "${SEEDS:-}" ]]; then
+    base="${LOGOUT:-$repo/tools/bottest/logs}"
+    for s in $SEEDS; do
+        echo "== seed $s -> $base-s$s"
+        SEEDS="" SEED="$s" LOGOUT="$base-s$s" "$0" "$@"
+    done
+    exit 0
+fi
 ticks="${1:-3600}"
 bots="${2:-8}"
 shift $(( $# > 2 ? 2 : $# )) || true
@@ -36,6 +47,7 @@ run_map() {
         echo "r_maxfps 0"
         echo "bot_turbo 16"
         echo "bot_debug ${BOT_DEBUG:-1}"
+        echo "bot_seed ${SEED:-0}"
         echo "bot_navtest $ticks $name.json"
     } > "$dir/autoexec.cfg"
     BOTRUN_DIR="$dir" "$repo/tools/bottest/run.sh" --timeout 900 -- "-q$bots" -a "-v$v" "-l$l" > /dev/null 2>&1 || true

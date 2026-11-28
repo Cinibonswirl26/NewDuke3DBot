@@ -77,9 +77,16 @@ tools/bottest/sweep.sh 9000 8                          # all 41 maps, 5 min each
 tools/bottest/determinism.sh 1 1 3000 8                # two identical runs must match exactly
 python3 -I tools/bottest/render_nav.py botrun/navdump.txt out.png --links   # after bot_nav_dump
 JOBS=4 tools/bottest/logsweep.sh 9000 8                # all maps in parallel with bot_debug logs (~2 min)
+SEEDS="1 2" JOBS=4 tools/bottest/logsweep.sh 9000 8    # one sweep per bot_seed into logs-s1, logs-s2 (averaging cuts noise)
+python3 -I tools/bottest/summarize.py tools/bottest/logs-s1 tools/bottest/logs-s2  # per-seed headline numbers, mean, spread
+python3 -I tools/bottest/compare.py OLD-s1,OLD-s2 NEW-s1,NEW-s2 [--count REGEX] [--pairs]  # before/after: deltas, maps, stuck causes, stranded bots
 python3 -I tools/bottest/stuckreport.py tools/bottest/logs --examples 5   # classify STUCK events
 python3 -I tools/bottest/mapinfo.py $DUKE3D_GRP E1L1 sect 12 34          # sector tags, SEs, activators from the GRP
+python3 -I tools/bottest/navquery.py navdump.txt sect 201 | comp 51 | node 123 | png 201 out.png  # graph around a spot
 ```
+
+The `/mapcase` skill walks through investigating one bad spot (map data, probes, graph,
+render); `/navtest` is the regression check.
 
 Things that will bite you:
 - Headless runs need `r_maxfps 0` in `autoexec.cfg`. `run.sh` creates a `netduke32.cfg`
@@ -89,9 +96,14 @@ Things that will bite you:
 - The sandbox has no IPv6, which NetDuke32's ENet needs, so a real netgame can't be run
   here. Netgame sync must be checked by the user on their PC.
 - Useful console commands: `bot_debug 1|2` (stuck and death logging), `bot_nav_why
-  <sectA> <sectB> [liftLevel]`, `bot_nav_dump`, `bot_physics`, `bot_give_jetpack`
-  (offline test cheat), `bot_goto <sector>` (offline test: all bots head there, e.g. to
-  check a breakable wall or a puzzle door), `bot_nav_show`, `bot_path_show`.
+  <sectA> <sectB> [liftLevel]` (queued until the map is built, up to 16), `bot_nav_dump`,
+  `bot_physics`, `bot_give_jetpack` (offline test cheat), `bot_goto <sector>` (offline
+  test: all bots head there, e.g. to check a breakable wall or a puzzle door),
+  `bot_nav_show`, `bot_path_show`.
+- Offline test helpers: `bot_seed N` (shifts every bot's random seed; set before the map
+  loads), `bot_at <tick> <command>` (runs a console command mid-match), and `bot_mark
+  [note]` (logs every bot's position, path and goal; the user can bind it to a key,
+  `bind "F12" "bot_mark"`, to tie a video moment to the log).
 - `bot_debug 1` log lines worth grepping: `STUCK*`, `REPATH`, `STUCK-LOOP`, `PLANFAIL`,
   `BLAST` (breakable-wall detours), `AIM`, `BREAKABLE`, `DEATH`.
 - Bots must never end the round: no exit sectors, exit switches or nuke buttons

@@ -2,6 +2,9 @@
 """Summarise bot_navtest JSON reports written by tools/bottest/sweep.sh.
 
 Usage: summarize.py <dir-with-json> [--json summary.json]
+       summarize.py <dir1> <dir2> ...   (e.g. logs-s1 logs-s2 logs-s3 from
+                                         SEEDS="1 2 3" logsweep.sh: headline
+                                         numbers per folder, mean and spread)
 """
 import json
 import os
@@ -88,6 +91,60 @@ def map_row(rep):
     return row
 
 
+def totals(rows):
+    """Headline numbers for one sweep (one folder)."""
+    ok = [r for r in rows if "error" not in r]
+    t = {"errors": len(rows) - len(ok)}
+    if not ok:
+        return t
+    avg = lambda k: sum(r[k] for r in ok) / len(ok)
+    t.update({
+        "speed": avg("speed"), "stuck_s": avg("stuck_per_min"), "stuck_ev": avg("stuck_ev_per_min"),
+        "repaths": avg("repaths_per_min"), "item_reach": sum(r.get("item_reach") or 0 for r in ok) / len(ok),
+        "items": sum(r["items"] for r in ok), "think_us": max(r["us_think"] for r in ok),
+        "falls": sum(r["fall_deaths"] for r in ok), "deaths": sum(r["deaths"] for r in ok),
+        "goals_fail": sum(r["goals_fail"] for r in ok),
+    })
+    sc = [r for r in ok if r.get("secrets") is not None]
+    if sc:
+        for k in ("sec_found", "secrets", "sec_reach", "sec_jet", "sec_taken"):
+            t[k] = sum(r[k] for r in sc)
+    rm = [r for r in ok if r.get("rooms") is not None]
+    if rm:
+        t["rooms"] = sum(r["rooms"] for r in rm) / len(rm)
+    ex = [r for r in ok if r.get("cov") is not None]
+    if ex:
+        t["coverage"] = sum(r["cov"] for r in ex) / len(ex)
+        trips = sum(r["trips"] for r in ok)
+        t["trips"] = trips
+        t["trips_slow_pct"] = 100.0 * sum(r["trips_slow"] for r in ok) / max(trips, 1)
+    return t
+
+
+# Order and format of the headline numbers in multi-folder output.
+HEADLINE = [("stuck_ev", "stuck events /bot-min", ".2f"), ("stuck_s", "stuck s /bot-min", ".2f"),
+            ("repaths", "repaths /bot-min", ".2f"), ("rooms", "rooms visited %", ".1f"),
+            ("coverage", "coverage %", ".1f"), ("item_reach", "item reach %", ".1f"), ("items", "items picked", ".0f"),
+            ("sec_found", "secrets found", ".0f"), ("sec_reach", "secrets reachable", ".0f"),
+            ("sec_jet", "secrets w/ jetpack", ".0f"), ("sec_taken", "secret pickups", ".0f"),
+            ("falls", "fall deaths", ".0f"), ("deaths", "deaths", ".0f"), ("goals_fail", "goals failed", ".0f"),
+            ("trips", "trips done", ".0f"), ("speed", "speed u/s", ".0f"), ("think_us", "max think us", ".0f"),
+            ("errors", "errors", ".0f")]
+
+
+def multi(dirs):
+    tots = [totals([map_row(r) for r in load(d)]) for d in dirs]
+    names = [os.path.basename(os.path.normpath(d)) for d in dirs]
+    print("%-22s " % "metric" + " ".join("%10s" % n[-10:] for n in names) + " %10s %8s" % ("mean", "spread"))
+    for key, label, spec in HEADLINE:
+        vals = [t.get(key) for t in tots]
+        if all(v is None for v in vals):
+            continue
+        have = [v for v in vals if v is not None]
+        mean = sum(have) / len(have)
+        print("%-22s " % label + " ".join("%10s" % fmt(v, spec) for v in vals) + " %10s %8s" % (format(mean, spec), format(max(have) - min(have), spec)))
+
+
 def fmt(v, spec):
     if v is None:
         return "-"
@@ -95,7 +152,14 @@ def fmt(v, spec):
 
 
 def main():
-    directory = sys.argv[1]
+    args = sys.argv[1:]
+    if "--json" in args:
+        i = args.index("--json")
+        args = args[:i] + args[i + 2:]
+    if len(args) > 1:
+        multi(args)
+        return
+    directory = args[0]
     rows = [map_row(r) for r in load(directory)]
 
     hdr = "%-6s %5s %6s %6s %5s %6s %6s %6s %6s %6s %6s %5s %6s %6s %6s %5s %5s %5s %5s" % (
