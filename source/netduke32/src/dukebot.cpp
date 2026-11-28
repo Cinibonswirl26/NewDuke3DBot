@@ -609,7 +609,7 @@ void DukeBot_GetInput(int snum, input_t *syn)
     // Collect / explore phases.
     if (gameTick >= bot->phaseUntil)
     {
-        bool const explore = !DukeBot_Exploring(bot);
+        bool const explore = (bot->exploreUntil == 0);  // 0 while collecting.
         bot->exploreUntil  = explore ? gameTick + BOT_EXPLORE_TIME : 0;
         bot->phaseUntil    = gameTick + (explore ? BOT_EXPLORE_TIME : BOT_COLLECT_TIME);
         bot->patrolUntil   = gameTick;  // Pick a new spot for the new phase.

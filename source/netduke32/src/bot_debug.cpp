@@ -242,6 +242,71 @@ static void Explore_WriteJSON(FILE *f)
     fprintf(f, "]},\n");
 }
 
+// ---- Secret areas (observation only) ---------------------------------------
+// Sectors with lotag 32767 at map load. For each: does the nav graph have
+// nodes there, is it explorable (reachable from a spawn and back), did a bot
+// get in, and the pickups in it and its neighbour sectors (a secret sector is
+// often a small trigger inside the secret room).
+
+#define EXPLORE_MAXSECRETS 64
+static int16_t secretSect[EXPLORE_MAXSECRETS];
+static int32_t secretFound[EXPLORE_MAXSECRETS];  // Tick a bot first got in, or -1.
+static int32_t numSecrets;
+
+static void Secrets_Reset(void)
+{
+    numSecrets = 0;
+    for (int16_t s = 0; s < numsectors && numSecrets < EXPLORE_MAXSECRETS; s++)
+        if ((uint16_t)sector[s].lotag == 32767)
+        {
+            secretSect[numSecrets]  = s;
+            secretFound[numSecrets] = -1;
+            numSecrets++;
+        }
+}
+
+static void Secrets_Visit(int playerNum, int32_t elapsed)
+{
+    int16_t const s = g_player[playerNum].ps->cursectnum;
+    for (int32_t i = 0; i < numSecrets; i++)
+        if (secretSect[i] == s && secretFound[i] < 0)
+            secretFound[i] = elapsed;
+}
+
+static bool Secrets_InArea(int32_t k, int16_t sect)
+{
+    int16_t const s = secretSect[k];
+    if (sect == s)
+        return true;
+    for (int32_t w = sector[s].wallptr, we = w + sector[s].wallnum; w < we; w++)
+        if (wall[w].nextsector == sect)
+            return true;
+    return false;
+}
+
+static void Secrets_WriteJSON(FILE *f)
+{
+    fprintf(f, "  \"secrets\": [");
+    for (int32_t k = 0; k < numSecrets; k++)
+    {
+        int16_t const s     = secretSect[k];
+        int32_t       nodes = 0, reach = 0;
+        if (g_nav.built && exploreReach && exploreGen == g_nav.generation)
+            for (int32_t i = g_nav.sectFirstNode[s], ie = i + g_nav.sectNumNodes[s]; i < ie; i++) nodes++, reach += exploreReach[i];
+        else if (g_nav.built)
+            nodes = g_nav.sectNumNodes[s];
+
+        int32_t items = 0;
+        for (int32_t i = 0; i < MAXSPRITES; i++)
+            if (sprite[i].statnum != MAXSTATUS && BotNav_IsPickup(sprite[i].picnum) && Secrets_InArea(k, sprite[i].sectnum))
+                items++;
+
+        fprintf(f, "%s{\"sect\": %d, \"nodes\": %d, \"explorable\": %d, \"found\": %d, \"items\": %d}", k ? ", " : "", s, nodes, reach,
+                secretFound[k] >= 0 ? secretFound[k] / REALGAMETICSPERSEC : -1, items);
+    }
+    fprintf(f, "],\n");
+}
+
 // ---- Sim validation -------------------------------------------------------
 
 typedef struct
@@ -289,6 +354,7 @@ void BotDebug_MapLoaded(void)
 {
     BotDebug_ResetMetrics();
     Explore_Reset();
+    Secrets_Reset();
     navTestElapsed = 0;
 }
 
@@ -423,7 +489,7 @@ static void BotDebug_UpdateMetrics(void)
 
         m->aliveTicks++;
         if (g_player[i].isBot)
-            Explore_Visit(i);
+            Explore_Visit(i), Secrets_Visit(i, navTestElapsed);
 
         int32_t const step = ldist(&m->lastPos, &p->pos);
         if (step < 2048)  // Bigger jumps are teleports/respawns.
@@ -471,6 +537,7 @@ static void BotDebug_WriteReport(char const *fileName)
 
     BotNav_WriteReportJSON(f);
     Explore_WriteJSON(f);
+    Secrets_WriteJSON(f);
 
     fprintf(f,
             "  \"simtest\": {\"samples\": %" PRId64 ", \"exact\": %" PRId64 ", \"within16\": %" PRId64 ", \"skipped\": %" PRId64 ", \"meanErrXY\": %" PRId64
