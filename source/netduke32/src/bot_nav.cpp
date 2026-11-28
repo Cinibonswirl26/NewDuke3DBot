@@ -23,6 +23,8 @@ as published by the Free Software Foundation.
 #include "bot_nav.h"
 #include "bot_sim.h"
 
+#include <algorithm>
+
 NavGraph_t g_nav;
 int32_t    bot_nav_show;
 
@@ -184,6 +186,7 @@ void BotNav_Free(void)
     DO_FREE_AND_NULL(g_nav.sectSEDoor);
     DO_FREE_AND_NULL(g_nav.sectSecretArea);
     DO_FREE_AND_NULL(g_nav.sectBreakTag);
+    DO_FREE_AND_NULL(g_nav.sectBreakOpen);
     DO_FREE_AND_NULL(g_nav.breakTriggers);
     g_nav.numBreakTriggers = 0;
     DO_FREE_AND_NULL(g_nav.secretNodes);
@@ -1197,6 +1200,10 @@ static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
             info.doorSect = b->sect;
         if (info.doorSect < 0 && (a->flags & NNF_DOOR))
             info.doorSect = a->sect;
+        if (info.breakSect < 0 && BotNav_IsBreakable(b->sect))
+            info.breakSect = b->sect;
+        if (info.breakSect < 0 && BotNav_IsBreakable(a->sect))
+            info.breakSect = a->sect;
         *outInfo = info;
         return Nav_EmitLink(bi, NL_CROUCH, baseCost * 2 + hazardCost + ((info.doorSect >= 0) ? 15 * NAV_COST_SCALE : 0), &info, 0);
     }
@@ -1243,7 +1250,8 @@ static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
 }
 
 // Test both directions between two nodes. A flat walk is symmetric, so the
-// reverse link is copied instead of re-tested.
+// reverse link is copied instead of re-tested. A crouch link is not: a node
+// pushed inside a step's clip distance in a vent can be left but not entered.
 static void Nav_TryPair(int32_t ai, int32_t bi)
 {
     auto const a = &g_nav.nodes[ai];
@@ -1252,7 +1260,7 @@ static void Nav_TryPair(int32_t ai, int32_t bi)
     NavMoveInfo_t info;
     NavLink_t    *ab = Nav_TryLink(ai, bi, &info);
 
-    if (ab && (ab->type == NL_WALK || ab->type == NL_SWIM || ab->type == NL_CROUCH) && info.maxDrop < (16 << 8) && klabs(a->pos.z - b->pos.z) < (16 << 8)
+    if (ab && (ab->type == NL_WALK || ab->type == NL_SWIM) && info.maxDrop < (16 << 8) && klabs(a->pos.z - b->pos.z) < (16 << 8)
         && ((a->flags ^ b->flags) & (NNF_WATER | NNF_UNDERWATER)) == 0)
     {
         NavLink_t const copy = *ab;
@@ -1337,7 +1345,7 @@ static void Nav_BuildTransportLinks(void)
 
     NavMoveInfo_t info;
     Bmemset(&info, 0, sizeof(info));
-    info.doorSect = info.liftSect = -1;
+    info.doorSect = info.liftSect = info.breakSect = -1;
 
     for (int32_t i = headspritestat[STAT_TRANSPORT]; i >= 0; i = nextspritestat[i])
     {
@@ -1411,7 +1419,7 @@ static void Nav_BuildJetpackLinks(void)
 {
     NavMoveInfo_t info;
     Bmemset(&info, 0, sizeof(info));
-    info.doorSect = info.liftSect = -1;
+    info.doorSect = info.liftSect = info.breakSect = -1;
 
     int32_t const radius = 448;
     int32_t       made   = 0;
@@ -1486,6 +1494,107 @@ static void Nav_BuildJetpackLinks(void)
         OSD_Printf("nav: %d jetpack links\n", made);
 }
 
+// Neighbouring sectors whose nodes ended up just too far apart to link (a
+// narrow gap between grids, a short doorway without portal samples): try
+// their few closest node pairs again with a longer reach. The sweeps still
+// decide; this only offers more candidates. Pairs already linked either
+// way, lifts and very big sectors (always well linked) are skipped.
+static void Nav_BridgeGaps(void)
+{
+    // Sector pairs that already have a link (in either direction).
+    uint32_t *keys = (uint32_t *)Xmalloc(max(navNumTemp, 1) * sizeof(uint32_t));
+    int32_t   nk   = 0;
+    for (int32_t t = 0; t < navNumTemp; t++)
+    {
+        int32_t const a = g_nav.nodes[navTemp[t].from].sect, b = g_nav.nodes[navTemp[t].link.to].sect;
+        if (a != b)
+            keys[nk++] = ((uint32_t)min(a, b) << 16) | (uint32_t)max(a, b);
+    }
+    std::sort(keys, keys + nk);
+    nk = (int32_t)(std::unique(keys, keys + nk) - keys);
+
+    int32_t bridged = 0;
+    auto bridge = [&](int32_t s, int32_t t)
+    {
+        int32_t const na = g_nav.sectNumNodes[s], nb = g_nav.sectNumNodes[t];
+        if (!na || !nb || (int64_t)na * nb > 200000 || BotNav_IsLift(s) || BotNav_IsLift(t))
+            return;
+        uint32_t const key = ((uint32_t)min(s, t) << 16) | (uint32_t)max(s, t);
+        if (std::binary_search(keys, keys + nk, key))
+            return;
+
+        // The three closest pairs within reach.
+        int32_t bestA[3] = { -1, -1, -1 }, bestB[3] = { -1, -1, -1 }, bestD[3] = { INT32_MAX, INT32_MAX, INT32_MAX };
+        for (int32_t i = g_nav.sectFirstNode[s], ie = i + na; i < ie; i++)
+            for (int32_t j = g_nav.sectFirstNode[t], je = j + nb; j < je; j++)
+            {
+                int32_t const d = Nav_Dist2D(g_nav.nodes[i].pos.x - g_nav.nodes[j].pos.x, g_nav.nodes[i].pos.y - g_nav.nodes[j].pos.y);
+                if (d > 640 || d >= bestD[2])
+                    continue;
+                int32_t k = 2;
+                while (k > 0 && d < bestD[k - 1])
+                    bestD[k] = bestD[k - 1], bestA[k] = bestA[k - 1], bestB[k] = bestB[k - 1], k--;
+                bestD[k] = d, bestA[k] = i, bestB[k] = j;
+            }
+        // Both directions are tested: Nav_TryPair's copy of a flat link for the
+        // way back does not hold for these pairs (a node pushed inside a step's
+        // clip distance can be left but not entered).
+        int32_t const before = navNumTemp;
+        for (int32_t k = 0; k < 3; k++)
+            if (bestA[k] >= 0)
+            {
+                NavMoveInfo_t info;
+                Nav_TryLink(bestA[k], bestB[k], &info);
+                Nav_TryLink(bestB[k], bestA[k], &info);
+                bridged++;
+            }
+        if (navNumTemp > before)
+            LOG_F(INFO, "BotNav: bridged sectors %d-%d with %d links", s, t, navNumTemp - before);
+    };
+
+    // Each sector with nodes against its neighbours with nodes, directly or
+    // through one node-less sector (a narrow strip, a door frame). Candidate
+    // pairs are collected, sorted and deduplicated first so each is tried once.
+    int32_t   nc = 0, maxc = 1024;
+    uint32_t *cand = (uint32_t *)Xmalloc(maxc * sizeof(uint32_t));
+    auto addCand = [&](int32_t s, int32_t t)
+    {
+        if (nc >= maxc)
+            maxc *= 2, cand = (uint32_t *)Xrealloc(cand, maxc * sizeof(uint32_t));
+        cand[nc++] = ((uint32_t)s << 16) | (uint32_t)t;
+    };
+    for (int32_t s = 0; s < numsectors; s++)
+    {
+        if (!g_nav.sectNumNodes[s])
+            continue;
+        for (int32_t w = sector[s].wallptr, we = w + sector[s].wallnum; w < we; w++)
+        {
+            int32_t const m = wall[w].nextsector;
+            if (m < 0)
+                continue;
+            if (g_nav.sectNumNodes[m])
+            {
+                if (m > s)
+                    addCand(s, m);
+                continue;
+            }
+            for (int32_t v = sector[m].wallptr, ve = v + sector[m].wallnum; v < ve; v++)
+            {
+                int32_t const t = wall[v].nextsector;
+                if (t > s && g_nav.sectNumNodes[t])
+                    addCand(s, t);
+            }
+        }
+    }
+    std::sort(cand, cand + nc);
+    nc = (int32_t)(std::unique(cand, cand + nc) - cand);
+    for (int32_t c = 0; c < nc; c++) bridge(cand[c] >> 16, cand[c] & 0xffff);
+    Xfree(cand);
+    Xfree(keys);
+    if (bridged)
+        LOG_F(INFO, "BotNav: %d node pairs tried across unlinked neighbouring sectors", bridged);
+}
+
 static void Nav_BuildLinks(void)
 {
     int32_t const rPortal2 = NAV_PORTAL_LINK_RADIUS * NAV_PORTAL_LINK_RADIUS;
@@ -1549,6 +1658,8 @@ static void Nav_BuildLinks(void)
         Nav_SetAllLifts(0);
     navLiftPass = 0;
 
+    Nav_BridgeGaps();
+
     // Ride links: each activated-height node pairs with the resting node below/above it.
     for (int32_t xi = 0; xi < g_nav.numNodes; xi++)
     {
@@ -1575,8 +1686,9 @@ static void Nav_BuildLinks(void)
 
         NavMoveInfo_t info;
         Bmemset(&info, 0, sizeof(info));
-        info.doorSect = -1;
-        info.liftSect = s;
+        info.doorSect  = -1;
+        info.breakSect = -1;
+        info.liftSect  = s;
 
         navCurFrom = best;
         Nav_EmitLink(xi, NL_RIDE, cost, &info, 0);  // Ride up/down: lift starts at rest.
@@ -2357,11 +2469,15 @@ void BotNav_UpdateFrames(void)
 
 static void Nav_MarkBreakables(void)
 {
-    g_nav.sectBreakTag = (int16_t *)Xcalloc(numsectors, sizeof(int16_t));
+    g_nav.sectBreakTag  = (int16_t *)Xcalloc(numsectors, sizeof(int16_t));
+    g_nav.sectBreakOpen = (int32_t *)Xcalloc(numsectors, sizeof(int32_t));
     for (int32_t i = headspritestat[STAT_EFFECTOR]; i >= 0; i = nextspritestat[i])
         if (sprite[i].lotag == SE_13_EXPLOSIVE && sprite[i].hitag > 0 && (unsigned)sprite[i].sectnum < (unsigned)numsectors
             && actor[i].t_data[2] == 0)
-            g_nav.sectBreakTag[sprite[i].sectnum] = sprite[i].hitag + 1;
+        {
+            g_nav.sectBreakTag[sprite[i].sectnum]  = sprite[i].hitag + 1;
+            g_nav.sectBreakOpen[sprite[i].sectnum] = actor[i].t_data[1] - actor[i].t_data[0];
+        }
 }
 
 static void Nav_IndexBreakTriggers(void)
@@ -2399,7 +2515,9 @@ int32_t BotNav_BreakHitag(int16_t sect)
 
 bool BotNav_BreakShut(int16_t sect)
 {
-    if (!BotNav_IsBreakable(sect) || sector[sect].floorz - sector[sect].ceilingz >= (44 << 8))
+    // Shut while much lower than its blown-open height (which can itself be
+    // a crawlspace under standing height).
+    if (!BotNav_IsBreakable(sect) || sector[sect].floorz - sector[sect].ceilingz >= min(44 << 8, g_nav.sectBreakOpen[sect] / 2))
         return false;
     // Already set off (opening): not shut any more.
     for (int32_t i = headspritesect[sect]; i >= 0; i = nextspritesect[i])

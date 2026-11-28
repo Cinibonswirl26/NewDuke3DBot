@@ -167,6 +167,7 @@ typedef struct
     uint8_t     *sectSEDoor;        // Per sector: SE31/SE32 floor/ceiling mover that is shut in one of its two states.
     uint8_t     *sectSecretArea;    // Per sector: a secret sector (lotag 32767 at map load) or next to one.
     int16_t     *sectBreakTag;      // Per sector: hitag + 1 of its breakable-wall effector (SE13), or 0.
+    int32_t     *sectBreakOpen;     // Per breakable sector: floor-ceiling gap once blown open.
     NavBreakTrigger_t *breakTriggers;
     int32_t      numBreakTriggers;
     int32_t     *secretNodes;       // A target node for each secret on the main component.

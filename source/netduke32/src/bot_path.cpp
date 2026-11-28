@@ -30,6 +30,14 @@ int32_t   bot_path_show;
 #define BOTPATH_REPLAN_TICKS (3 * REALGAMETICSPERSEC)
 #define BOTPATH_MAXINPUT     2880
 
+// A move that does nothing: no weapon wish, nothing to aim at.
+static inline void Path_ClearMove(BotMove_t *out)
+{
+    Bmemset(out, 0, sizeof(BotMove_t));
+    out->aimSprite  = -1;
+    out->wantWeapon = -1;
+}
+
 static inline int32_t Path_Dist2D(int32_t dx, int32_t dy)
 {
     return ksqrt((uint32_t)(dx * dx + dy * dy));
@@ -1103,7 +1111,7 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
                 || (range >= bp->blastMinDist && range <= Path_BlastMaxDist(bp->blastSprite)
                     && cansee(p->pos.x, p->pos.y, p->pos.z, p->cursectnum, aim.x, aim.y, aim.z, trg->sectnum)))
             {
-                Bmemset(out, 0, sizeof(BotMove_t));
+                Path_ClearMove(out);
                 out->faceAngle  = getangle(aim.x - p->pos.x, aim.y - p->pos.y);
                 out->fire       = !lit;  // Lit: wait for it.
                 out->aimSprite  = bp->blastSprite;
@@ -1159,7 +1167,7 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
             {
                 // Touchplate: step into its sector and stay on the floor there.
                 int16_t const tsect = sprite[sw->spriteNum].sectnum;
-                Bmemset(out, 0, sizeof(BotMove_t));
+                Path_ClearMove(out);
                 out->faceAngle = -1;
                 if (p->cursectnum != tsect)
                 {
@@ -1174,7 +1182,7 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
             if (d < 96)
             {
                 // At the switch: face it and press Use (fresh presses only).
-                Bmemset(out, 0, sizeof(BotMove_t));
+                Path_ClearMove(out);
                 out->faceAngle      = sw->faceAngle;
                 int32_t const delta = G_GetAngleDelta(fix16_to_int(p->q16ang), sw->faceAngle);
                 if (klabs(delta) < 96 && bp->useCooldown <= 0)
@@ -1256,7 +1264,7 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
     auto       bp = &botPaths[playerNum];
     auto const p  = g_player[playerNum].ps;
 
-    Bmemset(out, 0, sizeof(BotMove_t));
+    Path_ClearMove(out);
     out->faceAngle = -1;
 
     if (!g_nav.built || p->cursectnum < 0)
