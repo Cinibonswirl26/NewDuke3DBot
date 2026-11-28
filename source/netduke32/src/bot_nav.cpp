@@ -2613,8 +2613,13 @@ static void Nav_IndexSecrets(void)
     {
         auto const nd = &g_nav.nodes[queue[head++]];
         for (int32_t l = nd->firstLink, le = l + nd->numLinks; l < le; l++)
-            if (g_nav.links[l].type != NL_JETPACK && !foot[g_nav.links[l].to])
-                foot[g_nav.links[l].to] = 1, queue[tail++] = g_nav.links[l].to;
+        {
+            auto const link = &g_nav.links[l];
+            // No flights, and no locks we know no switch for (as the reach stats).
+            if (link->type == NL_JETPACK || foot[link->to] || ((link->flags & NLF_LOCKED) && BotNav_UnlockSwitch(link->sect) < 0))
+                continue;
+            foot[link->to] = 1, queue[tail++] = link->to;
+        }
     }
     Xfree(queue);
 
@@ -2628,10 +2633,11 @@ static void Nav_IndexSecrets(void)
                 g_nav.sectSecretArea[wall[w].nextsector] = 1;
 
         // Target: a main-component node in the secret sector, else in a
-        // neighbour; one reachable on foot if there is one.
+        // neighbour; in each, one reachable on foot if there is one (a ledge
+        // secret stays a flying target, not the floor beside it).
         int32_t best = -1;
-        for (int32_t onFoot = 1; onFoot >= 0 && best < 0; onFoot--)
-            for (int32_t pass = 0; pass < 2 && best < 0; pass++)
+        for (int32_t pass = 0; pass < 2 && best < 0; pass++)
+            for (int32_t onFoot = 1; onFoot >= 0 && best < 0; onFoot--)
                 for (int32_t w = sector[s].wallptr, we = w + sector[s].wallnum; w < we && best < 0; w++)
                 {
                     int16_t const ns = pass ? wall[w].nextsector : s;
@@ -2653,6 +2659,10 @@ static void Nav_IndexSecrets(void)
         }
     }
     Xfree(foot);
+
+    int32_t jet = 0;
+    for (int32_t k = 0; k < g_nav.numSecretNodes; k++) jet += g_nav.secretNeedsJet[k];
+    LOG_F(INFO, "BotNav: %d secret targets, %d only by flying", g_nav.numSecretNodes, jet);
 }
 
 // Before sampling: SE31/SE32 movers whose sector is shut in one state.
