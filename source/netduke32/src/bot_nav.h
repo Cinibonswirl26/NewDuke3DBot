@@ -190,6 +190,10 @@ void BotNav_FallModel(int32_t dropZ, int32_t *ticks, int32_t *damage);
 
 bool BotNav_IsPickup(int picnum);
 
+// Short reason why two sectors' nodes are not linked (offline reports only:
+// temporarily opens doors and restores them).
+void BotNav_WhyReason(int32_t sa, int32_t sb, char *out, int32_t outSize);
+
 // Puzzles: switch that unlocks a locked sector (-1 if none known), and the
 // access card sprite for a key bit (-1 if none on the map).
 int32_t BotNav_UnlockSwitch(int16_t sect);

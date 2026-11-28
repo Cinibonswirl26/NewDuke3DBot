@@ -46,6 +46,7 @@ static BotMetrics_t botMetrics[MAXPLAYERS];
 // the explorable area the bots covered and how fast.
 
 static uint8_t  *exploreReach;            // Per node: explorable.
+static uint8_t  *exploreJet;              // Per node: reachable from a spawn when jetpack flights count.
 static uint16_t *exploreSeen;             // Per node: bit per player who has been there.
 static int32_t   exploreNodes;            // numNodes the arrays were made for.
 static int64_t   exploreArea, exploreSeenArea, exploreBotArea[MAXPLAYERS];
@@ -65,6 +66,7 @@ static inline int64_t Explore_NodeArea(NavNode_t const *n)
 static void Explore_Reset(void)
 {
     DO_FREE_AND_NULL(exploreReach);
+    DO_FREE_AND_NULL(exploreJet);
     DO_FREE_AND_NULL(exploreSeen);
     DO_FREE_AND_NULL(exploreSectArea);
     DO_FREE_AND_NULL(exploreSectSeen);
@@ -94,6 +96,25 @@ static void Explore_Reset(void)
             exploreReach[node] = 1, queue[tail++] = node;
     }
     int32_t const seeds = tail;
+
+    // With jetpack flights (any fuel): which nodes can be reached at all.
+    exploreJet = (uint8_t *)Xcalloc(n, 1);
+    {
+        int32_t *q = (int32_t *)Xmalloc(n * sizeof(int32_t));
+        int32_t  h = 0, t = 0;
+        for (int32_t i = 0; i < seeds; i++)
+            if (!exploreJet[queue[i]])
+                exploreJet[queue[i]] = 1, q[t++] = queue[i];
+        while (h < t)
+        {
+            auto const nd = &g_nav.nodes[q[h++]];
+            for (int32_t l = nd->firstLink, le = l + nd->numLinks; l < le; l++)
+                if (!exploreJet[g_nav.links[l].to])
+                    exploreJet[g_nav.links[l].to] = 1, q[t++] = g_nav.links[l].to;
+        }
+        Xfree(q);
+    }
+
     while (head < tail)
     {
         auto const nd = &g_nav.nodes[queue[head++]];
@@ -249,20 +270,62 @@ static void Explore_WriteJSON(FILE *f)
 // often a small trigger inside the secret room).
 
 #define EXPLORE_MAXSECRETS 64
+#define EXPLORE_MAXSECRETITEMS 256
 static int16_t secretSect[EXPLORE_MAXSECRETS];
 static int32_t secretFound[EXPLORE_MAXSECRETS];  // Tick a bot first got in, or -1.
+static int32_t secretTaken[EXPLORE_MAXSECRETS];  // Pickups taken from the area.
 static int32_t numSecrets;
+static int16_t secretItem[EXPLORE_MAXSECRETITEMS], secretItemOf[EXPLORE_MAXSECRETITEMS];
+static uint8_t secretItemShown[EXPLORE_MAXSECRETITEMS];
+static int32_t numSecretItems;
+
+static bool Secrets_InArea(int32_t k, int16_t sect);
+
+static inline bool Secrets_ItemShown(int16_t i)
+{
+    auto const spr = &sprite[i];
+    return spr->statnum != MAXSTATUS && spr->xrepeat > 0 && spr->yrepeat > 0 && !(spr->cstat & 32768);
+}
 
 static void Secrets_Reset(void)
 {
-    numSecrets = 0;
+    numSecrets = numSecretItems = 0;
     for (int16_t s = 0; s < numsectors && numSecrets < EXPLORE_MAXSECRETS; s++)
         if ((uint16_t)sector[s].lotag == 32767)
         {
             secretSect[numSecrets]  = s;
             secretFound[numSecrets] = -1;
+            secretTaken[numSecrets] = 0;
             numSecrets++;
         }
+
+    // Pickups in each secret area, watched for being taken (they turn
+    // invisible until they respawn).
+    for (int16_t i = 0; i < MAXSPRITES && numSecretItems < EXPLORE_MAXSECRETITEMS; i++)
+    {
+        if (sprite[i].statnum == MAXSTATUS || !BotNav_IsPickup(sprite[i].picnum))
+            continue;
+        for (int32_t k = 0; k < numSecrets; k++)
+            if (Secrets_InArea(k, sprite[i].sectnum))
+            {
+                secretItem[numSecretItems]      = i;
+                secretItemOf[numSecretItems]    = (int16_t)k;
+                secretItemShown[numSecretItems] = Secrets_ItemShown(i);
+                numSecretItems++;
+                break;
+            }
+    }
+}
+
+static void Secrets_Tick(void)
+{
+    for (int32_t j = 0; j < numSecretItems; j++)
+    {
+        bool const shown = Secrets_ItemShown(secretItem[j]);
+        if (secretItemShown[j] && !shown)
+            secretTaken[secretItemOf[j]]++;
+        secretItemShown[j] = shown;
+    }
 }
 
 static void Secrets_Visit(int playerNum, int32_t elapsed)
@@ -301,8 +364,59 @@ static void Secrets_WriteJSON(FILE *f)
             if (sprite[i].statnum != MAXSTATUS && BotNav_IsPickup(sprite[i].picnum) && Secrets_InArea(k, sprite[i].sectnum))
                 items++;
 
-        fprintf(f, "%s{\"sect\": %d, \"nodes\": %d, \"explorable\": %d, \"found\": %d, \"items\": %d}", k ? ", " : "", s, nodes, reach,
-                secretFound[k] >= 0 ? secretFound[k] / REALGAMETICSPERSEC : -1, items);
+        int32_t jet = 0;
+        if (g_nav.built && exploreJet && exploreGen == g_nav.generation)
+            for (int32_t i = g_nav.sectFirstNode[s], ie = i + g_nav.sectNumNodes[s]; i < ie; i++) jet += exploreJet[i];
+
+        fprintf(f, "%s{\"sect\": %d, \"nodes\": %d, \"explorable\": %d, \"jetpack\": %d, \"found\": %d, \"items\": %d, \"taken\": %d, \"gate\": [",
+                k ? ", " : "", s, nodes, reach, jet, secretFound[k] >= 0 ? secretFound[k] / REALGAMETICSPERSEC : -1, items, secretTaken[k]);
+
+        // Not explorable: the sector chain from it to the nearest explorable
+        // sector (what stands between the bots and the secret).
+        if (!reach && exploreSectArea)
+        {
+            int16_t *parent = (int16_t *)Xmalloc(numsectors * sizeof(int16_t));
+            int16_t *queue  = (int16_t *)Xmalloc(numsectors * sizeof(int16_t));
+            for (int32_t i = 0; i < numsectors; i++) parent[i] = -2;
+            int32_t h = 0, t = 0, found = -1;
+            parent[s] = -1, queue[t++] = s;
+            while (h < t && found < 0)
+            {
+                int16_t const c = queue[h++];
+                for (int32_t w = sector[c].wallptr, we = w + sector[c].wallnum; w < we; w++)
+                {
+                    int16_t const ns = wall[w].nextsector;
+                    if (ns < 0 || parent[ns] != -2)
+                        continue;
+                    parent[ns] = c, queue[t++] = ns;
+                    if (exploreSectArea[ns] > 0)
+                    {
+                        found = ns;
+                        break;
+                    }
+                }
+            }
+            int16_t chain[12];
+            int32_t len = 0;
+            for (int32_t c = found; c >= 0 && len < 12; c = parent[c]) chain[len++] = (int16_t)c;
+            for (int32_t n = 0; n < len; n++) fprintf(f, "%s%d", n ? ", " : "", chain[n]);
+            Xfree(parent);
+            Xfree(queue);
+
+            // Why the first step from the explorable side towards the secret
+            // is not linked (the next sector on the chain that has nodes).
+            char reason[96] = "";
+            if (len >= 2 && numplayers < 2)
+                for (int32_t n = 1; n < len; n++)
+                    if (g_nav.sectNumNodes[chain[n]] > 0 || n == len - 1)
+                    {
+                        BotNav_WhyReason(chain[0], chain[n], reason, sizeof(reason));
+                        break;
+                    }
+            fprintf(f, "], \"why\": \"%s\"}", reason);
+            continue;
+        }
+        fprintf(f, "]}");
     }
     fprintf(f, "],\n");
 }
@@ -598,6 +712,7 @@ void BotDebug_EndTick(void)
             BotDebug_MeasurePhysics(myconnectindex);
 
         Explore_Tick(navTestElapsed + 1);
+        Secrets_Tick();
         if (++navTestElapsed >= navTestTicks)
         {
             BotDebug_WriteReport(navTestFile);

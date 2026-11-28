@@ -732,7 +732,17 @@ typedef struct
     vec3_t  blockPos;
     uint8_t hazard;
     int16_t nearDoor;  // A door sector the sweep brushed past without entering.
+    uint8_t fail;      // Why the sweep failed (NAVFAIL_*), for reports.
 } NavMoveInfo_t;
+
+enum
+{
+    NAVFAIL_NONE = 0,
+    NAVFAIL_VOID,      // Left the map or entered an exit sector.
+    NAVFAIL_BLOCKED,   // Stopped by a wall or sprite (blockHit).
+    NAVFAIL_HEADROOM,  // Not enough room between floor and ceiling.
+    NAVFAIL_LAYER,     // Ended on another floor than the target's.
+};
 
 // Sweep a player-sized cylinder from A to B in short steps, letting it follow
 // the floor (step-ups, drops) exactly as clipmove allows a walking player.
@@ -797,6 +807,7 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
     info->hazard   = 0;
     info->blockHit = 0;
     info->nearDoor = -1;
+    info->fail     = NAVFAIL_NONE;
 
     bool const swim = (a->flags & NNF_UNDERWATER) && (b->flags & NNF_UNDERWATER);
 
@@ -853,7 +864,10 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
             OSD_Printf("  step %d/%d target %d,%d -> pos %d,%d,%d sect %d clip %d\n", i, steps, tx, ty, pos.x, pos.y, pos.z, sect, cmRet);
 
         if (sect < 0 || Nav_IsExitSector(sect))
+        {
+            info->fail = NAVFAIL_VOID;
             return false;
+        }
 
         // pushmove leaves nodes a few units inside walldist of walls, so a sweep
         // may slide slightly; allow that, but not real obstruction.
@@ -861,6 +875,7 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
         {
             info->blockHit = cmRet;
             info->blockPos = pos;
+            info->fail     = NAVFAIL_BLOCKED;
             return false;
         }
 
@@ -871,7 +886,11 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
             OSD_Printf("    zrange ceil %d (hit %d) floor %d (hit %d) headroom %d\n", ceilZ, ceilHit, floorZ, floorHit, (floorZ - ceilZ) >> 8);
 
         if (floorZ - ceilZ < (crouch ? NAV_HEADROOM_CROUCH : NAV_HEADROOM_STAND) && !swim)
+        {
+            info->fail     = NAVFAIL_HEADROOM;
+            info->blockPos = pos;
             return false;
+        }
 
         if (floorZ > prevFloor)
             info->maxDrop = max(info->maxDrop, floorZ - prevFloor);
@@ -910,7 +929,10 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
     }
 
     // Must end on B's floor, not on some other layer.
-    return (sect == b->sect) || (klabs(prevFloor - b->pos.z) <= (8 << 8));
+    if ((sect == b->sect) || (klabs(prevFloor - b->pos.z) <= (8 << 8)))
+        return true;
+    info->fail = NAVFAIL_LAYER;
+    return false;
 }
 
 // Prove a jump from A up onto B with the physics replica. Returns the number
@@ -2422,6 +2444,85 @@ static void Nav_Why(int32_t sa, int32_t sb)
         Xfree(savedLiftCeil);
     }
     Nav_RestoreWorld();
+}
+
+// Why are sectors sa and sb not linked? A short reason for reports, from
+// sweeping between their closest nodes with doors open (offline use only:
+// it opens doors and lifts temporarily, then restores them).
+void BotNav_WhyReason(int32_t sa, int32_t sb, char *out, int32_t outSize)
+{
+    out[0] = 0;
+    if (!g_nav.built || (unsigned)sa >= (unsigned)numsectors || (unsigned)sb >= (unsigned)numsectors)
+        return;
+    if (!g_nav.sectNumNodes[sa] || !g_nav.sectNumNodes[sb])
+    {
+        Bsnprintf(out, outSize, "no-nodes-%s", g_nav.sectNumNodes[sa] ? "far" : "near");
+        return;
+    }
+
+    int32_t bestA = -1, bestB = -1, bestD = INT32_MAX;
+    for (int32_t i = g_nav.sectFirstNode[sa], ie = i + g_nav.sectNumNodes[sa]; i < ie; i++)
+        for (int32_t j = g_nav.sectFirstNode[sb], je = j + g_nav.sectNumNodes[sb]; j < je; j++)
+        {
+            int32_t const d = Nav_Dist2D(g_nav.nodes[i].pos.x - g_nav.nodes[j].pos.x, g_nav.nodes[i].pos.y - g_nav.nodes[j].pos.y);
+            if (d < bestD)
+                bestD = d, bestA = i, bestB = j;
+        }
+    auto const    a    = &g_nav.nodes[bestA], b = &g_nav.nodes[bestB];
+    int32_t const rise = (a->pos.z - b->pos.z) >> 8;
+
+    if (bestD > NAV_PORTAL_LINK_RADIUS)
+    {
+        Bsnprintf(out, outSize, "far:%d rise:%d", bestD, rise);
+        return;
+    }
+
+    Nav_HidePlayers();
+    Nav_OpenDoors();
+    NavMoveInfo_t info, cinfo;
+    bool const    stand  = Nav_TestMoveInner(a, b, false, &info);
+    bool const    crouch = Nav_TestMoveInner(a, b, true, &cinfo);
+    Nav_RestoreWorld();
+
+    if (stand || crouch)
+    {
+        Bsnprintf(out, outSize, "sweep-ok rise:%d (%s)", rise, rise * 256 > NAV_MAX_JUMP_UP ? "too-high" : "sim/jump");
+        return;
+    }
+
+    char const *why = "?";
+    char        extra[48] = "";
+    switch (info.fail)
+    {
+        case NAVFAIL_VOID: why = "void"; break;
+        case NAVFAIL_HEADROOM: why = "headroom"; break;
+        case NAVFAIL_LAYER: why = "layer"; break;
+        case NAVFAIL_BLOCKED:
+        {
+            int32_t const hit = info.blockHit;
+            if ((hit & 49152) == 49152)
+            {
+                why = "sprite";
+                Bsnprintf(extra, sizeof(extra), ":%d", sprite[hit & (MAXSPRITES - 1)].picnum);
+            }
+            else if ((hit & 49152) == 32768)
+            {
+                auto const w = &wall[hit & (MAXWALLS - 1)];
+                if (w->nextsector < 0)
+                    why = "wall";
+                else
+                {
+                    why = "step";
+                    int32_t const ledge = getflorzofslope(w->nextsector, info.blockPos.x, info.blockPos.y);
+                    Bsnprintf(extra, sizeof(extra), ":%d", (a->pos.z - ledge) >> 8);
+                }
+            }
+            else
+                why = "blocked";
+            break;
+        }
+    }
+    Bsnprintf(out, outSize, "%s%s rise:%d crouch:%d", why, extra, rise, cinfo.fail);
 }
 
 void BotNav_BuildForMap(void)

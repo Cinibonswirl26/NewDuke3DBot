@@ -55,6 +55,14 @@ def map_row(rep):
     }
     sim = rep.get("simtest", {})
     row["sim_ok"] = (100.0 * sim["within16"] / sim["samples"]) if sim.get("samples") else None
+    sec = rep.get("secrets")
+    if sec is not None:
+        row["secrets"] = len(sec)
+        row["sec_found"] = sum(1 for s in sec if s.get("found", -1) >= 0)
+        row["sec_reach"] = sum(1 for s in sec if s.get("explorable", 0) > 0)
+        row["sec_jet"] = sum(1 for s in sec if s.get("jetpack", 0) > 0)
+        row["sec_items"] = sum(s.get("items", 0) for s in sec)
+        row["sec_taken"] = sum(s.get("taken", 0) for s in sec)
     rooms = rep.get("exploreRooms")
     if rooms:
         row["rooms"] = rooms.get("coverage")
@@ -126,6 +134,11 @@ def main():
         started = trips + sum(r["trips_abandoned"] for r in ok)
         planned = sum(r["trip_planned"] for r in ok)
         actual = sum(r["trip_actual"] for r in ok)
+        sc = [r for r in ok if r.get("secrets") is not None]
+        if sc:
+            tot = lambda k: sum(r[k] for r in sc)
+            print("secrets: %d found of %d (reachable on foot %d, with jetpack %d); secret pickups taken %d (%d pickups in secret areas)" % (
+                tot("sec_found"), tot("secrets"), tot("sec_reach"), tot("sec_jet"), tot("sec_taken"), tot("sec_items")))
         rm = [r for r in ex if r.get("rooms") is not None]
         if rm:
             print("rooms visited (area-weighted): %.1f%% (per bot %.1f%%)" % (sum(r["rooms"] for r in rm) / len(rm), sum(r["rooms_bot"] for r in rm) / len(rm)))
