@@ -34,6 +34,13 @@ typedef struct
     int16_t linkSect;
 } BotWaypoint_t;
 
+// Trip statistics (observation only, never read by decisions).
+typedef struct
+{
+    int32_t trips, tripsAbandoned, tripsSlow;
+    int64_t tripPlannedSum, tripActualSum;  // Ticks, over completed trips planned in full.
+} BotPathStats_t;
+
 typedef struct
 {
     BotWaypoint_t wp[BOTPATH_MAXLEN];
@@ -73,6 +80,13 @@ typedef struct
     // Statistics.
     int32_t plans, plansFailed, stuckEvents, goalsReached, goalsFailed, repaths;
     int32_t repathTick;     // Last off-path check.
+
+    // Current trip (statistics only).
+    BotPathStats_t stats;
+    vec3_t         tripGoal;
+    int32_t        tripStart, tripPlanned;
+    uint8_t        tripActive, tripComplete;
+    int32_t        goalId, tripGoalId;  // Caller's goal identity (BotPath_SetGoalId).
     uint8_t repathPending;  // The next plan continues the same trip.
     uint8_t progressSoft;   // progressDist is unset: next distance is a baseline, not progress.
 
@@ -121,6 +135,12 @@ bool BotPath_Plan(int playerNum, vec3_t const *goal, int16_t goalSect);
 // Keep heading to `goal`: replans when needed, follows the path, handles
 // jumps / crouches / doors / stuck recovery. Fills `out`.
 void BotPath_MoveTo(int playerNum, vec3_t const *goal, int16_t goalSect, BotMove_t *out);
+
+// What the next MoveTo goal is, for trip statistics only: an item sprite
+// index, BOTPATH_GOAL_ROAM + node, or BOTPATH_GOAL_PLAYER + player.
+#define BOTPATH_GOAL_ROAM   (1 << 20)
+#define BOTPATH_GOAL_PLAYER (2 << 20)
+void BotPath_SetGoalId(int playerNum, int32_t goalId);
 
 // Travel cost (NAV_COST_SCALE units per tick) from a bot to a point, or -1.
 // Uses a bounded search; cheap enough for a handful of calls per think.

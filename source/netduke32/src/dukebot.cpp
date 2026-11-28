@@ -610,6 +610,8 @@ void DukeBot_GetInput(int snum, input_t *syn)
         botPaths[snum].dbgCtx = (fightingNearItem ? BOTPATH_CTX_COMBAT : 0) | (seePlayer ? BOTPATH_CTX_SEE : 0) | (gItemSpr ? BOTPATH_CTX_ITEM : 0)
                                 | (roaming ? BOTPATH_CTX_ROAM : 0) | ((moveFlags & BOT_MOVE_STRAFE) ? BOTPATH_CTX_STRAFE : 0);
 
+        BotPath_SetGoalId(snum, gItemSpr ? bot->goalSprite : roaming ? BOTPATH_GOAL_ROAM + max(bot->roamNode, 0) : BOTPATH_GOAL_PLAYER + bot->goalPlayer);
+
         BotMove_t mv;
         BotPath_MoveTo(snum, &goal, goalSect, &mv);
 

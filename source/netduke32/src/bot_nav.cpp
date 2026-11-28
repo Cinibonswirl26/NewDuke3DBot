@@ -1164,7 +1164,10 @@ static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
         }
     }
 
-    if (jumpable && rise > PLAYER_STEP_HEIGHT - (4 << 8) && !(a->flags & NNF_UNDERWATER))
+    // Wading (ST1) a player only steps up 4 units, so even a low pool rim
+    // needs a jump.
+    int32_t const stepUp = (a->flags & NNF_WATER) ? (4 << 8) : PLAYER_STEP_HEIGHT - (4 << 8);
+    if (jumpable && rise > stepUp && !(a->flags & NNF_UNDERWATER))
     {
         int32_t const ticks = Nav_TestJump(a, b);
         if (ticks > 0)
@@ -2513,6 +2516,8 @@ void BotNav_BuildForMap(void)
 bool BotNav_CanWalkTo(vec3_t const *eyePos, int16_t sect, int32_t to, int32_t *maxDrop, bool *blockedByPlayer, int32_t feetZ)
 {
     *maxDrop = 0;
+    if (blockedByPlayer)
+        *blockedByPlayer = false;
     if (!g_nav.built || (unsigned)sect >= (unsigned)numsectors || (unsigned)to >= (unsigned)g_nav.numNodes)
         return false;
 

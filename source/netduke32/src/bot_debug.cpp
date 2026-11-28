@@ -39,6 +39,147 @@ typedef struct
 
 static BotMetrics_t botMetrics[MAXPLAYERS];
 
+// ---- Exploration coverage (observation only) --------------------------------
+// Explorable = nav nodes reachable on foot from any spawn point (no jetpack
+// flights). Each node stands for the floor area of its sampling cell. A bot
+// "sees" a node when it passes within the node's cell. Reported: how much of
+// the explorable area the bots covered and how fast.
+
+static uint8_t  *exploreReach;            // Per node: explorable.
+static uint16_t *exploreSeen;             // Per node: bit per player who has been there.
+static int32_t   exploreNodes;            // numNodes the arrays were made for.
+static int64_t   exploreArea, exploreSeenArea, exploreBotArea[MAXPLAYERS];
+static int32_t   exploreT[3];             // Ticks to 50 / 75 / 90 % (-1: not reached).
+static int32_t   exploreAt[3];            // Coverage (per mille) at 60 / 120 / 180 s.
+static uint32_t  exploreGen;
+
+static inline int64_t Explore_NodeArea(NavNode_t const *n)
+{
+    int64_t const s = max<int32_t>(n->spacing, 64);
+    return (s * s) >> 12;  // 64x64 units = 1.
+}
+
+static void Explore_Reset(void)
+{
+    DO_FREE_AND_NULL(exploreReach);
+    DO_FREE_AND_NULL(exploreSeen);
+    exploreNodes = 0;
+    exploreArea = exploreSeenArea = 0;
+    Bmemset(exploreBotArea, 0, sizeof(exploreBotArea));
+    for (int k = 0; k < 3; k++) exploreT[k] = -1, exploreAt[k] = -1;
+
+    if (!g_nav.built || g_nav.numNodes <= 0)
+        return;
+
+    int32_t const n = g_nav.numNodes;
+    exploreNodes    = n;
+    exploreGen      = g_nav.generation;
+    exploreReach    = (uint8_t *)Xcalloc(n, 1);
+    exploreSeen     = (uint16_t *)Xcalloc(n, sizeof(uint16_t));
+
+    int32_t *queue = (int32_t *)Xmalloc(n * sizeof(int32_t));
+    int32_t  head = 0, tail = 0;
+    for (int32_t i = 0; i < g_numPlayerSprites; i++)
+    {
+        vec3_t        pos  = g_playerSpawnPoints[i].pos;
+        int32_t const node = BotNav_NearestNode(&pos, g_playerSpawnPoints[i].sectnum, 512);
+        if (node >= 0 && !exploreReach[node])
+            exploreReach[node] = 1, queue[tail++] = node;
+    }
+    while (head < tail)
+    {
+        auto const nd = &g_nav.nodes[queue[head++]];
+        for (int32_t l = nd->firstLink, le = l + nd->numLinks; l < le; l++)
+        {
+            auto const link = &g_nav.links[l];
+            if (link->type != NL_JETPACK && !exploreReach[link->to])
+                exploreReach[link->to] = 1, queue[tail++] = link->to;
+        }
+    }
+    Xfree(queue);
+
+    for (int32_t i = 0; i < n; i++)
+        if (exploreReach[i])
+            exploreArea += Explore_NodeArea(&g_nav.nodes[i]);
+}
+
+static void Explore_Visit(int playerNum)
+{
+    auto const p = g_player[playerNum].ps;
+    if (!exploreSeen || exploreGen != g_nav.generation || p->cursectnum < 0 || playerNum >= 16)
+        return;
+
+    uint16_t const bit  = (uint16_t)(1u << playerNum);
+    int32_t const  feet = p->on_ground ? (int32_t)actor[p->i].floorz : p->pos.z + NAV_EYE_STAND;
+    int16_t const  s    = p->cursectnum;
+
+    for (int32_t i = g_nav.sectFirstNode[s], ie = i + g_nav.sectNumNodes[s]; i < ie; i++)
+    {
+        if (!exploreReach[i] || (exploreSeen[i] & bit))
+            continue;
+        auto const    n = &g_nav.nodes[i];
+        int32_t const r = max<int32_t>(n->spacing, 96);
+        if (klabs(n->pos.x - p->pos.x) > r || klabs(n->pos.y - p->pos.y) > r || klabs(n->pos.z - feet) > (64 << 8))
+            continue;
+        int64_t const a = Explore_NodeArea(n);
+        if (!exploreSeen[i])
+            exploreSeenArea += a;
+        exploreSeen[i] |= bit;
+        exploreBotArea[playerNum] += a;
+    }
+}
+
+static void Explore_Tick(int32_t elapsed)
+{
+    if (!exploreArea)
+        return;
+    int32_t const pm = (int32_t)(exploreSeenArea * 1000 / exploreArea);
+    static int32_t const thresholds[3] = { 500, 750, 900 };
+    for (int k = 0; k < 3; k++)
+        if (exploreT[k] < 0 && pm >= thresholds[k])
+            exploreT[k] = elapsed;
+    for (int k = 0; k < 3; k++)
+        if (elapsed == (k + 1) * 60 * REALGAMETICSPERSEC)
+            exploreAt[k] = pm;
+}
+
+static void Explore_WriteJSON(FILE *f)
+{
+    int32_t bots = 0;
+    int64_t sum  = 0;
+    for (int ALL_PLAYERS(i))
+        if (g_player[i].isBot)
+            bots++, sum += exploreBotArea[i];
+
+    fprintf(f, "  \"explore\": {\"area\": %" PRId64 ", \"coverage\": %.1f, \"perBot\": %.1f, \"t50\": %d, \"t75\": %d, \"t90\": %d, \"at60\": %.1f, \"at120\": %.1f, \"at180\": %.1f",
+            exploreArea, exploreArea ? 100.0 * exploreSeenArea / exploreArea : 0.0, (exploreArea && bots) ? 100.0 * sum / bots / exploreArea : 0.0,
+            exploreT[0] >= 0 ? exploreT[0] / REALGAMETICSPERSEC : -1, exploreT[1] >= 0 ? exploreT[1] / REALGAMETICSPERSEC : -1,
+            exploreT[2] >= 0 ? exploreT[2] / REALGAMETICSPERSEC : -1, exploreAt[0] / 10.0, exploreAt[1] / 10.0, exploreAt[2] / 10.0);
+
+    // The biggest explorable sectors nobody reached (where to look for nav gaps).
+    fprintf(f, ", \"unseen\": [");
+    if (exploreSeen && exploreGen == g_nav.generation)
+    {
+        int64_t *area = (int64_t *)Xcalloc(numsectors, sizeof(int64_t));
+        for (int32_t i = 0; i < exploreNodes; i++)
+            if (exploreReach[i] && !exploreSeen[i])
+                area[g_nav.nodes[i].sect] += Explore_NodeArea(&g_nav.nodes[i]);
+        for (int k = 0; k < 8; k++)
+        {
+            int32_t best = -1;
+            for (int32_t s = 0; s < numsectors; s++)
+                if (area[s] > 0 && (best < 0 || area[s] > area[best]))
+                    best = s;
+            if (best < 0)
+                break;
+            fprintf(f, "%s[%d, %" PRId64 "]", k ? ", " : "", best, area[best]);
+            area[best] = 0;
+        }
+        Xfree(area);
+    }
+    fprintf(f, "]},\n");
+}
+
 // ---- Sim validation -------------------------------------------------------
 
 typedef struct
@@ -85,6 +226,7 @@ static void BotDebug_ResetMetrics(void)
 void BotDebug_MapLoaded(void)
 {
     BotDebug_ResetMetrics();
+    Explore_Reset();
     navTestElapsed = 0;
 }
 
@@ -218,6 +360,8 @@ static void BotDebug_UpdateMetrics(void)
         }
 
         m->aliveTicks++;
+        if (g_player[i].isBot)
+            Explore_Visit(i);
 
         int32_t const step = ldist(&m->lastPos, &p->pos);
         if (step < 2048)  // Bigger jumps are teleports/respawns.
@@ -264,6 +408,7 @@ static void BotDebug_WriteReport(char const *fileName)
     fprintf(f, "  \"numsectors\": %d,\n  \"numwalls\": %d,\n", numsectors, numwalls);
 
     BotNav_WriteReportJSON(f);
+    Explore_WriteJSON(f);
 
     fprintf(f,
             "  \"simtest\": {\"samples\": %" PRId64 ", \"exact\": %" PRId64 ", \"within16\": %" PRId64 ", \"skipped\": %" PRId64 ", \"meanErrXY\": %" PRId64
@@ -323,6 +468,7 @@ void BotDebug_EndTick(void)
         if (navTestElapsed == 1 && bot_debug)
             BotDebug_MeasurePhysics(myconnectindex);
 
+        Explore_Tick(navTestElapsed + 1);
         if (++navTestElapsed >= navTestTicks)
         {
             BotDebug_WriteReport(navTestFile);

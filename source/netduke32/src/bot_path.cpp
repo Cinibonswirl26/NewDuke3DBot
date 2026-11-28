@@ -74,12 +74,14 @@ void BotPath_Reset(int playerNum)
 {
     auto          bp    = &botPaths[playerNum];
     int32_t const plans = bp->plans, failed = bp->plansFailed, stuck = bp->stuckEvents, ok = bp->goalsReached, bad = bp->goalsFailed, repaths = bp->repaths;
+    BotPathStats_t const stats = bp->stats;
     Bmemset(bp, 0, sizeof(BotPath_t));
     bp->goalNode     = -1;
     bp->detourSwitch = -1;
     bp->startNode    = -1;
     // Keep statistics across respawns.
     bp->plans = plans, bp->plansFailed = failed, bp->stuckEvents = stuck, bp->goalsReached = ok, bp->goalsFailed = bad, bp->repaths = repaths;
+    bp->stats = stats;
 }
 
 void BotPath_ResetAll(void)
@@ -584,6 +586,21 @@ static int32_t Path_BotNode(int playerNum)
     return best;
 }
 
+static void Path_TripDone(BotPath_t *bp)
+{
+    if (!bp->tripActive)
+        return;
+    bp->tripActive = 0;
+    if (!bp->tripComplete || bp->tripPlanned <= 0)
+        return;
+    int32_t const actual = gameTick - bp->tripStart;
+    bp->stats.trips++;
+    bp->stats.tripPlannedSum += bp->tripPlanned;
+    bp->stats.tripActualSum += actual;
+    if (actual > 2 * bp->tripPlanned + REALGAMETICSPERSEC)
+        bp->stats.tripsSlow++;
+}
+
 bool BotPath_Plan(int playerNum, vec3_t const *goal, int16_t goalSect)
 {
     auto bp = &botPaths[playerNum];
@@ -610,8 +627,8 @@ bool BotPath_Plan(int playerNum, vec3_t const *goal, int16_t goalSect)
         return false;
     }
 
-    int32_t       cost;
-    int32_t const end = (start == goalNode) ? goalNode : AStar_Search(bp, start, goalNode, BOTPATH_MAXEXPAND, &cost);
+    int32_t       cost = 0;
+    int32_t const end  = (start == goalNode) ? goalNode : AStar_Search(bp, start, goalNode, BOTPATH_MAXEXPAND, &cost);
 
     if (end < 0)
     {
@@ -665,6 +682,27 @@ bool BotPath_Plan(int playerNum, vec3_t const *goal, int16_t goalSect)
     }
     bp->partial      = (end != goalNode);
     bp->progressDist = INT32_MAX;
+
+    // Trip statistics (observation only): a new goal starts a new trip.
+    // Goals are identified by the caller (item, roam spot, player); chasing
+    // a player is not a trip.
+    if (bp->goalId >= BOTPATH_GOAL_PLAYER)
+    {
+        if (bp->tripActive)
+            bp->stats.tripsAbandoned++;
+        bp->tripActive = 0;
+    }
+    else if (!bp->tripActive || bp->goalId != bp->tripGoalId)
+    {
+        if (bp->tripActive)
+            bp->stats.tripsAbandoned++;
+        bp->tripActive   = 1;
+        bp->tripGoalId   = bp->goalId;
+        bp->tripGoal     = *goal;
+        bp->tripStart    = gameTick;
+        bp->tripPlanned  = cost / NAV_COST_SCALE;
+        bp->tripComplete = !bp->partial;
+    }
     if (sameTrip)
         bp->progressSoft = 1;  // Next distance is only a baseline.
     else
@@ -816,6 +854,11 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
 // that is still locked, go press the switch that unlocks it (fetching the
 // keycard first for access switches), then carry on.
 static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goalSect, BotMove_t *out);
+
+void BotPath_SetGoalId(int playerNum, int32_t goalId)
+{
+    botPaths[playerNum].goalId = goalId;
+}
 
 void BotPath_MoveTo(int playerNum, vec3_t const *goal, int16_t goalSect, BotMove_t *out)
 {
@@ -1007,7 +1050,7 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
     {
         out->arrived = 1;
         if (bp->valid)
-            bp->goalsReached++;
+            bp->goalsReached++, Path_TripDone(bp);
         bp->valid = 0;
         return;
     }
@@ -1115,7 +1158,7 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
         // At the closest node but the goal point itself is out of reach
         // (item on a crate, behind a fence...): as close as we can get.
         out->arrived = 1;
-        bp->goalsReached++;
+        bp->goalsReached++, Path_TripDone(bp);
         bp->valid = 0;
         return;
     }
@@ -1127,7 +1170,7 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
         // from a node we can reach instead of pushing for 1.5 s.
         bp->repathTick = gameTick;
         int32_t maxDrop;
-        bool    byPlayer;
+        bool    byPlayer = false;
         if (!BotNav_CanWalkTo(&p->pos, p->cursectnum, wp->node, &maxDrop, &byPlayer, Path_FeetZ(p)) && !byPlayer)
         {
             // This bot avoids that link for a while; the shared failure
@@ -1556,6 +1599,8 @@ void BotPath_WriteJSON(FILE *f, int playerNum)
     auto const bp = &botPaths[playerNum];
     fprintf(f, ", \"plans\": %d, \"plansFailed\": %d, \"stuckEvents\": %d, \"goalsReached\": %d, \"goalsFailed\": %d, \"repaths\": %d", bp->plans, bp->plansFailed,
             bp->stuckEvents, bp->goalsReached, bp->goalsFailed, bp->repaths);
+    fprintf(f, ", \"trips\": %d, \"tripsAbandoned\": %d, \"tripsSlow\": %d, \"tripPlanned\": %" PRId64 ", \"tripActual\": %" PRId64, bp->stats.trips,
+            bp->stats.tripsAbandoned, bp->stats.tripsSlow, bp->stats.tripPlannedSum, bp->stats.tripActualSum);
 }
 
 void BotPath_DrawOverhead(int32_t cposx, int32_t cposy, int32_t xvect, int32_t yvect, int32_t xvect2, int32_t yvect2)

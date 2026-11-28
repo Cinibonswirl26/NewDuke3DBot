@@ -55,6 +55,18 @@ def map_row(rep):
     }
     sim = rep.get("simtest", {})
     row["sim_ok"] = (100.0 * sim["within16"] / sim["samples"]) if sim.get("samples") else None
+    ex = rep.get("explore")
+    if ex:
+        row["cov"] = ex.get("coverage")
+        row["cov_bot"] = ex.get("perBot")
+        row["cov60"] = ex.get("at60")
+        row["t75"] = ex.get("t75")
+        row["unseen"] = ex.get("unseen", [])
+    row["trips"] = sum(b.get("trips", 0) for b in bots)
+    row["trips_abandoned"] = sum(b.get("tripsAbandoned", 0) for b in bots)
+    row["trips_slow"] = sum(b.get("tripsSlow", 0) for b in bots)
+    row["trip_planned"] = sum(b.get("tripPlanned", 0) for b in bots)
+    row["trip_actual"] = sum(b.get("tripActual", 0) for b in bots)
     nav = rep.get("nav")
     if nav:
         row["nodes"] = nav.get("nodes", 0)
@@ -74,8 +86,9 @@ def main():
     directory = sys.argv[1]
     rows = [map_row(r) for r in load(directory)]
 
-    hdr = "%-6s %5s %6s %6s %5s %6s %6s %6s %6s %6s %6s %5s %6s %6s %6s" % (
-        "map", "sect", "nodes", "links", "bld", "reach%", "sim%", "speed", "stuck", "stkEv", "deaths", "fall", "goals", "items", "us")
+    hdr = "%-6s %5s %6s %6s %5s %6s %6s %6s %6s %6s %6s %5s %6s %6s %6s %5s %5s %5s %5s" % (
+        "map", "sect", "nodes", "links", "bld", "reach%", "sim%", "speed", "stuck", "stkEv", "deaths", "fall", "goals", "items", "us",
+        "cov%", "bot%", "t75", "eff%")
     print(hdr)
     print("-" * len(hdr))
     for r in rows:
@@ -87,7 +100,10 @@ def main():
             r["map"], r["sectors"], fmt(r.get("nodes"), "d"), fmt(r.get("links"), "d"),
             fmt(r.get("build_ms"), "d"), fmt(r.get("item_reach"), ".1f"), fmt(r["sim_ok"], ".1f"),
             r["speed"], r["stuck_per_min"], r["stuck_ev_per_min"], r["deaths"], r["fall_deaths"],
-            ("%d%%" % (100 * r["goals_ok"] // goals)) if goals else "-", r["items"], r["us_think"]))
+            ("%d%%" % (100 * r["goals_ok"] // goals)) if goals else "-", r["items"], r["us_think"])
+              + " %5s %5s %5s %5s" % (fmt(r.get("cov"), ".1f"), fmt(r.get("cov_bot"), ".1f"),
+                                      "-" if r.get("t75") in (None, -1) else str(r["t75"]),
+                                      fmt(100.0 * r["trip_planned"] / r["trip_actual"], ".0f") if r["trip_actual"] else "-"))
 
     ok = [r for r in rows if "error" not in r]
     if ok:
@@ -98,6 +114,19 @@ def main():
             avg("speed"), avg("stuck_per_min"), avg("stuck_ev_per_min"),
             sum(r.get("item_reach") or 0 for r in ok) / len(ok), sum(r["items"] for r in ok),
             max(r["us_think"] for r in ok), sum(r["fall_deaths"] for r in ok), len(rows) - len(ok), avg("repaths_per_min")))
+
+    ex = [r for r in ok if r.get("cov") is not None]
+    if ex:
+        t75 = sorted(r["t75"] for r in ex if r.get("t75", -1) >= 0)
+        trips = sum(r["trips"] for r in ok)
+        started = trips + sum(r["trips_abandoned"] for r in ok)
+        planned = sum(r["trip_planned"] for r in ok)
+        actual = sum(r["trip_actual"] for r in ok)
+        print("exploration: coverage %.1f%% (per bot %.1f%%), at 60 s %.1f%%, 75%% reached on %d/%d maps (median %s s); "
+              "pathfinding: %d trips done of %d started, time vs plan %.0f%%, slow %.1f%%" % (
+            sum(r["cov"] for r in ex) / len(ex), sum(r["cov_bot"] for r in ex) / len(ex),
+            sum(r.get("cov60") or 0 for r in ex) / len(ex), len(t75), len(ex), t75[len(t75) // 2] if t75 else "-",
+            trips, started, 100.0 * planned / actual if actual else 0, 100.0 * sum(r["trips_slow"] for r in ok) / max(trips, 1)))
 
     if "--json" in sys.argv:
         with open(sys.argv[sys.argv.index("--json") + 1], "w") as f:
