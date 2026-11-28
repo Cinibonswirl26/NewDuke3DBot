@@ -640,8 +640,9 @@ void DukeBot_GetInput(int snum, input_t *syn)
 
     int32_t const gpDist = max(ldist(&pSpr->xyz, &gpSpr->xyz), 1);
 
-    int32_t moveFlags   = 0;
-    int32_t combatFlags = 0;
+    int32_t moveFlags         = 0;
+    int32_t combatFlags       = 0;
+    bool    blastWeaponSwitch = false;  // Switching weapon to blow open a wall.
     int32_t faceAngle   = fix16_to_int(p->q16ang);
 
     if (!seePlayer && !bot->reactionTime)
@@ -725,7 +726,14 @@ void DukeBot_GetInput(int snum, input_t *syn)
         int16_t goalSect;
         bool    roaming = false, hunting = false;
 
-        if (gItemSpr)
+        if (bot_testGoalSect >= 0 && numplayers < 2 && bot_testGoalSect < numsectors && g_nav.sectNumNodes[bot_testGoalSect] > 0)
+        {
+            // Offline test (bot_goto): straight for the given sector.
+            auto const n = &g_nav.nodes[g_nav.sectFirstNode[bot_testGoalSect]];
+            goal         = n->pos;
+            goalSect     = n->sect;
+        }
+        else if (gItemSpr)
         {
             goal     = gItemSpr->xyz;
             goalSect = gItemSpr->sectnum;
@@ -773,6 +781,36 @@ void DukeBot_GetInput(int snum, input_t *syn)
 
         if (!seePlayer && mv.faceAngle >= 0)
             faceAngle = mv.faceAngle;
+
+        // Blowing open a breakable wall: right weapon, aim (pitch as in
+        // combat), fire once lined up. A visible enemy comes first.
+        if (!seePlayer)
+        {
+            if (mv.wantWeapon >= 0 && p->curr_weapon != mv.wantWeapon)
+            {
+                // Press the weapon key now and then, not held (a held key
+                // keeps restarting the switch).
+                if ((bot->cycleCount & 7) == 0)
+                    syn->bits |= (mv.wantWeapon + 1) << SK_WEAPON_BITS;
+                blastWeaponSwitch = true;
+            }
+            if (mv.fire && mv.aimSprite >= 0)
+            {
+                auto const    trg    = &sprite[mv.aimSprite];
+                int32_t const range  = max(ldist(&pSpr->xyz, &trg->xyz), 1);
+                int32_t const zAngle = 100 - ((mv.aimZ - p->pos.z) * 8) / range;
+                int32_t const dHoriz = zAngle - fix16_to_int(p->q16horiz);
+                syn->q16horz         = min(max(fix16_from_int(zAngle) - p->q16horiz, F16(-MAXHORIZ)), F16(MAXHORIZ));
+                syn->bits |= BIT(SK_AIMMODE);
+                int32_t const dAng = G_GetAngleDelta(pSpr->ang, mv.faceAngle);
+                if (klabs(dAng) < 24 && klabs(dHoriz) < 6 && (mv.wantWeapon < 0 || p->curr_weapon == mv.wantWeapon))
+                    syn->bits |= BIT(SK_FIRE);
+                if (bot_debug && (bot->cycleCount & 15) == 0)
+                    OSD_Printf("AIM p%d spr %d pic %d stat %d shade %d range %d dAng %d dHoriz %d horiz %d weapon %d/%d ammo %d fire %d trgz %d eyez %d\n", snum,
+                               mv.aimSprite, trg->picnum, trg->statnum, trg->shade, range, dAng, dHoriz, fix16_to_int(p->q16horiz), p->curr_weapon, mv.wantWeapon,
+                               p->ammo_amount[p->curr_weapon], !!(syn->bits & BIT(SK_FIRE)), mv.aimZ, p->pos.z);
+            }
+        }
 
         if (gItemSpr)
         {
@@ -890,7 +928,7 @@ void DukeBot_GetInput(int snum, input_t *syn)
         syn->bits |= BIT(SK_JETPACK);
 
     // Handle weapons and inventory.
-    if (((p->curr_weapon <= PISTOL_WEAPON) || (p->curr_weapon == TRIPBOMB_WEAPON)) && !(bot->cycleCount % 30))
+    if (((p->curr_weapon <= PISTOL_WEAPON) || (p->curr_weapon == TRIPBOMB_WEAPON)) && !(bot->cycleCount % 30) && !blastWeaponSwitch)
     {
         for (int32_t i = MAX_WEAPONS - 1; i > 0; i--)
         {

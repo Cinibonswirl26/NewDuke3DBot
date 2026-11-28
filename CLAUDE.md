@@ -90,7 +90,10 @@ Things that will bite you:
   here. Netgame sync must be checked by the user on their PC.
 - Useful console commands: `bot_debug 1|2` (stuck and death logging), `bot_nav_why
   <sectA> <sectB> [liftLevel]`, `bot_nav_dump`, `bot_physics`, `bot_give_jetpack`
-  (offline test cheat), `bot_nav_show`, `bot_path_show`.
+  (offline test cheat), `bot_goto <sector>` (offline test: all bots head there, e.g. to
+  check a breakable wall or a puzzle door), `bot_nav_show`, `bot_path_show`.
+- `bot_debug 1` log lines worth grepping: `STUCK*`, `REPATH`, `STUCK-LOOP`, `PLANFAIL`,
+  `BLAST` (breakable-wall detours), `AIM`, `BREAKABLE`, `DEATH`.
 - Bots must never end the round: no exit sectors, exit switches or nuke buttons
   (`Path_SafeToUse`).
 

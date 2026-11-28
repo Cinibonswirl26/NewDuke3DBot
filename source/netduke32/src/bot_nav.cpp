@@ -34,7 +34,6 @@ int32_t    bot_nav_show;
 #define NAV_HEADROOM_STAND  (44 << 8)
 #define NAV_HEADROOM_CROUCH (22 << 8)
 
-#define NNF_ORPHAN (1 << 15)
 
 // ---- Small helpers --------------------------------------------------------
 
@@ -184,6 +183,9 @@ void BotNav_Free(void)
     DO_FREE_AND_NULL(g_nav.sectRemoteLotag);
     DO_FREE_AND_NULL(g_nav.sectSEDoor);
     DO_FREE_AND_NULL(g_nav.sectSecretArea);
+    DO_FREE_AND_NULL(g_nav.sectBreakTag);
+    DO_FREE_AND_NULL(g_nav.breakTriggers);
+    g_nav.numBreakTriggers = 0;
     DO_FREE_AND_NULL(g_nav.secretNodes);
     g_nav.numSecretNodes = 0;
     for (int32_t i = 0; i < g_nav.numFrames; i++)
@@ -320,6 +322,20 @@ static void Nav_OpenDoors(void)
     {
         auto          sec   = &sector[s];
         int32_t const lotag = Nav_SectLotag(s);
+
+        if (BotNav_IsBreakable(s))
+        {
+            // Blown open: the heights the explosive effector restores.
+            for (int32_t i = headspritesect[s]; i >= 0; i = nextspritesect[i])
+                if (sprite[i].statnum == STAT_EFFECTOR && sprite[i].lotag == SE_13_EXPLOSIVE)
+                {
+                    Nav_SaveSector(s);
+                    sec->ceilingz = actor[i].t_data[0];
+                    sec->floorz   = actor[i].t_data[1];
+                    break;
+                }
+            continue;
+        }
 
         if (sec->floorz - sec->ceilingz >= NAV_HEADROOM_STAND + (8 << 8))
             continue;  // Already open.
@@ -734,8 +750,9 @@ typedef struct
     int32_t blockHit;  // clipmove result that stopped the sweep (0 if it didn't stop).
     vec3_t  blockPos;
     uint8_t hazard;
-    int16_t nearDoor;  // A door sector the sweep brushed past without entering.
-    uint8_t fail;      // Why the sweep failed (NAVFAIL_*), for reports.
+    int16_t nearDoor;   // A door sector the sweep brushed past without entering.
+    int16_t breakSect;  // A breakable-wall sector (SE13) on the way.
+    uint8_t fail;       // Why the sweep failed (NAVFAIL_*), for reports.
 } NavMoveInfo_t;
 
 enum
@@ -809,8 +826,9 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
     info->liftSect = -1;
     info->hazard   = 0;
     info->blockHit = 0;
-    info->nearDoor = -1;
-    info->fail     = NAVFAIL_NONE;
+    info->nearDoor  = -1;
+    info->breakSect = -1;
+    info->fail      = NAVFAIL_NONE;
 
     bool const swim = (a->flags & NNF_UNDERWATER) && (b->flags & NNF_UNDERWATER);
 
@@ -902,6 +920,8 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
         int32_t const lotag = Nav_SectLotag(sect);
         if (Nav_IsDoorSector(sect))
             info->doorSect = sect;
+        if (BotNav_IsBreakable(sect))
+            info->breakSect = sect;
 
         // Door sectors within a player's radius (not entered).
         if (info->nearDoor < 0)
@@ -1047,7 +1067,13 @@ static NavLink_t *Nav_EmitLink(int32_t to, int32_t type, int32_t costTicks4, Nav
     if (damage > 0 || info->hazard)
         l->flags |= NLF_DAMAGE;
 
-    if (info->doorSect >= 0)
+    if (info->breakSect >= 0)
+    {
+        // Blown open, not opened: the door logic does not apply.
+        l->flags |= NLF_BREAK;
+        l->sect = (int16_t)info->breakSect;
+    }
+    else if (info->doorSect >= 0)
     {
         l->flags |= NLF_DOOR;
         l->sect = (int16_t)info->doorSect;
@@ -1104,6 +1130,10 @@ static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
         info.doorSect = b->sect;
     if (info.doorSect < 0 && (a->flags & NNF_DOOR))
         info.doorSect = a->sect;
+    if (info.breakSect < 0 && BotNav_IsBreakable(b->sect))
+        info.breakSect = b->sect;
+    if (info.breakSect < 0 && BotNav_IsBreakable(a->sect))
+        info.breakSect = a->sect;
     if (BotNav_IsLift(b->sect))
         info.liftSect = b->sect;
     else if (BotNav_IsLift(a->sect))
@@ -1200,7 +1230,8 @@ static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
             // Jumps were proven with doors open: a jump into, out of or past
             // a door needs it open like a walk does.
             info.maxDrop  = 0;
-            info.doorSect = (b->flags & NNF_DOOR) ? b->sect : (a->flags & NNF_DOOR) ? a->sect : walkInfo.doorSect;
+            info.doorSect  = (b->flags & NNF_DOOR) ? b->sect : (a->flags & NNF_DOOR) ? a->sect : walkInfo.doorSect;
+            info.breakSect = BotNav_IsBreakable(b->sect) ? b->sect : BotNav_IsBreakable(a->sect) ? a->sect : walkInfo.breakSect;
             info.liftSect = -1;
             info.hazard   = 0;
             *outInfo      = info;
@@ -2318,6 +2349,65 @@ void BotNav_UpdateFrames(void)
     }
 }
 
+// ---- Breakable walls (SE13) ------------------------------------------------
+// A crack (CRACK1-4) hit by an explosion, or a C-9 charge (SEENINE/OOZFILTER)
+// hit by anything, lights every C-9 with the same hitag; they detonate and set
+// off every SE13 with that hitag, which restores its sector's real floor and
+// ceiling (actors.cpp, the CRACK / SEENINE code and SE_13_EXPLOSIVE).
+
+static void Nav_MarkBreakables(void)
+{
+    g_nav.sectBreakTag = (int16_t *)Xcalloc(numsectors, sizeof(int16_t));
+    for (int32_t i = headspritestat[STAT_EFFECTOR]; i >= 0; i = nextspritestat[i])
+        if (sprite[i].lotag == SE_13_EXPLOSIVE && sprite[i].hitag > 0 && (unsigned)sprite[i].sectnum < (unsigned)numsectors
+            && actor[i].t_data[2] == 0)
+            g_nav.sectBreakTag[sprite[i].sectnum] = sprite[i].hitag + 1;
+}
+
+static void Nav_IndexBreakTriggers(void)
+{
+    g_nav.numBreakTriggers = 0;
+    for (int32_t i = 0; i < MAXSPRITES; i++)
+    {
+        auto const spr = &sprite[i];
+        if (spr->statnum == MAXSTATUS || spr->hitag <= 0)
+            continue;
+        bool const charge = spr->picnum == SEENINE || spr->picnum == OOZFILTER;
+        bool const crack  = spr->picnum >= CRACK1 && spr->picnum <= CRACK4;
+        if (!charge && !crack)
+            continue;
+
+        bool used = false;
+        for (int s = 0; s < numsectors && !used; s++) used = (g_nav.sectBreakTag[s] == spr->hitag + 1);
+        if (!used)
+            continue;
+
+        g_nav.breakTriggers = (NavBreakTrigger_t *)Xrealloc(g_nav.breakTriggers, (g_nav.numBreakTriggers + 1) * sizeof(NavBreakTrigger_t));
+        g_nav.breakTriggers[g_nav.numBreakTriggers++] = { (int16_t)i, spr->hitag, (uint8_t)crack };
+    }
+}
+
+bool BotNav_IsBreakable(int16_t sect)
+{
+    return g_nav.sectBreakTag && (unsigned)sect < (unsigned)numsectors && g_nav.sectBreakTag[sect];
+}
+
+int32_t BotNav_BreakHitag(int16_t sect)
+{
+    return BotNav_IsBreakable(sect) ? g_nav.sectBreakTag[sect] - 1 : 0;
+}
+
+bool BotNav_BreakShut(int16_t sect)
+{
+    if (!BotNav_IsBreakable(sect) || sector[sect].floorz - sector[sect].ceilingz >= (44 << 8))
+        return false;
+    // Already set off (opening): not shut any more.
+    for (int32_t i = headspritesect[sect]; i >= 0; i = nextspritesect[i])
+        if (sprite[i].statnum == STAT_EFFECTOR && sprite[i].lotag == SE_13_EXPLOSIVE && actor[i].t_data[2] > 0)
+            return false;
+    return true;
+}
+
 bool BotNav_IsSecretArea(int16_t sect)
 {
     return g_nav.sectSecretArea && (unsigned)sect < (unsigned)numsectors && g_nav.sectSecretArea[sect];
@@ -2591,19 +2681,20 @@ void BotNav_BuildForMap(void)
 
     Nav_ComputeLifts();
     Nav_MarkSEDoors();
+    Nav_MarkBreakables();
     Nav_HidePlayers();
 
     // Ordinary sectors are sampled with doors as they really are (shut), so
     // nodes keep a player's distance from closed doors. Door sectors are
     // then sampled open, and links are tested with doors open.
     for (int16_t s = 0; s < numsectors; s++)
-        if (!Nav_IsDoorSector(s))
+        if (!Nav_IsDoorSector(s) && !BotNav_IsBreakable(s))
             Nav_SampleSectorLevels(s);
 
     Nav_OpenDoors();
 
     for (int16_t s = 0; s < numsectors; s++)
-        if (Nav_IsDoorSector(s))
+        if (Nav_IsDoorSector(s) || BotNav_IsBreakable(s))
             Nav_SampleSectorLevels(s);
 
     Nav_IndexRorTransports();
@@ -2621,6 +2712,24 @@ void BotNav_BuildForMap(void)
     Nav_IndexFrames();
     Nav_IndexPuzzles();
     Nav_IndexSecrets();
+    Nav_IndexBreakTriggers();
+    {
+        int32_t bsect = 0, blinks = 0;
+        for (int s = 0; s < numsectors; s++) bsect += BotNav_IsBreakable(s);
+        for (int32_t l = 0; l < g_nav.numLinks; l++) blinks += !!(g_nav.links[l].flags & NLF_BREAK);
+        LOG_F(INFO, "BotNav: %d breakable-wall sectors, %d triggers, %d links through them", bsect, g_nav.numBreakTriggers, blinks);
+        if (bot_debug)
+            for (int s = 0; s < numsectors; s++)
+                if (BotNav_IsBreakable(s))
+                {
+                    int32_t charges = 0, cracks = 0;
+                    for (int32_t i = 0; i < g_nav.numBreakTriggers; i++)
+                        if (g_nav.breakTriggers[i].hitag == BotNav_BreakHitag(s))
+                            (g_nav.breakTriggers[i].explosive ? cracks : charges)++;
+                    OSD_Printf("BREAKABLE sect %d hitag %d shut %d nodes %d charges %d cracks %d\n", s, BotNav_BreakHitag(s), BotNav_BreakShut(s),
+                               g_nav.sectNumNodes[s], charges, cracks);
+                }
+    }
     if (bot_debug >= 2)
         Nav_DebugPuzzles();
     Nav_ComputeReachStats();

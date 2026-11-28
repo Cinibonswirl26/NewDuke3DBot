@@ -28,6 +28,7 @@ as published by the Free Software Foundation.
 
 extern int32_t bot_debug;
 extern int32_t bot_turbo;
+extern int32_t bot_testGoalSect;  // bot_goto (offline tests only).
 
 void BotDebug_RegisterCommands(void);
 void BotDebug_MapLoaded(void);

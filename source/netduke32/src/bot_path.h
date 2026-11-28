@@ -69,6 +69,15 @@ typedef struct
     int16_t giveUpSect;    // Locked sector whose switch we failed to use...
     int32_t giveUpUntil;   // ...avoided until this tick.
 
+    int16_t blastSect;     // Breakable wall we are blowing open (-1 = none)...
+    int16_t blastSprite;   // ...the charge or crack we shoot at...
+    int16_t blastWeapon;   // ...with this weapon (-1: any gun we hold)...
+    int32_t blastNode;     // ...from this node...
+    int32_t blastMinDist;  // ...at least this far from it...
+    int32_t blastUntil;    // ...giving up at this tick.
+    int16_t blastGiveUpSect;
+    int32_t blastGiveUpUntil;
+
     vec3_t  safePos;  // Last position where we stood on safe ground.
     int32_t safeTick;
 
@@ -88,6 +97,8 @@ typedef struct
     uint8_t        tripActive, tripComplete;
     int32_t        goalId, tripGoalId;  // Caller's goal identity (BotPath_SetGoalId).
     uint8_t repathPending;  // The next plan continues the same trip.
+    int32_t repathStreak;   // Repaths without getting closer to the goal...
+    int32_t repathBestDist; // ...since we were this close.
     uint8_t progressSoft;   // progressDist is unset: next distance is a baseline, not progress.
 
     int32_t lastCallTick;  // Last tick MoveTo ran (combat skips it).
@@ -121,6 +132,12 @@ typedef struct
     int32_t  waypointDist;
     uint8_t  arrived;  // Reached the goal.
     uint8_t  failed;   // No path to the goal.
+
+    // Blowing open a breakable wall: shoot at aimSprite (centre at aimZ).
+    uint8_t fire;
+    int16_t aimSprite;
+    int32_t aimZ;
+    int16_t wantWeapon;  // Weapon to switch to (-1: keep).
 } BotMove_t;
 
 extern BotPath_t botPaths[MAXPLAYERS];

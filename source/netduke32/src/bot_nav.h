@@ -47,6 +47,7 @@ enum NavNodeFlags
     NNF_SPAWN      = 1 << 7,  // Nearest node to a player spawn point.
     NNF_TELEPORTER = 1 << 8,  // Standing here triggers an SE7 teleporter pad.
     NNF_LIFTALT    = 1 << 9,  // On a lift, at its other (activated) height.
+    NNF_ORPHAN     = 1 << 15, // No links at all: never a start or goal.
 };
 
 enum NavLinkType
@@ -73,7 +74,16 @@ enum NavLinkFlags
     NLF_PRESSJUMP   = 1 << 4,  // Hold jump to trigger (surface, jump-up transport).
     NLF_PRESSCROUCH = 1 << 5,  // Hold crouch to trigger (dive).
     NLF_LIFTALT     = 1 << 6,  // With NLF_LIFT: lift must be at its other height.
+    NLF_BREAK       = 1 << 7,  // Through breakable wall sector link.sect (SE13): blow it open first.
 };
+
+// What sets off a group of breakable walls (SE13 with the same hitag).
+typedef struct
+{
+    int16_t sprite;     // C-9 charge (SEENINE/OOZFILTER: any damage) or crack (CRACK1-4: explosives).
+    int16_t hitag;
+    uint8_t explosive;  // Needs an explosive hit (crack).
+} NavBreakTrigger_t;
 
 // Jetpack links store the fuel they need (jetpack ticks) in NavLink_t::damage.
 #define NAV_JETPACK_RESERVE 120  // Never plan a flight that leaves less fuel than this.
@@ -156,6 +166,9 @@ typedef struct
     int16_t     *sectRemoteLotag;   // ...and the lotag of the switches / touchplates that operate it.
     uint8_t     *sectSEDoor;        // Per sector: SE31/SE32 floor/ceiling mover that is shut in one of its two states.
     uint8_t     *sectSecretArea;    // Per sector: a secret sector (lotag 32767 at map load) or next to one.
+    int16_t     *sectBreakTag;      // Per sector: hitag + 1 of its breakable-wall effector (SE13), or 0.
+    NavBreakTrigger_t *breakTriggers;
+    int32_t      numBreakTriggers;
     int32_t     *secretNodes;       // A target node for each secret on the main component.
     int32_t      numSecretNodes;
     NavFrame_t  *frames;
@@ -196,6 +209,12 @@ bool BotNav_IsPickup(int picnum);
 // Secret areas, from the map at load time (the game clears the tag once
 // someone has been in): the secret sector and the sectors next to it.
 bool BotNav_IsSecretArea(int16_t sect);
+
+// Breakable walls (SE13): sectors that open when a C-9 charge or crack with
+// the same hitag is set off. Shut = still sealed and not yet triggered.
+bool    BotNav_IsBreakable(int16_t sect);
+int32_t BotNav_BreakHitag(int16_t sect);
+bool    BotNav_BreakShut(int16_t sect);
 
 // Short reason why two sectors' nodes are not linked (offline reports only:
 // temporarily opens doors and restores them).

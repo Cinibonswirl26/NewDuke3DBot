@@ -79,6 +79,7 @@ void BotPath_Reset(int playerNum)
     bp->goalNode     = -1;
     bp->detourSwitch = -1;
     bp->startNode    = -1;
+    bp->blastSect    = -1;
     // Keep statistics across respawns.
     bp->plans = plans, bp->plansFailed = failed, bp->stuckEvents = stuck, bp->goalsReached = ok, bp->goalsFailed = bad, bp->repaths = repaths;
     bp->stats = stats;
@@ -87,7 +88,7 @@ void BotPath_Reset(int playerNum)
 void BotPath_ResetAll(void)
 {
     Bmemset(botPaths, 0, sizeof(botPaths));
-    for (int i = 0; i < MAXPLAYERS; i++) botPaths[i].goalNode = -1, botPaths[i].detourSwitch = -1, botPaths[i].startNode = -1;
+    for (int i = 0; i < MAXPLAYERS; i++) botPaths[i].goalNode = -1, botPaths[i].detourSwitch = -1, botPaths[i].startNode = -1, botPaths[i].blastSect = -1;
 }
 
 // ---- A* -------------------------------------------------------------------
@@ -217,6 +218,8 @@ static inline bool Path_StillLocked(NavLink_t const *l)
 // switches are usually right next to them.
 static inline int32_t Path_LockedPenalty(NavLink_t const *l)
 {
+    if ((l->flags & NLF_BREAK) && BotNav_BreakShut(l->sect))
+        return BOTPATH_LOCKED_PENALTY / 2;  // Detour to shoot it open.
     if (!Path_StillLocked(l))
         return 0;
     return BotNav_IsRemoteDoor(l->sect) ? BOTPATH_LOCKED_PENALTY / 4 : BOTPATH_LOCKED_PENALTY;
@@ -228,10 +231,142 @@ static BotPath_t const *astarBot;  // Bot we are planning for (NULL: no per-bot 
 
 static inline bool Path_LinkBlocked(NavLink_t const *l, int32_t from);
 
+// ---- Breakable walls --------------------------------------------------------
+
+static inline bool Path_IsCharge(int picnum)
+{
+    return picnum == SEENINE || picnum == OOZFILTER;
+}
+
+// A gun that hits a C-9 charge (anything hitscan), or -1. The one in hand
+// if it will do (no weapon switch).
+static int32_t Path_HitscanWeapon(DukePlayer_t const *p)
+{
+    int32_t const cur = p->curr_weapon;
+    if ((cur == PISTOL_WEAPON || cur == SHOTGUN_WEAPON || cur == CHAINGUN_WEAPON) && p->ammo_amount[cur] > 0)
+        return cur;
+    static int32_t const order[] = { CHAINGUN_WEAPON, SHOTGUN_WEAPON, PISTOL_WEAPON };
+    for (int32_t w : order)
+        if (p->gotweapon[w] && p->ammo_amount[w] > 0)
+            return w;
+    return -1;
+}
+
+// What we can set off to open breakable sector `sect`: the trigger sprite
+// (charges first, any gun; then cracks, needing a rocket or devastator), or
+// -1. *weapon gets the weapon to use.
+static int32_t Path_BreakTrigger(int playerNum, int16_t sect, int32_t *weapon)
+{
+    auto const    p     = g_player[playerNum].ps;
+    int32_t const hitag = BotNav_BreakHitag(sect);
+    for (int32_t pass = 0; pass < 2; pass++)
+        for (int32_t i = 0; i < g_nav.numBreakTriggers; i++)
+        {
+            auto const t = &g_nav.breakTriggers[i];
+            if (t->hitag != hitag || t->explosive != pass)
+                continue;
+            auto const spr = &sprite[t->sprite];
+            if (spr->statnum == MAXSTATUS || spr->hitag != hitag)
+                continue;
+            int32_t w = -1;
+            if (!pass)
+            {
+                // Only charges you can see and hit: small ones spawn hidden and
+                // are only set off through a crack.
+                if (!Path_IsCharge(spr->picnum) || spr->xrepeat <= 0 || (spr->cstat & 32768) || !(spr->cstat & CSTAT_SPRITE_BLOCK_HITSCAN))
+                    continue;
+                w = Path_HitscanWeapon(p);
+            }
+            else
+            {
+                if (spr->picnum < CRACK1 || spr->picnum > CRACK4)
+                    continue;
+                if (p->gotweapon[RPG_WEAPON] && p->ammo_amount[RPG_WEAPON] > 0)
+                    w = RPG_WEAPON;
+                else if (p->gotweapon[DEVISTATOR_WEAPON] && p->ammo_amount[DEVISTATOR_WEAPON] > 0)
+                    w = DEVISTATOR_WEAPON;
+            }
+            if (w < 0)
+                continue;
+            if (weapon)
+                *weapon = w;
+            return t->sprite;
+        }
+    return -1;
+}
+
+static inline int32_t Path_SpriteCentreZ(int32_t i)
+{
+    auto const spr = &sprite[i];
+    return spr->z - ((tilesiz[spr->picnum].y * spr->yrepeat) << 1);
+}
+
+// How far to stay from what we shoot. A charge hurts about 40 at worst, so
+// a bit over 1000 away is fine and close enough to hit it with a pistol; a
+// rocket into a crack: outside most of the rocket's blast.
+static int32_t Path_BlastMinDist(int32_t triggerSprite)
+{
+    return Path_IsCharge(sprite[triggerSprite].picnum) ? 1024 : max(g_rpgBlastRadius * 3 / 4, 768);
+}
+
+// Farthest to shoot from (bullets spread; rockets fly true).
+static int32_t Path_BlastMaxDist(int32_t triggerSprite)
+{
+    return Path_IsCharge(sprite[triggerSprite].picnum) ? 2048 : 4096;
+}
+
+bool    BotPath_CostField(int playerNum, int32_t maxExpand);
+int32_t BotPath_CostToNode(int32_t node);
+
+// A node to shoot from: sees the trigger, at least minDist from it, and the
+// cheapest for the bot to get to (one bounded cost-field search). Scans the
+// nodes once per detour (rare).
+static int32_t Path_BlastSpot(int playerNum, int32_t triggerSprite, int32_t minDist, int32_t *outCost)
+{
+    auto const    trg     = &sprite[triggerSprite];
+    vec3_t const  aim     = { trg->x, trg->y, Path_SpriteCentreZ(triggerSprite) };
+    int32_t const maxDist = Path_BlastMaxDist(triggerSprite);
+
+    if (!BotPath_CostField(playerNum, BOTPATH_MAXEXPAND / 2))
+        return -1;
+
+    int32_t best = -1, bestCost = INT32_MAX;
+    for (int32_t i = 0; i < g_nav.numNodes; i++)
+    {
+        auto const n = &g_nav.nodes[i];
+        if (n->flags & (NNF_ORPHAN | NNF_UNDERWATER | NNF_HAZARD))
+            continue;
+        if (klabs(n->pos.x - aim.x) > maxDist || klabs(n->pos.y - aim.y) > maxDist)
+            continue;
+        int32_t const d = Path_Dist2D(n->pos.x - aim.x, n->pos.y - aim.y);
+        if (d < minDist || d > maxDist)
+            continue;
+        int32_t const cost = BotPath_CostToNode(i);
+        if (cost < 0 || cost >= bestCost)
+            continue;
+        if (!cansee(n->pos.x, n->pos.y, n->pos.z - NAV_EYE_STAND, n->sect, aim.x, aim.y, aim.z, trg->sectnum))
+            continue;
+        best = i, bestCost = cost;
+    }
+    if (outCost)
+        *outCost = bestCost;
+    return best;
+}
+
 static bool Path_LinkUsable(NavLink_t const *l, int32_t from)
 {
     if (Path_LinkBlocked(l, from))
         return false;
+
+    // Breakable wall still sealed: usable if this bot can set it off (and is
+    // not already busy with a detour, nor gave up on this one lately).
+    if ((l->flags & NLF_BREAK) && BotNav_BreakShut(l->sect))
+    {
+        if (!astarBot || astarBot->detourSwitch >= 0 || astarBot->blastSect >= 0
+            || (astarBot->blastGiveUpSect == l->sect && gameTick < astarBot->blastGiveUpUntil))
+            return false;
+        return Path_BreakTrigger((int)(astarBot - botPaths), l->sect, NULL) >= 0;
+    }
 
     if (l->type == NL_JETPACK)
         return astarFuel >= l->damage + NAV_JETPACK_RESERVE;
@@ -706,7 +841,7 @@ bool BotPath_Plan(int playerNum, vec3_t const *goal, int16_t goalSect)
     if (sameTrip)
         bp->progressSoft = 1;  // Next distance is only a baseline.
     else
-        bp->progressTick = gameTick, bp->progressSoft = 0;
+        bp->progressTick = gameTick, bp->progressSoft = 0, bp->repathStreak = 0, bp->repathBestDist = INT32_MAX;
     return true;
 }
 
@@ -934,6 +1069,57 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
     auto       bp = &botPaths[playerNum];
     auto const p  = g_player[playerNum].ps;
 
+    // Blowing open a breakable wall: get to a safe spot that sees the charge
+    // (or crack), aim, shoot, then carry on once the wall goes.
+    if (bp->blastSect >= 0 && g_nav.built)
+    {
+        auto const trg     = &sprite[bp->blastSprite];
+        bool const lit     = trg->statnum != MAXSTATUS && trg->shade == -32;  // A charge counting down.
+        bool const present = trg->statnum != MAXSTATUS;
+
+        if (!BotNav_BreakShut(bp->blastSect) || gameTick > bp->blastUntil || (!present && !lit))
+        {
+            if (gameTick > bp->blastUntil || !present)
+            {
+                bp->blastGiveUpSect  = bp->blastSect;  // Didn't work: leave it alone for a while.
+                bp->blastGiveUpUntil = gameTick + 60 * REALGAMETICSPERSEC;
+            }
+            if (bot_debug)
+                OSD_Printf("BLAST p%d sector %d %s (timeout %d present %d lit %d, %d ticks left, at %d %d -> node %d at %d %d)\n", playerNum, bp->blastSect,
+                           BotNav_BreakShut(bp->blastSect) ? "gave up" : "open", gameTick > bp->blastUntil, present, lit, bp->blastUntil - gameTick, p->pos.x,
+                           p->pos.y, bp->blastNode, g_nav.nodes[bp->blastNode].pos.x, g_nav.nodes[bp->blastNode].pos.y);
+            bp->blastSect = -1;
+            bp->valid     = 0;
+        }
+        else
+        {
+            vec3_t const  aim   = { trg->x, trg->y, Path_SpriteCentreZ(bp->blastSprite) };
+            int32_t const range = Path_Dist2D(aim.x - p->pos.x, aim.y - p->pos.y);
+            auto const    stand = &g_nav.nodes[bp->blastNode];
+            int32_t const d     = Path_Dist2D(stand->pos.x - p->pos.x, stand->pos.y - p->pos.y);
+
+            // At the spot, or anywhere in range that sees it: shoot.
+            if (d < 64
+                || (range >= bp->blastMinDist && range <= Path_BlastMaxDist(bp->blastSprite)
+                    && cansee(p->pos.x, p->pos.y, p->pos.z, p->cursectnum, aim.x, aim.y, aim.z, trg->sectnum)))
+            {
+                Bmemset(out, 0, sizeof(BotMove_t));
+                out->faceAngle  = getangle(aim.x - p->pos.x, aim.y - p->pos.y);
+                out->fire       = !lit;  // Lit: wait for it.
+                out->aimSprite  = bp->blastSprite;
+                out->aimZ       = aim.z;
+                out->wantWeapon = bp->blastWeapon;
+                bp->progressTick = gameTick;
+                return;
+            }
+
+            BotPath_MoveToInner(playerNum, &stand->pos, stand->sect, out);
+            out->wantWeapon = bp->blastWeapon;
+            out->aimSprite  = -1;
+            return;
+        }
+    }
+
     if (bp->detourSwitch >= 0 && g_nav.built && bp->detourSwitch < g_nav.numSwitches)
     {
         auto const sw = &g_nav.switches[bp->detourSwitch];
@@ -1025,6 +1211,41 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
                 if (bot_debug)
                     OSD_Printf("bot %d: sector %d is locked, going to switch %d (lotag %d, key %d)\n", playerNum, wp->linkSect, sw, g_nav.switches[sw].lotag,
                                g_nav.switches[sw].keyBit);
+            }
+        }
+        else if ((wp->linkFlags & NLF_BREAK) && BotNav_BreakShut(wp->linkSect) && bp->blastSect < 0)
+        {
+            // Next link goes through a sealed breakable wall: shoot it open.
+            int32_t       weapon  = -1;
+            int32_t const trigger = Path_BreakTrigger(playerNum, wp->linkSect, &weapon);
+            int32_t const minDist = (trigger >= 0) ? Path_BlastMinDist(trigger) : 0;
+            int32_t       cost    = 0;
+            // Search as the detour will plan: no sealed breakable walls on the way.
+            bp->blastSect = wp->linkSect;
+            int32_t spot  = (trigger >= 0) ? Path_BlastSpot(playerNum, trigger, minDist, &cost) : -1;
+            if (trigger >= 0 && spot < 0)
+                spot = Path_BlastSpot(playerNum, trigger, 512, &cost);  // Closer: take some blast damage.
+            bp->blastSect = -1;
+
+            if (spot >= 0)
+            {
+                bp->blastSect    = wp->linkSect;
+                bp->blastSprite  = (int16_t)trigger;
+                bp->blastWeapon  = (int16_t)weapon;
+                bp->blastNode    = spot;
+                bp->blastMinDist = (Path_Dist2D(g_nav.nodes[spot].pos.x - sprite[trigger].x, g_nav.nodes[spot].pos.y - sprite[trigger].y) >= minDist) ? minDist : 512;
+                // Time to get there (twice the plan, fights on the way) and shoot.
+                bp->blastUntil = gameTick + 2 * cost / NAV_COST_SCALE + 15 * REALGAMETICSPERSEC;
+                bp->valid        = 0;
+                if (bot_debug)
+                    OSD_Printf("BLAST p%d sector %d: shooting sprite %d (pic %d) with weapon %d from node %d\n", playerNum, wp->linkSect, trigger, sprite[trigger].picnum,
+                               weapon, spot);
+            }
+            else
+            {
+                bp->blastGiveUpSect  = wp->linkSect;  // Nowhere to shoot from.
+                bp->blastGiveUpUntil = gameTick + 60 * REALGAMETICSPERSEC;
+                bp->valid            = 0;
             }
         }
     }
@@ -1174,10 +1395,27 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
         if (!BotNav_CanWalkTo(&p->pos, p->cursectnum, wp->node, &maxDrop, &byPlayer, Path_FeetZ(p)) && !byPlayer)
         {
             // This bot avoids that link for a while; the shared failure
-            // memory only learns from real stuck events.
+            // memory only learns from real stuck events...
             if (bp->cur > 0)
                 Path_MarkBad(bp, bp->wp[bp->cur - 1].node, bp->wp[bp->cur].node);
             bp->repaths++;
+
+            // ...or from repaths that keep failing without getting any
+            // closer to the goal (circling a wall the graph thinks is open).
+            int32_t const goalDist = Path_Dist2D(bp->goalPos.x - p->pos.x, bp->goalPos.y - p->pos.y);
+            if (goalDist + 256 < bp->repathBestDist)
+                bp->repathBestDist = goalDist, bp->repathStreak = 0;
+            else if (++bp->repathStreak >= 3)
+            {
+                bp->stuckEvents++;
+                if (bp->cur > 0)
+                    Path_LinkFailed(bp->wp[bp->cur - 1].node, bp->wp[bp->cur].node);
+                bp->repathStreak   = 0;
+                bp->repathBestDist = goalDist;
+                if (bot_debug)
+                    OSD_Printf("STUCK-LOOP p%d pos %d %d %d sect %d -> node %d sect %d\n", playerNum, p->pos.x, p->pos.y, p->pos.z, p->cursectnum, wp->node,
+                               g_nav.nodes[wp->node].sect);
+            }
             bp->valid         = 0;
             bp->repathPending = 1;
             bp->startNode     = -1;

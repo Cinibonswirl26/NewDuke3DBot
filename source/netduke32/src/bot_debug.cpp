@@ -959,6 +959,20 @@ static int osdcmd_bot_physics(osdcmdptr_t parm)
     return OSDCMD_OK;
 }
 
+int32_t bot_testGoalSect = -1;  // Offline test: every bot heads for this sector.
+
+static int osdcmd_bot_goto(osdcmdptr_t parm)
+{
+    if (numplayers > 1)
+    {
+        OSD_Printf("bot_goto: offline test only\n");
+        return OSDCMD_OK;
+    }
+    bot_testGoalSect = (parm->numparms >= 1) ? Batol(parm->parms[0]) : -1;
+    OSD_Printf("bot_goto: bots head for sector %d\n", bot_testGoalSect);
+    return OSDCMD_OK;
+}
+
 static int osdcmd_bot_give_jetpack(osdcmdptr_t UNUSED(parm))
 {
     UNREFERENCED_CONST_PARAMETER(parm);
@@ -974,6 +988,7 @@ static int osdcmd_bot_give_jetpack(osdcmdptr_t UNUSED(parm))
 void BotDebug_RegisterCommands(void)
 {
     OSD_RegisterFunction("bot_give_jetpack", "bot_give_jetpack: (offline test cheat) give every bot a full jetpack", osdcmd_bot_give_jetpack);
+    OSD_RegisterFunction("bot_goto", "bot_goto <sector|-1>: (offline test) every bot heads for this sector instead of its own goals", osdcmd_bot_goto);
     OSD_RegisterFunction("bot_physics", "bot_physics [player]: measure jump/run/fall/jetpack physics with BotSim from a player's position", osdcmd_bot_physics);
     static osdcvardata_t cvar_bot_debug = { "bot_debug", "bot_debug: bot debug output level (0-3)", (void *)&bot_debug, CVAR_INT, 0, 3 };
     OSD_RegisterCvar(&cvar_bot_debug, osdcmd_cvar_set);
