@@ -38,6 +38,10 @@ typedef struct
     int32_t rand;
     int32_t roamNode;   // Nav node we wander to when there is nothing better to do.
     int32_t roamUntil;  // gameTick until which we roam instead of hunting (target unreachable).
+    int32_t patrolUntil;               // gameTick at which we pick a new patrol spot.
+    int32_t phaseUntil, exploreUntil;  // Collect/explore phase switching.
+    int32_t lastSeenTick[MAXPLAYERS];  // When we last saw each player (we only hunt players we have seen).
+    int16_t lastSeenSect[MAXPLAYERS];
     int32_t itemsPicked;
     uint8_t active;
 } DukeBotAI_t;

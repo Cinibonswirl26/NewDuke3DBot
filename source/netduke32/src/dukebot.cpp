@@ -216,6 +216,19 @@ static int32_t DukeBot_GetDistWithDummy(int32_t playerNum, vec3_t *pos)
     return dist1;
 }
 
+// When each bot was last in each sector (0 = never): patrols go where a bot
+// has not been for the longest time.
+static int32_t botVisit[MAXPLAYERS][MAXSECTORS];
+
+#define BOT_HUNT_MEMORY (5 * REALGAMETICSPERSEC)   // Hunt players seen this recently...
+#define BOT_PATROL_TIME (20 * REALGAMETICSPERSEC)  // ...otherwise patrol; new spot after this long.
+
+// Bots take turns between collecting pickups and exploring: while exploring
+// they go to the place they have not seen for the longest (far ones too,
+// behind doors and switches) and only stop for pickups when hurt.
+#define BOT_COLLECT_TIME (30 * REALGAMETICSPERSEC)
+#define BOT_EXPLORE_TIME (15 * REALGAMETICSPERSEC)
+
 static void DukeBot_Init(int32_t playerNum)
 {
     auto const bot = &botAI[playerNum];
@@ -234,8 +247,18 @@ static void DukeBot_Init(int32_t playerNum)
 
     bot->rand = 1996 + playerNum;
 
-    bot->goalPos = g_player[playerNum].ps->pos;
-    for (int32_t ALL_PLAYERS(i)) bot->lastSeenPlayerPos[i] = g_player[i].ps->pos;
+    bot->goalPos     = g_player[playerNum].ps->pos;
+    bot->patrolUntil = 0;
+    // Stagger the phases so bots don't all explore at once.
+    bot->exploreUntil = 0;
+    bot->phaseUntil   = gameTick + 10 * REALGAMETICSPERSEC + (playerNum * 4 * REALGAMETICSPERSEC) % BOT_COLLECT_TIME;
+    for (int32_t ALL_PLAYERS(i))
+    {
+        bot->lastSeenPlayerPos[i] = g_player[i].ps->pos;
+        bot->lastSeenTick[i]      = INT32_MIN / 2;
+        bot->lastSeenSect[i]      = -1;
+    }
+    Bmemset(botVisit[playerNum], 0, sizeof(botVisit[playerNum]));
 
     BotPath_Reset(playerNum);
 }
@@ -297,13 +320,28 @@ static bool DukeBot_IsGoalItemValid(int32_t spriteNum)
     return DukeBot_IsSpriteValid(spriteNum) || DukeBot_ItemRespawnTicks(spriteNum) >= 0;
 }
 
+static int32_t DukeBot_ChoosePatrol(int snum);
+static inline bool DukeBot_Exploring(DukeBotAI_t const *bot);
+
+// How long (seconds, capped) a bot has not been in a sector: patrols and the
+// novelty bonus for items use it.
+static inline int32_t DukeBot_StaleSeconds(int snum, int16_t sect)
+{
+    if ((unsigned)sect >= (unsigned)numsectors)
+        return 0;
+    int32_t const seen = botVisit[snum][sect];
+    return seen ? min((gameTick - seen) / REALGAMETICSPERSEC, 180) : 240;
+}
+
 // Pick the pickup worth the most per tick of travel, using real path costs
-// from a Dijkstra cost field (falls back to straight-line distance).
+// from a Dijkstra cost field (falls back to straight-line distance). Going
+// somewhere we have not been for a while competes with the pickups.
 static void DukeBot_ChooseItem(int snum)
 {
     auto const bot = &botAI[snum];
 
     bool const haveField = BotPath_CostField(snum, BOTPATH_MAXEXPAND / 2);
+    bool const exploring = DukeBot_Exploring(bot);
 
     static int32_t const stat_list[] = { STAT_ACTOR, STAT_ZOMBIEACTOR };
     int32_t              bestSprite = -1, bestUtility = 0, bestScore = 0;
@@ -324,9 +362,11 @@ static void DukeBot_ChooseItem(int snum)
             if (respawn > 20 * REALGAMETICSPERSEC)
                 continue;
 
-            int32_t const score = DukeBot_GetSpriteScore(snum, spriteNum);
-            if (score <= 0)
+            int32_t const baseScore = DukeBot_GetSpriteScore(snum, spriteNum);
+            if (baseScore <= 0)
                 continue;
+            // Novelty: pickups in places we have not been lately are worth a detour.
+            int32_t const score = baseScore + min(DukeBot_StaleSeconds(snum, spr->sectnum) / 6, 20);
 
             int32_t cost;
             if (haveField)
@@ -343,6 +383,10 @@ static void DukeBot_ChooseItem(int snum)
             if (respawn > 0)
                 cost = max(cost, respawn * NAV_COST_SCALE);
 
+            // Exploring: only what is close, valuable, or needed to survive.
+            if (exploring && cost > 2 * REALGAMETICSPERSEC * NAV_COST_SCALE && baseScore < 50 && sprite[g_player[snum].ps->i].extra >= 40)
+                continue;
+
             // Value per unit of travel time; the constant favours nearby small items less.
             int32_t const utility = (score << 12) / (cost + 8 * NAV_COST_SCALE);
 
@@ -351,6 +395,32 @@ static void DukeBot_ChooseItem(int snum)
                 bestUtility = utility;
                 bestSprite  = spriteNum;
                 bestScore   = score;
+            }
+        }
+    }
+
+    // Patrol option: keep the spot we are heading to, or pick a new one.
+    if (bot->goalSprite == -1)
+    {
+        if (gameTick >= bot->patrolUntil)
+        {
+            bot->roamNode    = DukeBot_ChoosePatrol(snum);
+            bot->patrolUntil = gameTick + BOT_PATROL_TIME;
+        }
+        if (bot->roamNode >= 0)
+        {
+            auto const    n    = &g_nav.nodes[bot->roamNode];
+            // Beyond the cost field's reach: estimate from the straight-line distance.
+            int32_t cost = haveField ? BotPath_CostToNode(bot->roamNode) : -1;
+            if (cost < 0)
+                cost = (ldist(&sprite[g_player[snum].ps->i].xyz, &n->pos) * 3 / 2 * NAV_COST_SCALE) / NAV_RUNSPEED;
+            if (cost >= 0)
+            {
+                int32_t const patrolScore   = min(DukeBot_StaleSeconds(snum, n->sect), 120) / 3;
+                int32_t const patrolUtility = (patrolScore << 12) / (cost + 8 * NAV_COST_SCALE);
+                // An item has to clearly beat the patrol we are on.
+                if (patrolUtility * 3 / 2 >= bestUtility)
+                    bestSprite = -1;
             }
         }
     }
@@ -367,6 +437,49 @@ static void DukeBot_ChooseItem(int snum)
     }
 
     bot->seekSpriteCooldown = 30;
+}
+
+static void DukeBot_SawPlayer(DukeBotAI_t *bot, int32_t other)
+{
+    auto const spr            = &sprite[g_player[other].ps->i];
+    bot->lastSeenPlayerPos[other] = spr->xyz;
+    bot->lastSeenSect[other]      = spr->sectnum;
+    bot->lastSeenTick[other]      = gameTick;
+}
+
+// A place to patrol: of a handful of random spots, the one we have not been
+// to for the longest, discounted by how far away it is.
+static inline bool DukeBot_Exploring(DukeBotAI_t const *bot)
+{
+    return gameTick < bot->exploreUntil;
+}
+
+static int32_t DukeBot_ChoosePatrol(int snum)
+{
+    auto const    bot  = &botAI[snum];
+    auto const    pos  = &sprite[g_player[snum].ps->i].xyz;
+    int32_t       best = -1;
+    int64_t       bestScore = -1;
+    // Exploring: distance matters much less than how long since we were there.
+    int32_t const distWeight = DukeBot_Exploring(bot) ? 512 : 64;
+
+    for (int32_t k = 0; k < 16; k++)
+    {
+        int32_t const node = BotNav_RandomNode(&bot->rand);
+        if (node < 0)
+            continue;
+        auto const    n = &g_nav.nodes[node];
+        int32_t const d = ldist(pos, &n->pos);
+        if (d < 1024)
+            continue;
+
+        int32_t const seen  = botVisit[snum][n->sect];
+        int32_t const stale = seen ? min(gameTick - seen, 180 * REALGAMETICSPERSEC) : 240 * REALGAMETICSPERSEC;
+        int64_t const score = ((int64_t)stale << 10) / (d / 64 + distWeight);
+        if (score > bestScore)
+            bestScore = score, best = node;
+    }
+    return best;
 }
 
 void DukeBot_GetInput(int snum, input_t *syn)
@@ -404,6 +517,18 @@ void DukeBot_GetInput(int snum, input_t *syn)
     if (pSpr->sectnum == -1)  // If we're in void, there's nothing else we can do. Bail.
         return;
 
+    botVisit[snum][pSpr->sectnum] = max(gameTick, 1);
+
+    // Who can we see? (A few times a second, staggered between bots.)
+    if (((bot->cycleCount + snum) & 7) == 0)
+        for (int32_t ALL_PLAYERS(other))
+        {
+            auto const po = g_player[other].ps;
+            if (other != snum && !po->dead_flag && !(GTFLAGS(GAMETYPE_TDM) && p->team == po->team)
+                && DukeBot_CanSee(&pSpr->xyz, pSpr->sectnum, &sprite[po->i].xyz, sprite[po->i].sectnum))
+                DukeBot_SawPlayer(bot, other);
+        }
+
     // If we can't see our target, or, given a small random chance, find someone else.
     if ((bot->cycleCount % 8) == 0)
     {
@@ -432,7 +557,7 @@ void DukeBot_GetInput(int snum, input_t *syn)
                 if (!DukeBot_CanSee(&pSpr->xyz, pSpr->sectnum, &sprite[pOther->i].xyz, sprite[pOther->i].sectnum))
                     curDist <<= 1;
                 else
-                    bot->lastSeenPlayerPos[otherPlayer] = sprite[pOther->i].xyz;
+                    DukeBot_SawPlayer(bot, otherPlayer);
 
                 if (pOther->dummyplayersprite != -1)
                 {
@@ -481,6 +606,20 @@ void DukeBot_GetInput(int snum, input_t *syn)
         }
     }
 
+    // Collect / explore phases.
+    if (gameTick >= bot->phaseUntil)
+    {
+        bool const explore = !DukeBot_Exploring(bot);
+        bot->exploreUntil  = explore ? gameTick + BOT_EXPLORE_TIME : 0;
+        bot->phaseUntil    = gameTick + (explore ? BOT_EXPLORE_TIME : BOT_COLLECT_TIME);
+        bot->patrolUntil   = gameTick;  // Pick a new spot for the new phase.
+        if (explore && bot->goalSprite != -1 && pSpr->extra >= 40 && bot->goalSpriteScore < 50)
+        {
+            bot->goalSprite      = -1;  // Leave it for later.
+            bot->goalSpriteScore = 0;
+        }
+    }
+
     if (!bot->seekSpriteCooldown && (bot->goalSprite == -1 || bot->seekSpriteFailCount > BOT_SEEK_LOOKFORBETTER))
         DukeBot_ChooseItem(snum);
 
@@ -513,8 +652,8 @@ void DukeBot_GetInput(int snum, input_t *syn)
         hitscan(&p->pos, p->cursectnum, sintable[(pSpr->ang + 512) & 2047], sintable[pSpr->ang & 2047], fix16_to_int(F16(100) - p->q16horiz - p->q16horizoff) * 32,
                 &hit, CLIPMASK1);
 
-        faceAngle                               = getangle(gpSpr->x - pSpr->x, gpSpr->y - pSpr->y);
-        bot->lastSeenPlayerPos[bot->goalPlayer] = gpSpr->xyz;
+        faceAngle = getangle(gpSpr->x - pSpr->x, gpSpr->y - pSpr->y);
+        DukeBot_SawPlayer(bot, bot->goalPlayer);
 
         if (bot->reactionTime > 0)  // We haven't had time to react yet.
             bot->reactionTime--;
@@ -578,23 +717,30 @@ void DukeBot_GetInput(int snum, input_t *syn)
     {
         vec3_t  goal;
         int16_t goalSect;
-        bool    roaming = false;
+        bool    roaming = false, hunting = false;
 
         if (gItemSpr)
         {
             goal     = gItemSpr->xyz;
             goalSect = gItemSpr->sectnum;
         }
-        else if (bot->goalPlayer != snum && !goalp->dead_flag && gameTick >= bot->roamUntil)
+        else if (bot->goalPlayer != snum && !goalp->dead_flag && gameTick >= bot->roamUntil
+                 && (seePlayer || gameTick - bot->lastSeenTick[bot->goalPlayer] < BOT_HUNT_MEMORY) && bot->lastSeenSect[bot->goalPlayer] >= 0)
         {
-            goal     = gpSpr->xyz;
-            goalSect = gpSpr->sectnum;
+            // Hunt: where we saw them (we don't know where they went since).
+            hunting  = true;
+            goal     = seePlayer ? gpSpr->xyz : bot->lastSeenPlayerPos[bot->goalPlayer];
+            goalSect = seePlayer ? gpSpr->sectnum : bot->lastSeenSect[bot->goalPlayer];
         }
         else
         {
+            // Patrol: go somewhere we have not been for a while.
             roaming = true;
-            if (bot->roamNode < 0)
-                bot->roamNode = BotNav_RandomNode(&bot->rand);
+            if (gameTick >= bot->patrolUntil)
+            {
+                bot->roamNode    = DukeBot_ChoosePatrol(snum);
+                bot->patrolUntil = gameTick + BOT_PATROL_TIME;
+            }
             if (bot->roamNode >= 0)
             {
                 goal     = g_nav.nodes[bot->roamNode].pos;
@@ -634,10 +780,14 @@ void DukeBot_GetInput(int snum, input_t *syn)
                 bot->seekSpriteFailCount++;
         }
 
-        if (roaming && (mv.arrived || mv.failed))
-            bot->roamNode = -1;
-        else if (!roaming && !gItemSpr && mv.failed)
-            bot->roamUntil = gameTick + 3 * REALGAMETICSPERSEC;  // Can't reach the enemy: wander for a bit.
+        if (roaming && mv.arrived)
+            bot->roamNode = -1, bot->patrolUntil = gameTick;  // Next spot right away.
+        else if (roaming && mv.failed)
+            bot->roamNode = -1, bot->patrolUntil = gameTick + REALGAMETICSPERSEC;  // Unreachable: try another in a moment.
+        else if (hunting && mv.arrived && !seePlayer)
+            bot->lastSeenTick[bot->goalPlayer] = INT32_MIN / 2;  // They're gone from where we saw them.
+        else if (hunting && mv.failed)
+            bot->roamUntil = gameTick + 3 * REALGAMETICSPERSEC;  // Can't reach the enemy: patrol for a bit.
     }
 
     // Dodge incoming projectiles.

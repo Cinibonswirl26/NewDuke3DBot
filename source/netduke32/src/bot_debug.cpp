@@ -40,8 +40,8 @@ typedef struct
 static BotMetrics_t botMetrics[MAXPLAYERS];
 
 // ---- Exploration coverage (observation only) --------------------------------
-// Explorable = nav nodes reachable on foot from any spawn point (no jetpack
-// flights). Each node stands for the floor area of its sampling cell. A bot
+// Explorable = nav nodes reachable on foot from a spawn point that also lead
+// back to one (no jetpack flights; no one-way pits). Each node stands for the floor area of its sampling cell. A bot
 // "sees" a node when it passes within the node's cell. Reported: how much of
 // the explorable area the bots covered and how fast.
 
@@ -52,6 +52,9 @@ static int64_t   exploreArea, exploreSeenArea, exploreBotArea[MAXPLAYERS];
 static int32_t   exploreT[3];             // Ticks to 50 / 75 / 90 % (-1: not reached).
 static int32_t   exploreAt[3];            // Coverage (per mille) at 60 / 120 / 180 s.
 static uint32_t  exploreGen;
+static int64_t  *exploreSectArea;          // Per sector: explorable area in it.
+static uint16_t *exploreSectSeen;          // Per sector: bit per player who has been in it.
+static int64_t   exploreSectSeenArea, exploreSectBotArea[MAXPLAYERS];
 
 static inline int64_t Explore_NodeArea(NavNode_t const *n)
 {
@@ -63,6 +66,10 @@ static void Explore_Reset(void)
 {
     DO_FREE_AND_NULL(exploreReach);
     DO_FREE_AND_NULL(exploreSeen);
+    DO_FREE_AND_NULL(exploreSectArea);
+    DO_FREE_AND_NULL(exploreSectSeen);
+    exploreSectSeenArea = 0;
+    Bmemset(exploreSectBotArea, 0, sizeof(exploreSectBotArea));
     exploreNodes = 0;
     exploreArea = exploreSeenArea = 0;
     Bmemset(exploreBotArea, 0, sizeof(exploreBotArea));
@@ -86,6 +93,7 @@ static void Explore_Reset(void)
         if (node >= 0 && !exploreReach[node])
             exploreReach[node] = 1, queue[tail++] = node;
     }
+    int32_t const seeds = tail;
     while (head < tail)
     {
         auto const nd = &g_nav.nodes[queue[head++]];
@@ -96,11 +104,54 @@ static void Explore_Reset(void)
                 exploreReach[link->to] = 1, queue[tail++] = link->to;
         }
     }
+
+    // Only places you can get back from count: a pit you can drop into but
+    // never leave (without dying) is a trap, not part of the map to explore.
+    // Backward search from the spawn nodes over reversed links.
+    {
+        int32_t *revStart = (int32_t *)Xcalloc(n + 1, sizeof(int32_t));
+        for (int32_t a = 0; a < n; a++)
+            for (int32_t l = g_nav.nodes[a].firstLink, le = l + g_nav.nodes[a].numLinks; l < le; l++)
+                if (g_nav.links[l].type != NL_JETPACK)
+                    revStart[g_nav.links[l].to + 1]++;
+        for (int32_t i = 0; i < n; i++) revStart[i + 1] += revStart[i];
+        int32_t *revFrom = (int32_t *)Xmalloc(max(revStart[n], 1) * sizeof(int32_t));
+        int32_t *fill    = (int32_t *)Xmalloc(n * sizeof(int32_t));
+        Bmemcpy(fill, revStart, n * sizeof(int32_t));
+        for (int32_t a = 0; a < n; a++)
+            for (int32_t l = g_nav.nodes[a].firstLink, le = l + g_nav.nodes[a].numLinks; l < le; l++)
+                if (g_nav.links[l].type != NL_JETPACK)
+                    revFrom[fill[g_nav.links[l].to]++] = a;
+
+        uint8_t *back = (uint8_t *)Xcalloc(n, 1);
+        int32_t  h = 0, t = 0;
+        for (int32_t i = 0; i < seeds; i++)
+            if (!back[queue[i]])
+                back[queue[i]] = 1, fill[t++] = queue[i];
+        while (h < t)
+        {
+            int32_t const b = fill[h++];
+            for (int32_t r = revStart[b]; r < revStart[b + 1]; r++)
+                if (!back[revFrom[r]])
+                    back[revFrom[r]] = 1, fill[t++] = revFrom[r];
+        }
+        for (int32_t i = 0; i < n; i++) exploreReach[i] &= back[i];
+        Xfree(back);
+        Xfree(fill);
+        Xfree(revFrom);
+        Xfree(revStart);
+    }
     Xfree(queue);
 
+    exploreSectArea = (int64_t *)Xcalloc(numsectors, sizeof(int64_t));
+    exploreSectSeen = (uint16_t *)Xcalloc(numsectors, sizeof(uint16_t));
     for (int32_t i = 0; i < n; i++)
         if (exploreReach[i])
-            exploreArea += Explore_NodeArea(&g_nav.nodes[i]);
+        {
+            int64_t const a = Explore_NodeArea(&g_nav.nodes[i]);
+            exploreArea += a;
+            exploreSectArea[g_nav.nodes[i].sect] += a;
+        }
 }
 
 static void Explore_Visit(int playerNum)
@@ -112,6 +163,15 @@ static void Explore_Visit(int playerNum)
     uint16_t const bit  = (uint16_t)(1u << playerNum);
     int32_t const  feet = p->on_ground ? (int32_t)actor[p->i].floorz : p->pos.z + NAV_EYE_STAND;
     int16_t const  s    = p->cursectnum;
+
+    // Rooms entered.
+    if (exploreSectArea[s] && !(exploreSectSeen[s] & bit))
+    {
+        if (!exploreSectSeen[s])
+            exploreSectSeenArea += exploreSectArea[s];
+        exploreSectSeen[s] |= bit;
+        exploreSectBotArea[playerNum] += exploreSectArea[s];
+    }
 
     for (int32_t i = g_nav.sectFirstNode[s], ie = i + g_nav.sectNumNodes[s]; i < ie; i++)
     {
@@ -146,10 +206,12 @@ static void Explore_Tick(int32_t elapsed)
 static void Explore_WriteJSON(FILE *f)
 {
     int32_t bots = 0;
-    int64_t sum  = 0;
+    int64_t sum = 0, sumSect = 0;
     for (int ALL_PLAYERS(i))
         if (g_player[i].isBot)
-            bots++, sum += exploreBotArea[i];
+            bots++, sum += exploreBotArea[i], sumSect += exploreSectBotArea[i];
+    fprintf(f, "  \"exploreRooms\": {\"coverage\": %.1f, \"perBot\": %.1f},\n", exploreArea ? 100.0 * exploreSectSeenArea / exploreArea : 0.0,
+            (exploreArea && bots) ? 100.0 * sumSect / bots / exploreArea : 0.0);
 
     fprintf(f, "  \"explore\": {\"area\": %" PRId64 ", \"coverage\": %.1f, \"perBot\": %.1f, \"t50\": %d, \"t75\": %d, \"t90\": %d, \"at60\": %.1f, \"at120\": %.1f, \"at180\": %.1f",
             exploreArea, exploreArea ? 100.0 * exploreSeenArea / exploreArea : 0.0, (exploreArea && bots) ? 100.0 * sum / bots / exploreArea : 0.0,

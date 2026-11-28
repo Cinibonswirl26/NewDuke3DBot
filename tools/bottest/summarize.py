@@ -55,6 +55,10 @@ def map_row(rep):
     }
     sim = rep.get("simtest", {})
     row["sim_ok"] = (100.0 * sim["within16"] / sim["samples"]) if sim.get("samples") else None
+    rooms = rep.get("exploreRooms")
+    if rooms:
+        row["rooms"] = rooms.get("coverage")
+        row["rooms_bot"] = rooms.get("perBot")
     ex = rep.get("explore")
     if ex:
         row["cov"] = ex.get("coverage")
@@ -122,6 +126,9 @@ def main():
         started = trips + sum(r["trips_abandoned"] for r in ok)
         planned = sum(r["trip_planned"] for r in ok)
         actual = sum(r["trip_actual"] for r in ok)
+        rm = [r for r in ex if r.get("rooms") is not None]
+        if rm:
+            print("rooms visited (area-weighted): %.1f%% (per bot %.1f%%)" % (sum(r["rooms"] for r in rm) / len(rm), sum(r["rooms_bot"] for r in rm) / len(rm)))
         print("exploration: coverage %.1f%% (per bot %.1f%%), at 60 s %.1f%%, 75%% reached on %d/%d maps (median %s s); "
               "pathfinding: %d trips done of %d started, time vs plan %.0f%%, slow %.1f%%" % (
             sum(r["cov"] for r in ex) / len(ex), sum(r["cov_bot"] for r in ex) / len(ex),
