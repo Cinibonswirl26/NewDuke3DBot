@@ -314,6 +314,7 @@ Tests now run with monsters off (as in normal deathmatch; `MONSTERS=1` in `tools
   - A charge can be set off with any gun; a crack needs a rocket or devastator.
   - The blast detour walks to a node that sees the trigger at a safe distance, aims (yaw and pitch, as combat does), switches weapon with a pulsed key, and fires until the wall goes.
   - `bot_goto <sector>` (offline) sends all bots somewhere, to check a puzzle.
+- **Jetpack secrets.** The build records, for each secret's target node, whether it can be reached from a spawn without flying (`secretNeedsJet`). Exploring bots skip jetpack-only secrets unless they carry at least 320 units of fuel, and weight them 8x when they do. Few bots hold fuel for long, so the measured effect is small: 8–9 of the 21 jetpack-only secrets are found per sweep. The main gain is that bots without fuel stop chasing targets they cannot reach.
 
 **Graph and follower fixes found through the secrets report and the sweeps.**
 1. **Gap bridging.** Neighbouring sectors (directly or through one node-less sector) left with no link either way get their three closest node pairs within 640 units tested in both directions.
@@ -344,5 +345,10 @@ Secrets found moves between about 64 and 75 from run to run with the same graph.
 
 **Known gaps.**
 - **E2L4** loses about 85 bots per 5 minutes to deaths that are not frags (19 of them falls). This predates this session and is not investigated yet.
+- **Stranded bots.** About 7,000 plans per sweep fail because the bot stands in a graph component with no way out to its goal (`PLANFAIL` with a different `comp`). Examples:
+  - E1L2 lift 201 (ST18, run by a touchplate in its own sector plus a MASTERSWITCH), where bots stay at the bottom level after the ride back has failed and been blocked;
+  - E2L2 sector 164.
+
+  This predates this session, and it is the next thing to look at.
 - **Sprite-top nodes.** A bot on the floor can count as having reached a node on a crate top (E4L8 sector 306) and then try a link it can only take from up there.
 - **Stuck events by cause.** The largest remaining categories are "moving-no-progress" (20%), doors (11%), strafe drift (10%), pushing a wall (7%), and jump and swim links (7% each).

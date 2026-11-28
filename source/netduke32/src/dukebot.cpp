@@ -466,12 +466,18 @@ static int32_t DukeBot_ChoosePatrol(int snum)
     int32_t const distWeight = DukeBot_Exploring(bot) ? 512 : 64;
 
     // Candidates: random spots, and while exploring every secret too (bots
-    // know the maps like seasoned players do).
+    // know the maps like seasoned players do). Secrets only reachable by
+    // flying are for bots with fuel to spare, and then worth more: few get
+    // the chance.
     int32_t const numSecret = DukeBot_Exploring(bot) ? g_nav.numSecretNodes : 0;
+    bool const    canFly    = g_player[snum].ps->inv_amount[GET_JETPACK] >= NAV_JETPACK_RESERVE + 200;
     for (int32_t k = 0; k < 16 + numSecret; k++)
     {
         bool const    secret = (k >= 16);
-        int32_t const node   = secret ? g_nav.secretNodes[k - 16] : BotNav_RandomNode(&bot->rand);
+        bool const    jet    = secret && g_nav.secretNeedsJet[k - 16];
+        if (jet && !canFly)
+            continue;
+        int32_t const node = secret ? g_nav.secretNodes[k - 16] : BotNav_RandomNode(&bot->rand);
         if (node < 0)
             continue;
         auto const    n = &g_nav.nodes[node];
@@ -481,7 +487,7 @@ static int32_t DukeBot_ChoosePatrol(int snum)
 
         int32_t const seen  = botVisit[snum][n->sect];
         int32_t const stale = seen ? min(gameTick - seen, 180 * REALGAMETICSPERSEC) : 240 * REALGAMETICSPERSEC;
-        int64_t const score = ((int64_t)stale << (secret ? 12 : 10)) / (d / 64 + distWeight);  // Secrets count 4x.
+        int64_t const score = ((int64_t)stale << (jet ? 13 : secret ? 12 : 10)) / (d / 64 + distWeight);  // Secrets count 4x, flying ones 8x.
         if (score > bestScore)
             bestScore = score, best = node;
     }

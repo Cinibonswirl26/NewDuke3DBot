@@ -96,6 +96,11 @@ Things that will bite you:
   `BLAST` (breakable-wall detours), `AIM`, `BREAKABLE`, `DEATH`.
 - Bots must never end the round: no exit sectors, exit switches or nuke buttons
   (`Path_SafeToUse`).
+- Sweep results are chaotic: any graph change alters the whole match, so "secrets found"
+  moves by about ±6 between runs. Compare reachability numbers (exact), and use
+  per-map log counts (e.g. `STUCK` lines naming a link's sector) to tie a change to its effect.
+- `PLANFAIL` lines whose start and goal `comp` differ mean a bot is stranded with no
+  way out in the graph.
 
 The `/navtest` skill runs the standard regression check and compares it with the last
 recorded results.

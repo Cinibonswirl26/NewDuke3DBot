@@ -191,6 +191,7 @@ void BotNav_Free(void)
     DO_FREE_AND_NULL(g_nav.breakTriggers);
     g_nav.numBreakTriggers = 0;
     DO_FREE_AND_NULL(g_nav.secretNodes);
+    DO_FREE_AND_NULL(g_nav.secretNeedsJet);
     g_nav.numSecretNodes = 0;
     for (int32_t i = 0; i < g_nav.numFrames; i++)
     {
@@ -2594,7 +2595,28 @@ static void Nav_IndexSecrets(void)
 {
     g_nav.sectSecretArea = (uint8_t *)Xcalloc(numsectors, 1);
     g_nav.secretNodes    = (int32_t *)Xmalloc(numsectors * sizeof(int32_t));
+    g_nav.secretNeedsJet = (uint8_t *)Xcalloc(numsectors, 1);
     g_nav.numSecretNodes = 0;
+
+    // Nodes reachable from a spawn without flying.
+    uint8_t *foot  = (uint8_t *)Xcalloc(max(g_nav.numNodes, 1), 1);
+    int32_t *queue = (int32_t *)Xmalloc(max(g_nav.numNodes, 1) * sizeof(int32_t));
+    int32_t  head = 0, tail = 0;
+    for (int32_t i = 0; i < g_numPlayerSprites; i++)
+    {
+        vec3_t        pos  = g_playerSpawnPoints[i].pos;
+        int32_t const node = BotNav_NearestNode(&pos, g_playerSpawnPoints[i].sectnum, 512);
+        if (node >= 0 && !foot[node])
+            foot[node] = 1, queue[tail++] = node;
+    }
+    while (head < tail)
+    {
+        auto const nd = &g_nav.nodes[queue[head++]];
+        for (int32_t l = nd->firstLink, le = l + nd->numLinks; l < le; l++)
+            if (g_nav.links[l].type != NL_JETPACK && !foot[g_nav.links[l].to])
+                foot[g_nav.links[l].to] = 1, queue[tail++] = g_nav.links[l].to;
+    }
+    Xfree(queue);
 
     for (int16_t s = 0; s < numsectors; s++)
     {
@@ -2606,26 +2628,31 @@ static void Nav_IndexSecrets(void)
                 g_nav.sectSecretArea[wall[w].nextsector] = 1;
 
         // Target: a main-component node in the secret sector, else in a
-        // neighbour, closest to the sector's first wall's midpoint area.
+        // neighbour; one reachable on foot if there is one.
         int32_t best = -1;
-        for (int32_t pass = 0; pass < 2 && best < 0; pass++)
-            for (int32_t w = sector[s].wallptr, we = w + sector[s].wallnum; w < we && best < 0; w++)
-            {
-                int16_t const ns = pass ? wall[w].nextsector : s;
-                if (ns < 0)
-                    continue;
-                for (int32_t i = g_nav.sectFirstNode[ns], ie = i + g_nav.sectNumNodes[ns]; i < ie; i++)
-                    if (g_nav.nodes[i].component == g_nav.mainComponent && !(g_nav.nodes[i].flags & NNF_ORPHAN))
-                    {
-                        best = i;
-                        break;
-                    }
-                if (!pass)
-                    break;  // The secret sector itself is checked once.
-            }
+        for (int32_t onFoot = 1; onFoot >= 0 && best < 0; onFoot--)
+            for (int32_t pass = 0; pass < 2 && best < 0; pass++)
+                for (int32_t w = sector[s].wallptr, we = w + sector[s].wallnum; w < we && best < 0; w++)
+                {
+                    int16_t const ns = pass ? wall[w].nextsector : s;
+                    if (ns < 0)
+                        continue;
+                    for (int32_t i = g_nav.sectFirstNode[ns], ie = i + g_nav.sectNumNodes[ns]; i < ie; i++)
+                        if (g_nav.nodes[i].component == g_nav.mainComponent && !(g_nav.nodes[i].flags & NNF_ORPHAN) && (!onFoot || foot[i]))
+                        {
+                            best = i;
+                            break;
+                        }
+                    if (!pass)
+                        break;  // The secret sector itself is checked once.
+                }
         if (best >= 0)
-            g_nav.secretNodes[g_nav.numSecretNodes++] = best;
+        {
+            g_nav.secretNeedsJet[g_nav.numSecretNodes] = !foot[best];
+            g_nav.secretNodes[g_nav.numSecretNodes++]  = best;
+        }
     }
+    Xfree(foot);
 }
 
 // Before sampling: SE31/SE32 movers whose sector is shut in one state.

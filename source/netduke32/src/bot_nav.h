@@ -172,6 +172,7 @@ typedef struct
     NavBreakTrigger_t *breakTriggers;
     int32_t      numBreakTriggers;
     int32_t     *secretNodes;       // A target node for each secret on the main component.
+    uint8_t     *secretNeedsJet;    // Per secret target: only reachable by flying (jetpack links).
     int32_t      numSecretNodes;
     NavFrame_t  *frames;
     int32_t      numFrames;
