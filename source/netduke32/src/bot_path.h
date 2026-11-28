@@ -45,6 +45,7 @@ typedef struct
     int32_t goalNode;
     uint8_t valid;
     uint8_t partial;  // Search hit its budget; path ends near the goal.
+    uint8_t onFrame;  // Path crosses a moving sector.
 
     int32_t planTick;      // Game tick of the last plan.
     int32_t progressDist;  // Best distance to the current waypoint so far.

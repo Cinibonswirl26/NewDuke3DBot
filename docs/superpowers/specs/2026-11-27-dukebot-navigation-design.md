@@ -227,9 +227,9 @@ Start a bot match with, for example, `netduke32 -q8 -a -v1 -l1` (7 bots on E1L1)
 
 ### Known gaps / next steps
 
-1. **Map-load cost.** The graph build is about 1.5 s on typical maps but up to about 7 s on the largest (E4L9) on every peer. Next: a disk cache keyed by a hash of the map, the physics constants and a nav format version; or a cheaper link test.
-2. **Stuck events.** Still about 12 per bot-minute on average. The big remaining causes are: sectors moved by SE effectors (SE31/32 risers, subways, trains), wall-moving doors (ST23/25/9/26) modelled as simply "open", sprite-top nodes, and the crowding of 8 bots in narrow spaces. Local avoidance of other players is not implemented yet.
-3. **Connectivity.** Some areas still only connect by mechanisms we don't model: SE effector-driven sectors, ST15/SE17 warp elevators, breakable walls (SE13, which need explosives), and a few raised vents whose crouch-jump the replica doesn't find.
+1. **Map-load cost.** Not a priority (user's call: slower loads are fine if bots navigate better). The build now takes up to about 10 s (E4L9), because of the extra BotSim and door retests.
+2. **Stuck events.** About 4.8 per bot-minute after the stuck-event work below. The biggest remaining category is "pushing-wall" (28%). Its causes are monsters in the way (test runs have monsters on), sprite-top nodes, narrow gaps, and red-wall steps the sweep and the real player disagree on. Local avoidance of other players is not implemented yet.
+3. **Connectivity.** Still not modelled: ST15/SE17 warp elevators, breakable walls (SE13, which need explosives), and riding a train *to* another station (a train can be boarded or left only while docked; a bot left on a platform waits for it).
 4. **Human feel.** Per-bot personality (route preferences, aggression), look-ahead viewing and fair-knowledge enemy tracking (bots still know where their target is) belong with the combat phase.
 5. **Combat phase.** Aiming, weapon choice and tactics. The follower's goal interface (move to a point) is ready for combat to drive positioning.
 
@@ -247,3 +247,52 @@ Start a bot match with, for example, `netduke32 -q8 -a -v1 -l1` (7 bots on E1L1)
 - The determinism check gives identical traces and reports.
 
 The per-map table can be regenerated with `tools/bottest/sweep.sh 9000 8`.
+
+## Stuck events and moving sectors (session 2, 2026-11-28)
+
+**Tooling.**
+- `tools/bottest/logsweep.sh` runs maps in parallel with `bot_debug` on and keeps each map's log; a full sweep takes about 2 minutes.
+- `tools/bottest/stuckreport.py` classifies the `STUCK` lines.
+- `tools/bottest/mapinfo.py` reads sectors, SEs and doors straight from the GRP.
+- `bot_debug 1` adds context lines to every stuck event:
+  - `STUCKX`: movement, gap, nearby players, combat context and inputs;
+  - `STUCKL`: the door sector's state and Use presses;
+  - `STUCKH`: hitscan probes;
+  - `STUCKN` / `STUCKC`: the target sector's heights and a player-sized clipmove replay.
+- Failed plans log `PLANFAIL`.
+
+**Causes found and fixed** (stuck events per bot-minute 12.1 -> 4.8):
+1. **False alarms after combat.** The follower isn't called while fighting, so its stuck timer kept running. It now restarts after a gap.
+2. **Doors reversed by Use.** Use reverses a moving door, and bots pressed it every 8 ticks while the door opened. Use is now never pressed while lotag bit 0x8000 is set and the door is animating.
+3. **Remote doors.** P_CheckSectors ignores Use on door sectors holding an ACTIVATOR or MASTERSWITCH. These are now locked links, opened by any switch or touchplate with the activator's lotag, choosing the cheapest to reach. Other details:
+   - stand nodes are never inside doors;
+   - switches in niches use a node in sight up to 768 units away;
+   - activators that only close doors (hitag 2) are skipped.
+4. **Circular keycard detours.** The bot fetched a card through the door it opens. Detours can't use locked links, and giving up bans that sector for 60 s.
+5. **Shared link-failure memory.** Synced counts per link: each stuck event adds 4 s of cost, and each traversal removes it.
+6. **The sweep climbed ledges.** getzrange snaps to the highest floor within 163 units. Walk links rising more than a step are now replayed with BotSim; failures become jump candidates.
+7. **Crouch-jumps into vents.** The follower crouched straight away; it now tucks in 4 ticks after take-off, as BotSim proved. Bots also jump when stalled below a jump link's ledge.
+8. **SE31/SE32 floor and ceiling movers** that close a sector in one state are "SE doors": sampled open, flagged as doors and always remote. Firing them again mid-move would stop them, so the bot waits.
+9. **Door edges.** Links whose player-radius sweep brushes a door sector are re-tested with the door shut; if that fails, the link needs the door.
+10. **Moving sectors (frames).**
+    - Covers SE0 rotating sectors, SE6/SE14 subway cars and SE30 trains.
+    - Every tick, their nodes are moved to where the sector is now, using the same transform ms() applies to the walls (`BotNav_UpdateFrames`).
+    - Stored links across a frame boundary only hold while the two ends keep their build-time distance.
+    - Instead, A* makes up links between the frame's boundary nodes and fixed nodes nearby, matched at the predicted time of arrival. Rotating sectors are predicted from the last tick's turn; trains link only while stopped.
+    - A bot on a turning floor takes the floor's motion out of its steering, so it doesn't run on the spot against E2L10's ring (which moves at about 184 u/tick).
+
+**Sweep after these changes** (all 41 maps, 8 players, 5 min; values from the start of the session in brackets):
+
+| Metric | Now | Start of session |
+|---|---|---|
+| Stuck events per bot-minute | 4.79 | 12.06 |
+| Stuck seconds per bot-minute | 10.9 | 15.6 |
+| Item reach | 66.9% | 62.7% |
+| Items picked | 7,607 | 5,977 |
+| Average speed | 2,612 u/s | 2,310 |
+| Fall deaths | 22 | 27 |
+| Max think time | 175 us | 179 |
+| Errors | 0 | 0 |
+
+- Item reach is highest on E2L10 (100%, from 60) and E4L9 (93%, from 66).
+- The determinism check gives identical results on E1L1, E2L10 (rotating ring) and E3L6 (subway).

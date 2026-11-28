@@ -112,6 +112,27 @@ typedef struct
     uint8_t touch;   // TOUCHPLATE: fires when we stand in its sector, no Use.
 } NavSwitch_t;
 
+// A sector moved by a sector effector (SE0 rotating, SE6/SE14 subway, SE30
+// train). Its nodes are kept at their current place each tick.
+#define NAV_FRAME_HASH 2048
+typedef struct
+{
+    int16_t  sprite, sect;
+    int32_t  sx, sy, t3, floorz;  // Effector state at build time (sx, sy: effective centre).
+    int32_t  firstNode, numNodes;
+    vec3_t  *p0;                  // Build-time positions of the frame's nodes.
+    int32_t *inner, numInner;     // Frame nodes linked to outside nodes...
+    int32_t *outer, numOuter;     // ...and those outside nodes.
+    int32_t  innerHead[NAV_FRAME_HASH], outerHead[NAV_FRAME_HASH];
+    int32_t *innerNext, *outerNext;
+
+    // Motion over the last tick: points turn by omega around (cx, cy), then
+    // shift by (vx, vy). Used to predict where things will be.
+    int32_t cx, cy, omega, vx, vy;
+    int32_t lastT3, lastSx, lastSy;
+    int32_t bx0, by0, bx1, by1;  // Bounding box of the inner nodes now.
+} NavFrame_t;
+
 typedef struct
 {
     NavNode_t   *nodes;
@@ -133,6 +154,13 @@ typedef struct
     int16_t     *sectUnlockSwitch;  // Per sector: switch that toggles its lock, or -1.
     uint8_t     *sectRemote;        // Per sector: door that ignores Use (has an ACTIVATOR / MASTERSWITCH).
     int16_t     *sectRemoteLotag;   // ...and the lotag of the switches / touchplates that operate it.
+    uint8_t     *sectSEDoor;        // Per sector: SE31/SE32 floor/ceiling mover that is shut in one of its two states.
+    NavFrame_t  *frames;
+    int32_t      numFrames;
+    int16_t     *sectFrame;   // Per sector: frame index or -1.
+    int16_t     *nodeBorder;  // Per node: frame whose boundary it is on, or -1.
+    uint32_t    *nodeOuterMask;  // Per fixed node: bit f set if it is an outer node of frame f (f < 32).
+    int32_t      framesTick;  // gameTick of the last BotNav_UpdateFrames.
     uint8_t      built;
     uint32_t     generation;  // Changes with every build (per-map state keyed on it).
 } NavGraph_t;
@@ -168,6 +196,27 @@ int32_t BotNav_UnlockSwitch(int16_t sect);
 // sectors holding an ACTIVATOR or MASTERSWITCH); a switch or touchplate with
 // BotNav_RemoteLotag() operates them.
 bool    BotNav_IsRemoteDoor(int16_t sect);
+
+// SE doors: sectors whose SE31 (floor) / SE32 (ceiling) mover closes them in
+// one of its two states. Always operated remotely (activators).
+bool BotNav_IsSEDoor(int16_t sect);
+
+// Moving sectors. UpdateFrames moves their nodes to where the sectors are now
+// (once per game tick). NodeBuildPos is a node's position at build time.
+void   BotNav_UpdateFrames(void);
+vec3_t BotNav_NodeBuildPos(int32_t node);
+int32_t BotNav_NodeFrame(int32_t node);
+// Calls fn(other, dist) for every node across a frame boundary from `node`
+// that will be within maxDist (2D) and a step in height `ahead` ticks from
+// now, assuming the frame keeps moving as it did in the last tick.
+template <typename F>
+void BotNav_ForEachFramePartner(int32_t node, int32_t maxDist, int32_t ahead, F fn);
+// Where a point of frame f will be after `ticks` (inverse with ticks < 0 is
+// not exact for translation; use BotNav_FrameUnpredict).
+vec2_t BotNav_FramePredict(int32_t f, vec2_t p, int32_t ticks);
+vec2_t BotNav_FrameUnpredict(int32_t f, vec2_t q, int32_t ticks);
+bool   BotNav_FrameMoving(int32_t f);
+bool BotNav_SEDoorMoving(int16_t sect);
 int32_t BotNav_RemoteLotag(int16_t sect);
 int32_t BotNav_KeyCardSprite(uint8_t keyBit);
 
@@ -181,5 +230,69 @@ bool BotNav_CanWalkTo(vec3_t const *eyePos, int16_t sect, int32_t to, int32_t *m
 
 // Random node in the main component (for roaming), using the caller's seed.
 int32_t BotNav_RandomNode(int32_t *seed);
+
+int32_t BotNav_FrameHashKey(int32_t x, int32_t y);
+
+template <typename F>
+void BotNav_ForEachFramePartnerIn(int32_t fi, int32_t node, int32_t maxDist, int32_t ahead, F fn);
+
+template <typename F>
+void BotNav_ForEachFramePartner(int32_t node, int32_t maxDist, int32_t ahead, F fn)
+{
+    if (!g_nav.nodeBorder || g_nav.nodeBorder[node] < 0)
+        return;
+    int32_t const own = BotNav_NodeFrame(node);
+    if (own >= 0)
+    {
+        BotNav_ForEachFramePartnerIn(own, node, maxDist, ahead, fn);
+        return;
+    }
+    // A fixed node can border several moving sectors (portal samples border
+    // every train): try each frame it is an outer node of.
+    for (uint32_t m = g_nav.nodeOuterMask[node]; m; m &= m - 1)
+        BotNav_ForEachFramePartnerIn(__builtin_ctz(m), node, maxDist, ahead, fn);
+}
+
+template <typename F>
+void BotNav_ForEachFramePartnerIn(int32_t fi, int32_t node, int32_t maxDist, int32_t ahead, F fn)
+{
+    auto const     f      = &g_nav.frames[fi];
+    auto const     n      = &g_nav.nodes[node];
+    bool const     inside = (BotNav_NodeFrame(node) == fi);
+    if (!inside && BotNav_NodeFrame(node) >= 0)
+        return;
+    int32_t const *head   = inside ? f->outerHead : f->innerHead;
+    int32_t const *next   = inside ? f->outerNext : f->innerNext;
+    int32_t const *list   = inside ? f->outer : f->inner;
+
+    // Compare in "now" coordinates of the hashed side: a frame node moves to
+    // FramePredict(ahead); a fixed node meets the frame point that will be there.
+    // Trains: only step on or off while they stand still (docked). Turning
+    // sectors move predictably: meet them where they will be.
+    bool const translating = (f->vx | f->vy) != 0;
+    if (translating)
+        return;
+    vec2_t q = { n->pos.x, n->pos.y };
+    if (ahead > 0 && BotNav_FrameMoving(fi))
+        q = inside ? BotNav_FramePredict(fi, q, ahead) : BotNav_FrameUnpredict(fi, q, ahead);
+    if (!inside && (q.x < f->bx0 - maxDist || q.x > f->bx1 + maxDist || q.y < f->by0 - maxDist || q.y > f->by1 + maxDist))
+        return;  // Nowhere near the moving sector.
+
+    for (int32_t cy = -1; cy <= 1; cy++)
+        for (int32_t cx = -1; cx <= 1; cx++)
+        {
+            int32_t const key = BotNav_FrameHashKey(q.x + cx * 256, q.y + cy * 256);
+            for (int32_t e = head[key]; e >= 0; e = next[e])
+            {
+                auto const    m  = &g_nav.nodes[list[e]];
+                int32_t const dx = m->pos.x - q.x, dy = m->pos.y - q.y;
+                if (klabs(dx) > maxDist || klabs(dy) > maxDist || klabs(m->pos.z - n->pos.z) > (20 << 8))
+                    continue;
+                int32_t const d = ksqrt((uint32_t)(dx * dx + dy * dy));
+                if (d <= maxDist)
+                    fn(list[e], d);
+            }
+        }
+}
 
 #endif

@@ -371,6 +371,8 @@ static void DukeBot_ChooseItem(int snum)
 
 void DukeBot_GetInput(int snum, input_t *syn)
 {
+    BotNav_UpdateFrames();  // Moving sectors: once per tick, before any bot thinks.
+
     auto const bot   = &botAI[snum];
     auto const p     = g_player[snum].ps;
     auto const pSpr  = &sprite[p->i];

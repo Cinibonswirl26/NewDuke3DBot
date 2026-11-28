@@ -31,8 +31,9 @@ Arguments (all optional, in any order):
      `python3 -I tools/bottest/summarize.py tools/bottest/out`.
    - Always also run `tools/bottest/determinism.sh 1 1 3000 8`.
 4. **Compare** with the last results recorded in
-   `docs/superpowers/specs/2026-11-27-dukebot-navigation-design.md` ("Final sweep"
-   section; for single maps, the per-map numbers there):
+   `docs/superpowers/specs/2026-11-27-dukebot-navigation-design.md` (the most recent
+   sweep table at the end of the doc; for single maps, rerun `logsweep.sh` on the
+   parent commit for a per-map baseline):
    - item reach % (higher is better);
    - stuck events per bot-minute (lower is better);
    - fall deaths (lower is better);
@@ -44,6 +45,6 @@ Arguments (all optional, in any order):
 5. **Report.** A short table of the key numbers next to the previous ones. Flag clear
    regressions plainly: a reach drop over 2 points, stuck events up over 10%, any new
    fall deaths cluster, think time over budget, any error, or a determinism mismatch. For
-   a regression, name the worst maps and suggest `bot_debug 1` reruns of those (look at
-   the `STUCK` and `DEATH` lines). Don't edit the design doc unless the user asks to
+   a regression, name the worst maps and run `tools/bottest/stuckreport.py` on
+   `tools/bottest/logsweep.sh` logs of those maps to see which stuck category grew. Don't edit the design doc unless the user asks to
    record the new baseline.

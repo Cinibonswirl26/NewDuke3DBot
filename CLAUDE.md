@@ -76,6 +76,9 @@ tools/bottest/run.sh --timeout 300 -- -q8 -a -v1 -l1   # one map; driven by botr
 tools/bottest/sweep.sh 9000 8                          # all 41 maps, 5 min each, prints a summary
 tools/bottest/determinism.sh 1 1 3000 8                # two identical runs must match exactly
 python3 -I tools/bottest/render_nav.py botrun/navdump.txt out.png --links   # after bot_nav_dump
+JOBS=4 tools/bottest/logsweep.sh 9000 8                # all maps in parallel with bot_debug logs (~2 min)
+python3 -I tools/bottest/stuckreport.py tools/bottest/logs --examples 5   # classify STUCK events
+python3 -I tools/bottest/mapinfo.py $DUKE3D_GRP E1L1 sect 12 34          # sector tags, SEs, activators from the GRP
 ```
 
 Things that will bite you:

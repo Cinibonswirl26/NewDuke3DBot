@@ -179,6 +179,8 @@ static bool Path_DoorOpening(int16_t sect)
 {
     if ((unsigned)sect >= (unsigned)numsectors)
         return false;
+    if (BotNav_IsSEDoor(sect))
+        return BotNav_SEDoorMoving(sect);  // Operating it again would stop it.
     bool const moving = GetAnimationGoal(sect, SECTANIM_CEILING) != -1 || GetAnimationGoal(sect, SECTANIM_FLOOR) != -1;
     return (sector[sect].lotag & 0x8000) && moving;
 }
@@ -191,7 +193,8 @@ static inline bool Path_SectorLockedShut(int16_t sect)
         return false;
     bool const    locked     = (sector[sect].lotag & 16384) != 0;
     int32_t const lotag      = sector[sect].lotag & 0x3fff;
-    bool const    heightDoor = (lotag == ST_20_CEILING_DOOR || lotag == ST_21_FLOOR_DOOR || lotag == ST_22_SPLITTING_DOOR || lotag == ST_29_TEETH_DOOR);
+    bool const    heightDoor = (lotag == ST_20_CEILING_DOOR || lotag == ST_21_FLOOR_DOOR || lotag == ST_22_SPLITTING_DOOR || lotag == ST_29_TEETH_DOOR)
+                          || BotNav_IsSEDoor(sect);
     bool const    shut       = (sector[sect].floorz - sector[sect].ceilingz) < (44 << 8);
 
     if (locked)
@@ -292,6 +295,24 @@ static void Path_LinkSucceeded(int32_t from, int32_t to)
         linkFail[li]--;
 }
 
+// A stored link between a moving sector and anything else only holds while
+// the two ends are where they were at build time relative to each other.
+static inline bool Path_FrameLinkOk(int32_t from, int32_t to)
+{
+    if (!g_nav.numFrames)
+        return true;
+    int32_t const fa = BotNav_NodeFrame(from), fb = BotNav_NodeFrame(to);
+    if (fa == fb)
+        return true;
+    vec3_t const  a0 = BotNav_NodeBuildPos(from), b0 = BotNav_NodeBuildPos(to);
+    auto const    a = &g_nav.nodes[from].pos, b = &g_nav.nodes[to].pos;
+    int32_t const d0 = Path_Dist2D(b0.x - a0.x, b0.y - a0.y);
+    int32_t const d  = Path_Dist2D(b->x - a->x, b->y - a->y);
+    return klabs(d - d0) <= 48 && klabs((b->z - a->z) - (b0.z - a0.z)) <= (8 << 8);
+}
+
+#define BOTPATH_FRAME_LINK 224  // Reach of links made up across a moving boundary.
+
 static inline int32_t Path_FailPenalty(int32_t li)
 {
     return (linkFailGen == g_nav.generation && linkFail) ? linkFail[li] * BOTPATH_FAIL_PENALTY : 0;
@@ -359,17 +380,8 @@ static int32_t AStar_Search(BotPath_t const *bp, int32_t start, int32_t goalNode
         if (++expanded >= maxExpand)
             break;
 
-        auto const node = &g_nav.nodes[cur];
-        for (int32_t li = node->firstLink, le = li + node->numLinks; li < le; li++)
+        auto relax = [&](int32_t to, int32_t g, int32_t li)
         {
-            auto const    link = &g_nav.links[li];
-            int32_t const to   = link->to;
-
-            if (astarStamp[to] == closedStamp || !Path_LinkUsable(link))
-                continue;
-
-            int32_t const g = astarG[cur] + link->cost + (bp ? Path_BadPenalty(bp, cur, to) : 0) + Path_LockedPenalty(link) + Path_FailPenalty(li);
-
             if (astarStamp[to] != openStamp || g < astarG[to])
             {
                 astarStamp[to]      = openStamp;
@@ -378,7 +390,25 @@ static int32_t AStar_Search(BotPath_t const *bp, int32_t start, int32_t goalNode
                 astarParentLink[to] = li;
                 Heap_Push(g + AStar_Heuristic(to, &goalPos), to);
             }
+        };
+
+        auto const node = &g_nav.nodes[cur];
+        for (int32_t li = node->firstLink, le = li + node->numLinks; li < le; li++)
+        {
+            auto const    link = &g_nav.links[li];
+            int32_t const to   = link->to;
+
+            if (astarStamp[to] == closedStamp || !Path_LinkUsable(link) || !Path_FrameLinkOk(cur, to))
+                continue;
+
+            relax(to, astarG[cur] + link->cost + (bp ? Path_BadPenalty(bp, cur, to) : 0) + Path_LockedPenalty(link) + Path_FailPenalty(li), li);
         }
+
+        // Across a moving sector's edge: whatever is next to us right now.
+        BotNav_ForEachFramePartner(cur, BOTPATH_FRAME_LINK, astarG[cur] / NAV_COST_SCALE, [&](int32_t to, int32_t d) {
+            if (astarStamp[to] != closedStamp)
+                relax(to, astarG[cur] + (d * NAV_COST_SCALE) / NAV_RUNSPEED + 2 * NAV_COST_SCALE + (bp ? Path_BadPenalty(bp, cur, to) : 0), -1);
+        });
     }
 
     *outCost = astarG[best];
@@ -421,6 +451,10 @@ bool BotPath_Plan(int playerNum, vec3_t const *goal, int16_t goalSect)
     if (end < 0)
     {
         bp->plansFailed++;
+        if (bot_debug)
+            OSD_Printf("PLANFAIL p%d start %d (sect %d frame %d comp %d) goal %d (sect %d frame %d comp %d)\n", playerNum, start, g_nav.nodes[start].sect,
+                       BotNav_NodeFrame(start), g_nav.nodes[start].component, goalNode, g_nav.nodes[goalNode].sect, BotNav_NodeFrame(goalNode),
+                       g_nav.nodes[goalNode].component);
         return false;
     }
 
@@ -452,6 +486,18 @@ bool BotPath_Plan(int playerNum, vec3_t const *goal, int16_t goalSect)
 
     bp->cur          = (count > 1) ? 1 : 0;
     bp->valid        = 1;
+    bp->onFrame      = 0;
+    for (int32_t i = 0; i < count && g_nav.numFrames; i++)
+    {
+        // Only turning sectors: their predictions go stale. Trains are only
+        // boarded or left while docked.
+        int32_t const f = BotNav_NodeFrame(bp->wp[i].node);
+        if (BotNav_FrameMoving(f) && sprite[g_nav.frames[f].sprite].lotag == SE_0_ROTATING_SECTOR)
+        {
+            bp->onFrame = 1;  // Predictions go stale: replan often.
+            break;
+        }
+    }
     bp->partial      = (end != goalNode);
     bp->progressDist = INT32_MAX;
     bp->progressTick = gameTick;
@@ -512,21 +558,30 @@ bool BotPath_CostField(int playerNum, int32_t maxExpand)
         astarStamp[cur] = closedStamp;
         expanded++;
 
-        auto const node = &g_nav.nodes[cur];
-        for (int32_t li = node->firstLink, le = li + node->numLinks; li < le; li++)
+        auto relax = [&](int32_t to, int32_t g)
         {
-            auto const    link = &g_nav.links[li];
-            int32_t const to   = link->to;
-            if (astarStamp[to] == closedStamp || !Path_LinkUsable(link))
-                continue;
-            int32_t const g = astarG[cur] + link->cost + Path_BadPenalty(bp, cur, to) + Path_LockedPenalty(link) + Path_FailPenalty(li);
             if (astarStamp[to] != openStamp || g < astarG[to])
             {
                 astarStamp[to] = openStamp;
                 astarG[to]     = g;
                 Heap_Push(g, to);
             }
+        };
+
+        auto const node = &g_nav.nodes[cur];
+        for (int32_t li = node->firstLink, le = li + node->numLinks; li < le; li++)
+        {
+            auto const    link = &g_nav.links[li];
+            int32_t const to   = link->to;
+            if (astarStamp[to] == closedStamp || !Path_LinkUsable(link) || !Path_FrameLinkOk(cur, to))
+                continue;
+            relax(to, astarG[cur] + link->cost + Path_BadPenalty(bp, cur, to) + Path_LockedPenalty(link) + Path_FailPenalty(li));
         }
+
+        BotNav_ForEachFramePartner(cur, BOTPATH_FRAME_LINK, astarG[cur] / NAV_COST_SCALE, [&](int32_t to, int32_t d) {
+            if (astarStamp[to] != closedStamp)
+                relax(to, astarG[cur] + (d * NAV_COST_SCALE) / NAV_RUNSPEED + 2 * NAV_COST_SCALE + Path_BadPenalty(bp, cur, to));
+        });
     }
 
     costFieldClosed = closedStamp;
@@ -791,8 +846,9 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
 
     // Replan when there is no path, the goal moved, or the path is stale.
     int32_t const goalMoved = Path_Dist2D(goal->x - bp->goalPos.x, goal->y - bp->goalPos.y);
-    bool const    needPlan  = !bp->valid || bp->cur >= bp->len || goalMoved > 512 || (goalMoved > 64 && gameTick - bp->planTick > BOTPATH_REPLAN_TICKS)
-                          || (bp->partial && gameTick - bp->planTick > BOTPATH_REPLAN_TICKS);
+    bool const    needPlan  = !bp->valid || bp->cur >= bp->len || (goalMoved > 512 && gameTick - bp->planTick > 8) || (goalMoved > 64 && gameTick - bp->planTick > BOTPATH_REPLAN_TICKS)
+                          || (bp->partial && gameTick - bp->planTick > BOTPATH_REPLAN_TICKS)
+                          || (bp->onFrame && gameTick - bp->planTick > REALGAMETICSPERSEC);
 
     if (needPlan)
     {
@@ -916,6 +972,19 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
                            playerNum, moved, bp->lastGap, gameTick - bp->lastGapTick, near, nearP, bp->dbgPrevCtx | bp->dbgCtx, bp->dbgPrevFvel, bp->dbgPrevSvel,
                            p->vel.x >> 8, p->vel.y >> 8, p->on_ground, s->lotag, s->hitag, (n->pos.z - floorZ) >> 8, lastWaypoint, bp->partial,
                            gameTick - bp->planTick);
+                OSD_Printf("STUCKN p%d nsect %d floorz %d ceilz %d nodez %d\n", playerNum, n->sect, sector[n->sect].floorz, sector[n->sect].ceilingz, n->pos.z);
+                {
+                    // Would a player-sized move get there? Replay one clipmove.
+                    vec3_t  cpos  = p->pos;
+                    int16_t csect = p->cursectnum;
+                    int32_t const r = clipmove(&cpos, &csect, (n->pos.x - p->pos.x) << 14, (n->pos.y - p->pos.y) << 14, 164, 4 << 8, 20 << 8, CLIPMASK0);
+                    int32_t const hw = ((r & 49152) == 32768) ? (r & (MAXWALLS - 1)) : -1;
+                    int16_t const hn = (hw >= 0) ? wall[hw].nextsector : -1;
+                    OSD_Printf("STUCKC p%d clip %d -> %d %d sect %d (%s %d) next %d door %d sedoor %d remote %d clear %d\n", playerNum, r, cpos.x, cpos.y, csect,
+                               (r & 49152) == 49152 ? "sprite" : (r & 49152) == 32768 ? "wall" : "none", r & (MAXWALLS - 1), hn,
+                               hn >= 0 ? (sector[hn].lotag & 0x3fff) : -1, BotNav_IsSEDoor(hn), BotNav_IsRemoteDoor(hn),
+                               hn >= 0 ? (sector[hn].floorz - sector[hn].ceilingz) >> 8 : -1);
+                }
                 // What is in the way: hitscan towards the waypoint at knee and chest height.
                 for (int32_t h = 0; h < 2; h++)
                 {
@@ -977,6 +1046,22 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
         out->fvel           = ((target.x - p->pos.x) * speed) / dist;
         out->svel           = ((target.y - p->pos.y) * speed) / dist;
         out->faceAngle      = getangle(target.x - p->pos.x, target.y - p->pos.y);
+
+        // Standing on a moving sector, heading somewhere it does not carry
+        // along: our input is relative to the floor, so take its motion out
+        // (no running on the spot against a turntable).
+        int32_t const myFrame = (p->on_ground && g_nav.sectFrame) ? g_nav.sectFrame[p->cursectnum] : -1;
+        if (myFrame >= 0 && BotNav_FrameMoving(myFrame) && BotNav_NodeFrame(wp->node) != myFrame)
+        {
+            vec2_t const  next = BotNav_FramePredict(myFrame, { p->pos.x, p->pos.y }, 1);
+            int32_t const k    = BOTPATH_MAXINPUT / NAV_RUNSPEED;  // Input units per unit/tick of speed.
+            int32_t       fv   = out->fvel - (next.x - p->pos.x) * k;
+            int32_t       sv   = out->svel - (next.y - p->pos.y) * k;
+            int32_t const mag  = Path_Dist2D(fv, sv);
+            if (mag > BOTPATH_MAXINPUT)
+                fv = (fv * BOTPATH_MAXINPUT) / mag, sv = (sv * BOTPATH_MAXINPUT) / mag;
+            out->fvel = fv, out->svel = sv;
+        }
     }
 
     // Link-specific actions for the link that arrives at the current waypoint.
