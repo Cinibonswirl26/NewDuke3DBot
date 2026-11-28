@@ -183,6 +183,9 @@ void BotNav_Free(void)
     DO_FREE_AND_NULL(g_nav.sectRemote);
     DO_FREE_AND_NULL(g_nav.sectRemoteLotag);
     DO_FREE_AND_NULL(g_nav.sectSEDoor);
+    DO_FREE_AND_NULL(g_nav.sectSecretArea);
+    DO_FREE_AND_NULL(g_nav.secretNodes);
+    g_nav.numSecretNodes = 0;
     for (int32_t i = 0; i < g_nav.numFrames; i++)
     {
         auto f = &g_nav.frames[i];
@@ -2315,6 +2318,50 @@ void BotNav_UpdateFrames(void)
     }
 }
 
+bool BotNav_IsSecretArea(int16_t sect)
+{
+    return g_nav.sectSecretArea && (unsigned)sect < (unsigned)numsectors && g_nav.sectSecretArea[sect];
+}
+
+// Secret areas and a reachable target node for each (after components).
+static void Nav_IndexSecrets(void)
+{
+    g_nav.sectSecretArea = (uint8_t *)Xcalloc(numsectors, 1);
+    g_nav.secretNodes    = (int32_t *)Xmalloc(numsectors * sizeof(int32_t));
+    g_nav.numSecretNodes = 0;
+
+    for (int16_t s = 0; s < numsectors; s++)
+    {
+        if ((uint16_t)sector[s].lotag != 32767)
+            continue;
+        g_nav.sectSecretArea[s] = 1;
+        for (int32_t w = sector[s].wallptr, we = w + sector[s].wallnum; w < we; w++)
+            if (wall[w].nextsector >= 0)
+                g_nav.sectSecretArea[wall[w].nextsector] = 1;
+
+        // Target: a main-component node in the secret sector, else in a
+        // neighbour, closest to the sector's first wall's midpoint area.
+        int32_t best = -1;
+        for (int32_t pass = 0; pass < 2 && best < 0; pass++)
+            for (int32_t w = sector[s].wallptr, we = w + sector[s].wallnum; w < we && best < 0; w++)
+            {
+                int16_t const ns = pass ? wall[w].nextsector : s;
+                if (ns < 0)
+                    continue;
+                for (int32_t i = g_nav.sectFirstNode[ns], ie = i + g_nav.sectNumNodes[ns]; i < ie; i++)
+                    if (g_nav.nodes[i].component == g_nav.mainComponent && !(g_nav.nodes[i].flags & NNF_ORPHAN))
+                    {
+                        best = i;
+                        break;
+                    }
+                if (!pass)
+                    break;  // The secret sector itself is checked once.
+            }
+        if (best >= 0)
+            g_nav.secretNodes[g_nav.numSecretNodes++] = best;
+    }
+}
+
 // Before sampling: SE31/SE32 movers whose sector is shut in one state.
 static void Nav_MarkSEDoors(void)
 {
@@ -2573,6 +2620,7 @@ void BotNav_BuildForMap(void)
     Nav_ComputeComponents();
     Nav_IndexFrames();
     Nav_IndexPuzzles();
+    Nav_IndexSecrets();
     if (bot_debug >= 2)
         Nav_DebugPuzzles();
     Nav_ComputeReachStats();

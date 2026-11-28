@@ -155,6 +155,9 @@ typedef struct
     uint8_t     *sectRemote;        // Per sector: door that ignores Use (has an ACTIVATOR / MASTERSWITCH).
     int16_t     *sectRemoteLotag;   // ...and the lotag of the switches / touchplates that operate it.
     uint8_t     *sectSEDoor;        // Per sector: SE31/SE32 floor/ceiling mover that is shut in one of its two states.
+    uint8_t     *sectSecretArea;    // Per sector: a secret sector (lotag 32767 at map load) or next to one.
+    int32_t     *secretNodes;       // A target node for each secret on the main component.
+    int32_t      numSecretNodes;
     NavFrame_t  *frames;
     int32_t      numFrames;
     int16_t     *sectFrame;   // Per sector: frame index or -1.
@@ -189,6 +192,10 @@ int32_t BotNav_NearestNodesEx(vec3_t const *pos, int16_t sect, int32_t maxDist, 
 void BotNav_FallModel(int32_t dropZ, int32_t *ticks, int32_t *damage);
 
 bool BotNav_IsPickup(int picnum);
+
+// Secret areas, from the map at load time (the game clears the tag once
+// someone has been in): the secret sector and the sectors next to it.
+bool BotNav_IsSecretArea(int16_t sect);
 
 // Short reason why two sectors' nodes are not linked (offline reports only:
 // temporarily opens doors and restores them).

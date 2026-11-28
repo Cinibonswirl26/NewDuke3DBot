@@ -365,8 +365,10 @@ static void DukeBot_ChooseItem(int snum)
             int32_t const baseScore = DukeBot_GetSpriteScore(snum, spriteNum);
             if (baseScore <= 0)
                 continue;
-            // Novelty: pickups in places we have not been lately are worth a detour.
-            int32_t const score = baseScore + min(DukeBot_StaleSeconds(snum, spr->sectnum) / 6, 20);
+            // Novelty: pickups in places we have not been lately are worth a
+            // detour; pickups in secret areas (often the good weapons) more so.
+            int32_t const score = baseScore + min(DukeBot_StaleSeconds(snum, spr->sectnum) / 6, 20)
+                                  + (BotNav_IsSecretArea(spr->sectnum) ? min(baseScore, 40) : 0);
 
             int32_t cost;
             if (haveField)
@@ -463,9 +465,13 @@ static int32_t DukeBot_ChoosePatrol(int snum)
     // Exploring: distance matters much less than how long since we were there.
     int32_t const distWeight = DukeBot_Exploring(bot) ? 512 : 64;
 
-    for (int32_t k = 0; k < 16; k++)
+    // Candidates: random spots, and while exploring every secret too (bots
+    // know the maps like seasoned players do).
+    int32_t const numSecret = DukeBot_Exploring(bot) ? g_nav.numSecretNodes : 0;
+    for (int32_t k = 0; k < 16 + numSecret; k++)
     {
-        int32_t const node = BotNav_RandomNode(&bot->rand);
+        bool const    secret = (k >= 16);
+        int32_t const node   = secret ? g_nav.secretNodes[k - 16] : BotNav_RandomNode(&bot->rand);
         if (node < 0)
             continue;
         auto const    n = &g_nav.nodes[node];
@@ -475,7 +481,7 @@ static int32_t DukeBot_ChoosePatrol(int snum)
 
         int32_t const seen  = botVisit[snum][n->sect];
         int32_t const stale = seen ? min(gameTick - seen, 180 * REALGAMETICSPERSEC) : 240 * REALGAMETICSPERSEC;
-        int64_t const score = ((int64_t)stale << 10) / (d / 64 + distWeight);
+        int64_t const score = ((int64_t)stale << (secret ? 12 : 10)) / (d / 64 + distWeight);  // Secrets count 4x.
         if (score > bestScore)
             bestScore = score, best = node;
     }
