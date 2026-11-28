@@ -47,6 +47,7 @@ enum NavNodeFlags
     NNF_SPAWN      = 1 << 7,  // Nearest node to a player spawn point.
     NNF_TELEPORTER = 1 << 8,  // Standing here triggers an SE7 teleporter pad.
     NNF_LIFTALT    = 1 << 9,  // On a lift, at its other (activated) height.
+    NNF_DEADLY     = 1 << 10, // Standing here fires a warp whose fall kills: nothing links here.
     NNF_ORPHAN     = 1 << 15, // No links at all: never a start or goal.
 };
 

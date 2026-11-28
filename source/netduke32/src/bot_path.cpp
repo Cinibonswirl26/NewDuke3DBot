@@ -810,6 +810,7 @@ bool BotPath_Plan(int playerNum, vec3_t const *goal, int16_t goalSect)
     for (int32_t i = 0; i < count; i++) bp->wp[i] = tmp[count - 1 - i];
 
     bp->cur          = (count > 1) ? 1 : 0;
+    bp->finalCredited = 0;
     bp->valid        = 1;
     bp->onFrame      = 0;
     for (int32_t i = 0; i < count && g_nav.numFrames; i++)
@@ -1140,6 +1141,17 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
                 bp->giveUpSect  = bp->detourSect;
                 bp->giveUpUntil = gameTick + 60 * REALGAMETICSPERSEC;
             }
+            else
+            {
+                // Opened. If it shuts again before we get there (an auto-closing
+                // door, someone toggling the switch back), go back to the switch
+                // after a short pause, not after the 10 s give-up wait; opened
+                // three times without getting through and we give up on it.
+                if (bp->detourRepeatSect != bp->detourSect)
+                    bp->detourRepeatSect = bp->detourSect, bp->detourRepeats = 0;
+                bp->detourRepeats++;
+                bp->detourUntil = gameTick - 8 * REALGAMETICSPERSEC;
+            }
             bp->detourSwitch = -1;  // Unlocked (or gave up): back to the real goal.
             bp->valid        = 0;
         }
@@ -1209,7 +1221,16 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
         auto const wp = &bp->wp[bp->cur];
         if ((wp->linkFlags & NLF_LOCKED) && Path_SectorLockedShut(wp->linkSect))
         {
-            int32_t const sw = (bp->detourUntil < gameTick - 10 * REALGAMETICSPERSEC) ? Path_PickUnlockSwitch(playerNum, wp->linkSect) : -1;
+            if (bp->detourRepeatSect == wp->linkSect && bp->detourRepeats >= 3)
+            {
+                bp->giveUpSect    = wp->linkSect;
+                bp->giveUpUntil   = gameTick + 60 * REALGAMETICSPERSEC;
+                bp->detourRepeats = 0;
+            }
+            bool const gaveUp = bp->giveUpSect == wp->linkSect && gameTick < bp->giveUpUntil;
+            if (gaveUp)
+                bp->valid = 0;  // Plan around it (A* skips it while it is shut).
+            int32_t const sw = (!gaveUp && bp->detourUntil < gameTick - 10 * REALGAMETICSPERSEC) ? Path_PickUnlockSwitch(playerNum, wp->linkSect) : -1;
             if (sw >= 0)
             {
                 bp->detourSwitch = sw;
@@ -1335,15 +1356,27 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
         if (bp->cur + 1 >= bp->len)
         {
             // Last node reached; head straight for the goal point.
+            if (bp->cur > 0 && !bp->finalCredited)
+            {
+                Path_LinkSucceeded(bp->wp[bp->cur - 1].node, bp->wp[bp->cur].node);
+                bp->finalCredited = 1;
+            }
             break;
         }
 
         if (bot_debug && bp->wp[bp->cur].linkType == NL_JETPACK)
             OSD_Printf("JETPACK p%d landed at node %d\n", playerNum, bp->wp[bp->cur].node);
 
+        // The link that got us here worked (the one ahead has not been tried
+        // yet: crediting it would cancel its failure count on every attempt).
+        if (bp->cur > 0)
+        {
+            Path_LinkSucceeded(bp->wp[bp->cur - 1].node, bp->wp[bp->cur].node);
+            if ((bp->wp[bp->cur].linkFlags & NLF_LOCKED) && bp->wp[bp->cur].linkSect == bp->detourRepeatSect)
+                bp->detourRepeats = 0;
+        }
         bp->cur++;
         advanced = true;
-        Path_LinkSucceeded(bp->wp[bp->cur - 1].node, bp->wp[bp->cur].node);
         wp       = &bp->wp[bp->cur];
         target   = g_nav.nodes[wp->node].pos;
         dist     = Path_Dist2D(target.x - p->pos.x, target.y - p->pos.y);

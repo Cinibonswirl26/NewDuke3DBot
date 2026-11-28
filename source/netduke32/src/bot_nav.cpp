@@ -41,7 +41,8 @@ int32_t    bot_nav_show;
 
 static inline int32_t Nav_Dist2D(int32_t dx, int32_t dy)
 {
-    return ksqrt((uint32_t)(dx * dx + dy * dy));
+    uint64_t const d2 = (uint64_t)((int64_t)dx * dx + (int64_t)dy * dy);
+    return ksqrt((uint32_t)min<uint64_t>(d2, UINT32_MAX));
 }
 
 static inline int32_t Nav_SectLotag(int sect)
@@ -860,28 +861,35 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
         int16_t const sectFrom = sect;
         int32_t const cmRet    = clipmove(&pos, &sect, (tx - pos.x) << 14, (ty - pos.y) << 14, PLAYER_WALLDIST, PMINHEIGHT, flordist, CLIPMASK0);
 
-        // Thin door sectors can be crossed inside one step; check the walls of
-        // the sectors we left and entered for door sectors on the segment.
-        if (info->doorSect < 0 && sect >= 0)
+        // Thin sectors can be crossed inside one step; check the walls of the
+        // sectors we left and entered for door, breakable-wall and exit
+        // sectors on the segment (an exit strip ends the round).
+        if (sect >= 0 && sectFrom >= 0)
         {
             int16_t const check[2] = { sectFrom, sect };
-            for (int c = 0; c < 2 && info->doorSect < 0; c++)
-            {
-                if (c == 1 && check[1] == check[0])
-                    break;
+            for (int c = 0; c < (sect != sectFrom ? 2 : 1); c++)
                 for (int32_t w = sector[check[c]].wallptr, we = w + sector[check[c]].wallnum; w < we; w++)
                 {
                     int16_t const ns = wall[w].nextsector;
-                    if (ns < 0 || !Nav_IsDoorSector(ns))
+                    if (ns < 0 || ns == sectFrom || ns == sect)
+                        continue;
+                    bool const exit = Nav_IsExitSector(ns), door = info->doorSect < 0 && Nav_IsDoorSector(ns),
+                               brk = info->breakSect < 0 && BotNav_IsBreakable(ns);
+                    if (!exit && !door && !brk)
                         continue;
                     int32_t ix, iy, iz;
-                    if (lintersect(stepFrom.x, stepFrom.y, 0, pos.x, pos.y, 0, wall[w].x, wall[w].y, wall[wall[w].point2].x, wall[wall[w].point2].y, &ix, &iy, &iz))
+                    if (!lintersect(stepFrom.x, stepFrom.y, 0, pos.x, pos.y, 0, wall[w].x, wall[w].y, wall[wall[w].point2].x, wall[wall[w].point2].y, &ix, &iy, &iz))
+                        continue;
+                    if (exit)
                     {
-                        info->doorSect = ns;
-                        break;
+                        info->fail = NAVFAIL_VOID;
+                        return false;
                     }
+                    if (door)
+                        info->doorSect = ns;
+                    if (brk)
+                        info->breakSect = ns;
                 }
-            }
         }
 
         if (navVerbose)
@@ -1098,6 +1106,22 @@ static NavLink_t *Nav_EmitLink(int32_t to, int32_t type, int32_t costTicks4, Nav
 }
 
 // Returns the emitted link (in the temp list) or NULL.
+// After a warp (SE7) the player keeps falling from where it comes out down to
+// the landing node, with the speed it had (a mid-air warp keeps vel.z and
+// the falling counter): preDrop is what it fell before the warp. False if
+// the whole fall kills; else its damage and ticks.
+static bool Nav_WarpFallOk(int32_t preDrop, int32_t arriveFeetZ, int32_t to, int32_t *damage, int32_t *ticks)
+{
+    *damage = 0, *ticks = 0;
+    int32_t const drop = max(preDrop, 0) + max(g_nav.nodes[to].pos.z - arriveFeetZ, 0);
+    if (drop <= NAV_DROP_MIN)
+        return true;
+    BotNav_FallModel(drop, ticks, damage);
+    if (g_nav.nodes[to].flags & NNF_WATER)
+        *damage = 0;  // Landing in water never hurts.
+    return *damage < BOTSIM_DEATH_DAMAGE;
+}
+
 static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
 {
     navCurFrom   = ai;
@@ -1160,12 +1184,15 @@ static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
             {
                 int32_t const to = Nav_NearestInSector(b->pos.x + sprite[other].x - sprite[se].x, b->pos.y + sprite[other].y - sprite[se].y, sprite[other].z + 6144,
                                                        sprite[other].sectnum, 512);
-                if (to >= 0)
+                int32_t       warpDamage, warpTicks;
+                // The warp fires when the eye gets within 6144 of the effector.
+                int32_t const preDrop = (sprite[se].z - 6144) - eyeTop;
+                if (to >= 0 && Nav_WarpFallOk(preDrop, sprite[other].z + 6144 + NAV_EYE_STAND, to, &warpDamage, &warpTicks))
                 {
                     *outInfo = info;
-                    auto l   = Nav_EmitLink(to, NL_TELEPORT, baseCost + 3 * NAV_COST_SCALE, &info, 0);
+                    auto l   = Nav_EmitLink(to, NL_TELEPORT, baseCost + (3 + warpTicks + warpDamage * 3) * NAV_COST_SCALE, &info, warpDamage);
                     l->sect  = b->sect;
-                    l->flags &= ~(NLF_DOOR | NLF_LIFT);
+                    l->flags &= ~(NLF_DOOR | NLF_LIFT | NLF_LIFTALT | NLF_LOCKED | NLF_BREAK);
                     return l;
                 }
             }
@@ -1404,12 +1431,43 @@ static void Nav_BuildTransportLinks(void)
             if (to < 0 || to == ai || Nav_IsExitSector(g_nav.nodes[to].sect))
                 continue;
 
+            // Where the warp puts our feet, and the fall from there to the node.
+            int32_t warpDamage = 0, warpTicks = 0;
+            if (type == NL_TELEPORT)
+            {
+                int32_t const feet = (onFloorZ && lotag == ST_0_NO_EFFECT) ? sprite[other].z : sprite[other].z + 6144 + NAV_EYE_STAND;
+                if (!Nav_WarpFallOk(0, feet, to, &warpDamage, &warpTicks))
+                {
+                    // A warp that fires just by standing here and drops us to
+                    // our death: the spot itself is deadly, not only the link.
+                    if ((onFloorZ && lotag == ST_0_NO_EFFECT) || flags == 0)
+                        a->flags |= NNF_DEADLY;
+                    continue;
+                }
+            }
+
             navCurFrom = ai;
-            auto l     = Nav_EmitLink(to, type, 3 * NAV_COST_SCALE, &info, 0);
+            auto l     = Nav_EmitLink(to, type, (3 + warpTicks + warpDamage * 3) * NAV_COST_SCALE, &info, warpDamage);
             l->flags |= flags;
             l->sect = srcSect;
         }
     }
+
+    // Nothing may lead onto a deadly warp spot.
+    int32_t keep = 0, dropped = 0;
+    for (int32_t t = 0; t < navNumTemp; t++)
+    {
+        if (g_nav.nodes[navTemp[t].link.to].flags & NNF_DEADLY)
+        {
+            g_nav.linkTypeCount[navTemp[t].link.type]--;
+            dropped++;
+            continue;
+        }
+        navTemp[keep++] = navTemp[t];
+    }
+    navNumTemp = keep;
+    if (dropped)
+        LOG_F(INFO, "BotNav: %d links onto deadly warp spots removed", dropped);
 }
 
 // Jetpack links: from a node up to a ledge too high to jump to. Proven by

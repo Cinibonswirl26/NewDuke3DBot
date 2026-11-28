@@ -296,3 +296,53 @@ The per-map table can be regenerated with `tools/bottest/sweep.sh 9000 8`.
 
 - Item reach is highest on E2L10 (100%, from 60) and E4L9 (93%, from 66).
 - The determinism check gives identical results on E1L1, E2L10 (rotating ring) and E3L6 (subway).
+
+## Exploration, secrets and puzzles (session 3, 2026-11-28)
+
+Tests now run with monsters off (as in normal deathmatch; `MONSTERS=1` in `tools/bottest/run.sh` turns them back on), so numbers before and after this point are not comparable.
+
+**Grading.** Map exploration and pathfinding are measured by `bot_navtest` and printed by `summarize.py`:
+- rooms visited (area-weighted sectors) and walked coverage of the explorable area (reachable on foot from a spawn *and* able to get back);
+- trips (planned vs actual time, slow and abandoned trips);
+- secrets: found, reachable on foot, reachable with a jetpack, secret pickups taken, and for each unreachable secret the first missing link and why it fails (`BotNav_WhyReason`).
+
+**Behaviour.**
+- **Fair hunting.** Bots remember where and when they last saw each player and only hunt players seen in the last 5 s.
+- **Patrols.** Otherwise they head for places they have not visited for the longest (per-bot sector visit times). Collect (30 s) and explore (15 s) phases alternate. While exploring, every secret is a candidate target (4x weight), and pickups in secret areas are worth up to 40 more.
+- **Breakable walls (SE13).**
+  - Sectors with a C-9 wall are sampled blown open, and links through them carry `NLF_BREAK`.
+  - A charge can be set off with any gun; a crack needs a rocket or devastator.
+  - The blast detour walks to a node that sees the trigger at a safe distance, aims (yaw and pitch, as combat does), switches weapon with a pulsed key, and fires until the wall goes.
+  - `bot_goto <sector>` (offline) sends all bots somewhere, to check a puzzle.
+
+**Graph and follower fixes found through the secrets report and the sweeps.**
+1. **Gap bridging.** Neighbouring sectors (directly or through one node-less sector) left with no link either way get their three closest node pairs within 640 units tested in both directions.
+2. **Crouch links are tested both ways.** The reverse used to be copied. A node pushed inside a step's clip distance in a vent can be left but not entered, and the copy made links bots could never follow.
+3. **Link success was credited to the link ahead.** `Path_LinkSucceeded` ran for the link the bot was about to take, cancelling that link's failure count on every attempt, so a bad link never reached the block threshold. It now credits the link that got the bot to the waypoint. Stuck events dropped about 20% and repaths about 25%.
+4. **Switch doors that close again.** After a switch opens a door, a bot that finds it shut again (auto-close, or another player toggled it) goes back to the switch after 2 s instead of waiting out the 10 s give-up delay. Once it has opened the door 3 times without getting through, it gives up on that door for 60 s and plans around it. This was E4L8's dip-switch door. The last link of a path is credited too, once.
+5. **Thin sectors crossed inside one 64-unit sweep step** are found by intersecting the step with the walls of the sectors left and entered. That now covers exit sectors (a bot must never end the round) and breakable walls, as well as doors.
+6. **Falls after an SE7 warp.** A room-over-room warp can drop the player from high up in the paired sector (E4L11: a pit leads to the top of a 1,300-unit shaft). Teleport links now model the whole fall and are dropped when it kills. A mid-air warp keeps the fall speed, so the fall before the warp counts too. A spot where just standing fires such a warp is marked `NNF_DEADLY`, and no link leads onto it.
+7. **Review fixes.** Transport, jetpack and lift-ride links were all flagged as breakable walls (breakSect defaulted to sector 0), so bots stopped using lifts. A cleared move asked for the knee as its weapon. BotNav_BreakShut misjudged crawlspace-height breakable sectors.
+
+**Sweep** (41 maps, 8 bots, 5 min, monsters off):
+
+| Metric | Now | Session start (monsters off) |
+|---|---|---|
+| Stuck events per bot-minute | 3.29 | 5.02 |
+| Stuck seconds per bot-minute | 10.6 | 13.3 |
+| Repaths per bot-minute | 4.88 | — |
+| Rooms visited (area-weighted) | 80.1% | — (79.6% before patrols) |
+| Item reach | 72.5% | 66.9% |
+| Items picked | 8,889 | 8,828 |
+| Secrets found / reachable on foot / with jetpack (of 205) | 65 / 111 / 132 | 48 / 88 / — |
+| Secret pickups taken | 671 | — |
+| Fall deaths | 25 | — |
+| Max think time | 280 µs | 227 |
+| Errors | 0 | 0 |
+
+Secrets found moves between about 64 and 75 from run to run with the same graph. A small change to the graph changes the whole match, so compare reachability (which is exact) rather than a single run's found count.
+
+**Known gaps.**
+- **E2L4** loses about 85 bots per 5 minutes to deaths that are not frags (19 of them falls). This predates this session and is not investigated yet.
+- **Sprite-top nodes.** A bot on the floor can count as having reached a node on a crate top (E4L8 sector 306) and then try a link it can only take from up there.
+- **Stuck events by cause.** The largest remaining categories are "moving-no-progress" (20%), doors (11%), strafe drift (10%), pushing a wall (7%), and jump and swim links (7% each).
