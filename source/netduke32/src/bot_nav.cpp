@@ -761,13 +761,21 @@ static bool Nav_TestMove(NavNode_t const *a, NavNode_t const *b, bool crouch, Na
     // the door after all.
     if (r && info->doorSect < 0 && info->nearDoor >= 0)
     {
-        int32_t const si = Nav_SavedIndex(info->nearDoor);
-        if (si >= 0)
+        // Shut state: as saved when the build opened the door or, for doors
+        // that start open (and may be closed by a switch later), modelled as
+        // ceiling down on the floor. Wall-moving doors have no height state.
+        int32_t const si     = Nav_SavedIndex(info->nearDoor);
+        int32_t const dlotag = Nav_SectLotag(info->nearDoor);
+        bool const    height = dlotag == ST_20_CEILING_DOOR || dlotag == ST_21_FLOOR_DOOR || dlotag == ST_22_SPLITTING_DOOR || dlotag == ST_29_TEETH_DOOR
+                          || BotNav_IsSEDoor(info->nearDoor);
+        if (si >= 0 || height)
         {
             auto const    sec = &sector[info->nearDoor];
             int32_t const of = sec->floorz, oc = sec->ceilingz;
-            sec->floorz   = navSavedSectors[si].floorz;
-            sec->ceilingz = navSavedSectors[si].ceilingz;
+            if (si >= 0)
+                sec->floorz = navSavedSectors[si].floorz, sec->ceilingz = navSavedSectors[si].ceilingz;
+            else
+                sec->ceilingz = sec->floorz;
             NavMoveInfo_t shutInfo;
             bool const    shutOk = Nav_TestMoveInner(a, b, crouch, &shutInfo);
             sec->floorz = of, sec->ceilingz = oc;
@@ -1161,8 +1169,10 @@ static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
         int32_t const ticks = Nav_TestJump(a, b);
         if (ticks > 0)
         {
+            // Jumps were proven with doors open: a jump into, out of or past
+            // a door needs it open like a walk does.
             info.maxDrop  = 0;
-            info.doorSect = -1;
+            info.doorSect = (b->flags & NNF_DOOR) ? b->sect : (a->flags & NNF_DOOR) ? a->sect : walkInfo.doorSect;
             info.liftSect = -1;
             info.hazard   = 0;
             *outInfo      = info;
@@ -1684,10 +1694,17 @@ int32_t BotNav_NearestNode(vec3_t const *pos, int16_t sect, int32_t maxDist)
 
 int32_t BotNav_NearestNodeEx(vec3_t const *pos, int16_t sect, int32_t maxDist, bool standing, uint16_t excludeFlags)
 {
-    if (!g_nav.built || (unsigned)sect >= (unsigned)numsectors)
-        return -1;
+    int32_t best = -1;
+    return BotNav_NearestNodesEx(pos, sect, maxDist, standing, excludeFlags, &best, 1) ? best : -1;
+}
 
-    int32_t best = -1, bestScore = INT32_MAX;
+int32_t BotNav_NearestNodesEx(vec3_t const *pos, int16_t sect, int32_t maxDist, bool standing, uint16_t excludeFlags, int32_t *out, int32_t k)
+{
+    if (!g_nav.built || (unsigned)sect >= (unsigned)numsectors || k <= 0)
+        return 0;
+
+    int32_t score[16], count = 0;
+    k = min(k, 16);
 
     auto consider = [&](int16_t s)
     {
@@ -1698,20 +1715,39 @@ int32_t BotNav_NearestNodeEx(vec3_t const *pos, int16_t sect, int32_t maxDist, b
                 continue;
 
             int32_t const d = Nav_Dist2D(n->pos.x - pos->x, n->pos.y - pos->y);
-            // pos may be an eye position: anything from the floor up to 64<<8 above it is "on" it.
-            int32_t const dz    = (pos->z > n->pos.z) ? (pos->z - n->pos.z) : max(0, (n->pos.z - pos->z) - (64 << 8));
-            int32_t       score = d + (dz >> 4) + ((s != sect) ? 64 : 0);
+            if (d > maxDist)
+                continue;
 
-            // pos is the feet of someone standing there: a node more than a
-            // step above can't be walked to, so it is a bad place to start.
-            if (standing && pos->z - n->pos.z > (24 << 8))
-                score += 4096;
-
-            if (d <= maxDist && score < bestScore)
+            int32_t sc;
+            if (standing)
             {
-                bestScore = score;
-                best      = i;
+                // pos is the feet of someone standing there: nodes more than
+                // a step above or a short drop below are bad places to start.
+                int32_t const up = pos->z - n->pos.z, down = n->pos.z - pos->z;
+                sc = d + (klabs(up) >> 4) + ((s != sect) ? 64 : 0);
+                if (up > (24 << 8) || down > (48 << 8))
+                    sc += 4096;
             }
+            else
+            {
+                // pos may be an eye position: anything from the floor up to 64<<8 above it is "on" it.
+                int32_t const dz = (pos->z > n->pos.z) ? (pos->z - n->pos.z) : max(0, (n->pos.z - pos->z) - (64 << 8));
+                sc               = d + (dz >> 4) + ((s != sect) ? 64 : 0);
+            }
+
+            // Insert into the sorted top-k (ties keep the lower index first).
+            int32_t j = count;
+            while (j > 0 && sc < score[j - 1])
+                j--;
+            if (j >= k)
+                continue;
+            bool dup = false;
+            for (int32_t m = 0; m < count && !dup; m++) dup = (out[m] == i);
+            if (dup)
+                continue;
+            for (int32_t m = min(count, k - 1); m > j; m--) out[m] = out[m - 1], score[m] = score[m - 1];
+            out[j] = i, score[j] = sc;
+            count  = min(count + 1, k);
         }
     };
 
@@ -1720,7 +1756,7 @@ int32_t BotNav_NearestNodeEx(vec3_t const *pos, int16_t sect, int32_t maxDist, b
         if (wall[w].nextsector >= 0)
             consider(wall[w].nextsector);
 
-    return best;
+    return count;
 }
 
 static void Nav_ComputeReachStats(void)
@@ -2474,7 +2510,7 @@ void BotNav_BuildForMap(void)
     }
 }
 
-bool BotNav_CanWalkTo(vec3_t const *eyePos, int16_t sect, int32_t to, int32_t *maxDrop)
+bool BotNav_CanWalkTo(vec3_t const *eyePos, int16_t sect, int32_t to, int32_t *maxDrop, bool *blockedByPlayer, int32_t feetZ)
 {
     *maxDrop = 0;
     if (!g_nav.built || (unsigned)sect >= (unsigned)numsectors || (unsigned)to >= (unsigned)g_nav.numNodes)
@@ -2482,7 +2518,9 @@ bool BotNav_CanWalkTo(vec3_t const *eyePos, int16_t sect, int32_t to, int32_t *m
 
     NavNode_t a;
     Bmemset(&a, 0, sizeof(a));
-    a.pos   = { eyePos->x, eyePos->y, getflorzofslope(sect, eyePos->x, eyePos->y) };
+    // Start from where the player really stands (a crate top, a ledge edge)
+    // when the caller knows it; else on the sector floor.
+    a.pos   = { eyePos->x, eyePos->y, (feetZ != INT32_MIN) ? feetZ : getflorzofslope(sect, eyePos->x, eyePos->y) };
     a.ceilz = getceilzofslope(sect, eyePos->x, eyePos->y);
     a.sect  = sect;
 
@@ -2495,6 +2533,11 @@ bool BotNav_CanWalkTo(vec3_t const *eyePos, int16_t sect, int32_t to, int32_t *m
     NavMoveInfo_t info;
     bool const    ok = Nav_TestMoveInner(&a, &g_nav.nodes[to], false, &info);
     *maxDrop         = info.maxDrop;
+    if (blockedByPlayer)
+    {
+        int32_t const hit = info.blockHit;
+        *blockedByPlayer  = !ok && (hit & 49152) == 49152 && sprite[hit & (MAXSPRITES - 1)].picnum == APLAYER;
+    }
     return ok;
 }
 

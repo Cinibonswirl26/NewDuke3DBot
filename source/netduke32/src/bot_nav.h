@@ -181,6 +181,8 @@ void BotNav_DrawOverhead(int32_t cposx, int32_t cposy, int32_t xvect, int32_t yv
 int32_t BotNav_NearestNode(vec3_t const *pos, int16_t sect, int32_t maxDist);
 // Same, for a player standing at pos (feet): nodes above step height are a last resort.
 int32_t BotNav_NearestNodeEx(vec3_t const *pos, int16_t sect, int32_t maxDist, bool standing, uint16_t excludeFlags = 0);
+// The k best (up to 16) in order; returns how many were found.
+int32_t BotNav_NearestNodesEx(vec3_t const *pos, int16_t sect, int32_t maxDist, bool standing, uint16_t excludeFlags, int32_t *out, int32_t k);
 
 // Fall model shared with the path planner: ticks spent falling and the
 // expected damage (BOTSIM_DEATH_DAMAGE if lethal) for a drop of dropZ units.
@@ -226,7 +228,9 @@ bool BotNav_LiftAt(int16_t sect, int32_t level);
 
 // Can a standing player at eyePos (in sect) walk straight to node `to`?
 // *maxDrop receives the largest drop on the way.
-bool BotNav_CanWalkTo(vec3_t const *eyePos, int16_t sect, int32_t to, int32_t *maxDrop);
+// blockedByPlayer (optional): the walk failed only because a player stands in the way.
+// feetZ (optional): the floor the player stands on, if known.
+bool BotNav_CanWalkTo(vec3_t const *eyePos, int16_t sect, int32_t to, int32_t *maxDrop, bool *blockedByPlayer = NULL, int32_t feetZ = INT32_MIN);
 
 // Random node in the main component (for roaming), using the caller's seed.
 int32_t BotNav_RandomNode(int32_t *seed);

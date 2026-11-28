@@ -7,6 +7,8 @@
 # Env:
 #   DUKE3D_GRP   path to the Atomic DUKE3D.GRP (required; never committed)
 #   BOTRUN_DIR   scratch run directory (default: <repo>/botrun)
+#   MONSTERS     1 keeps monsters in the map; default is off (-m), as in
+#                normal deathmatch.
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -42,11 +44,14 @@ ScreenBPP = 8
 EOF
 fi
 
+monsters=(-m)
+[[ "${MONSTERS:-0}" == 1 ]] && monsters=()
+
 cd "$rundir"
 set +e
 SDL_AUDIODRIVER=dummy timeout "$timeout_s" \
     xvfb-run -a -s "-screen 0 1024x768x24" \
-    ./netduke32 -usecwd -nosetup -nologo -ns -nm "$@" > stdout.log 2>&1
+    ./netduke32 -usecwd -nosetup -nologo -ns -nm "${monsters[@]}" "$@" > stdout.log 2>&1
 rc=$?
 set -e
 echo "netduke32 exited with $rc (124 = timeout); logs in $rundir"

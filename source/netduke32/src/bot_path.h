@@ -71,9 +71,16 @@ typedef struct
     int32_t stuckJumps;
 
     // Statistics.
-    int32_t plans, plansFailed, stuckEvents, goalsReached, goalsFailed;
+    int32_t plans, plansFailed, stuckEvents, goalsReached, goalsFailed, repaths;
+    int32_t repathTick;     // Last off-path check.
+    uint8_t repathPending;  // The next plan continues the same trip.
+    uint8_t progressSoft;   // progressDist is unset: next distance is a baseline, not progress.
 
     int32_t lastCallTick;  // Last tick MoveTo ran (combat skips it).
+
+    int32_t startNode, startTick;  // Cached search start (Path_BotNode)...
+    int16_t startSect;
+    vec3_t  startPos;              // ...and where the bot was.
 
     // Debug only (bot_debug STUCK lines); never read by decisions.
     int32_t lastGap, lastGapTick;

@@ -73,18 +73,19 @@ static bool Path_SafeToUse(DukePlayer_t const *p, int32_t angle)
 void BotPath_Reset(int playerNum)
 {
     auto          bp    = &botPaths[playerNum];
-    int32_t const plans = bp->plans, failed = bp->plansFailed, stuck = bp->stuckEvents, ok = bp->goalsReached, bad = bp->goalsFailed;
+    int32_t const plans = bp->plans, failed = bp->plansFailed, stuck = bp->stuckEvents, ok = bp->goalsReached, bad = bp->goalsFailed, repaths = bp->repaths;
     Bmemset(bp, 0, sizeof(BotPath_t));
     bp->goalNode     = -1;
     bp->detourSwitch = -1;
+    bp->startNode    = -1;
     // Keep statistics across respawns.
-    bp->plans = plans, bp->plansFailed = failed, bp->stuckEvents = stuck, bp->goalsReached = ok, bp->goalsFailed = bad;
+    bp->plans = plans, bp->plansFailed = failed, bp->stuckEvents = stuck, bp->goalsReached = ok, bp->goalsFailed = bad, bp->repaths = repaths;
 }
 
 void BotPath_ResetAll(void)
 {
     Bmemset(botPaths, 0, sizeof(botPaths));
-    for (int i = 0; i < MAXPLAYERS; i++) botPaths[i].goalNode = -1, botPaths[i].detourSwitch = -1;
+    for (int i = 0; i < MAXPLAYERS; i++) botPaths[i].goalNode = -1, botPaths[i].detourSwitch = -1, botPaths[i].startNode = -1;
 }
 
 // ---- A* -------------------------------------------------------------------
@@ -223,8 +224,13 @@ static int32_t astarFuel;  // Jetpack fuel of the bot we are planning for.
 
 static BotPath_t const *astarBot;  // Bot we are planning for (NULL: no per-bot state).
 
-static bool Path_LinkUsable(NavLink_t const *l)
+static inline bool Path_LinkBlocked(NavLink_t const *l, int32_t from);
+
+static bool Path_LinkUsable(NavLink_t const *l, int32_t from)
 {
+    if (Path_LinkBlocked(l, from))
+        return false;
+
     if (l->type == NL_JETPACK)
         return astarFuel >= l->damage + NAV_JETPACK_RESERVE;
 
@@ -246,10 +252,17 @@ static bool Path_LinkUsable(NavLink_t const *l)
 // through makes them cheaper again. All inputs are synchronized game state,
 // so every peer keeps the same counts.
 
+// A link that keeps failing (BOTPATH_FAIL_BLOCK times without anyone getting
+// through) is taken out of planning for every bot for a while, longer each
+// time it fails again.
+
 #define BOTPATH_FAIL_PENALTY (4 * REALGAMETICSPERSEC * NAV_COST_SCALE)
 #define BOTPATH_FAIL_MAX     12
+#define BOTPATH_FAIL_BLOCK   3
+#define BOTPATH_BLOCK_TICKS  (60 * REALGAMETICSPERSEC)
 
 static uint8_t *linkFail;
+static int32_t *linkBlockedUntil;
 static int32_t  linkFailCap;
 static uint32_t linkFailGen;
 
@@ -260,11 +273,84 @@ static void Path_LinkFailReserve(void)
     linkFailGen = g_nav.generation;
     if (g_nav.numLinks > linkFailCap)
     {
-        linkFailCap = g_nav.numLinks;
-        linkFail    = (uint8_t *)Xrealloc(linkFail, linkFailCap);
+        linkFailCap      = g_nav.numLinks;
+        linkFail         = (uint8_t *)Xrealloc(linkFail, linkFailCap);
+        linkBlockedUntil = (int32_t *)Xrealloc(linkBlockedUntil, linkFailCap * sizeof(int32_t));
     }
     if (linkFail)
+    {
         Bmemset(linkFail, 0, linkFailCap);
+        Bmemset(linkBlockedUntil, 0, linkFailCap * sizeof(int32_t));
+    }
+}
+
+// Failures between two different sectors are also counted per sector pair:
+// a bad spot (a lift with gates, a ledge the replica overrates) usually has
+// several links into it from slightly different places.
+#define BOTPATH_TRANS_SIZE 512  // Power of two.
+
+typedef struct
+{
+    int32_t key;  // (from sector << 16) | to sector, or -1.
+    int32_t fails, blockedUntil, lastTick;
+} PathTransFail_t;
+
+static PathTransFail_t transFail[BOTPATH_TRANS_SIZE];
+static uint32_t        transFailGen;
+
+static void Path_TransReserve(void)
+{
+    if (transFailGen == g_nav.generation)
+        return;
+    transFailGen = g_nav.generation;
+    for (auto &t : transFail) t.key = -1, t.fails = t.blockedUntil = t.lastTick = 0;
+}
+
+// Entry for a sector pair; with create, claims an empty slot (or the
+// stalest one if the table is full). Linear probing in a fixed order.
+static PathTransFail_t *Path_TransFind(int16_t a, int16_t b, bool create)
+{
+    if (transFailGen != g_nav.generation)
+    {
+        if (!create)
+            return NULL;
+        Path_TransReserve();
+    }
+    int32_t const key = ((int32_t)a << 16) | (uint16_t)b;
+    uint32_t const h  = ((uint32_t)a * 2654435761u ^ (uint32_t)b * 40503u) & (BOTPATH_TRANS_SIZE - 1);
+    PathTransFail_t *stalest = NULL;
+    for (int32_t i = 0; i < BOTPATH_TRANS_SIZE; i++)
+    {
+        auto t = &transFail[(h + i) & (BOTPATH_TRANS_SIZE - 1)];
+        if (t->key == key)
+            return t;
+        if (t->key == -1)
+        {
+            if (!create)
+                return NULL;
+            t->key = key, t->fails = t->blockedUntil = 0;
+            return t;
+        }
+        if (!stalest || t->lastTick < stalest->lastTick)
+            stalest = t;
+    }
+    if (!create)
+        return NULL;
+    stalest->key = key, stalest->fails = stalest->blockedUntil = 0;
+    return stalest;
+}
+
+static inline bool Path_LinkBlocked(NavLink_t const *l, int32_t from)
+{
+    if (linkFailGen == g_nav.generation && linkBlockedUntil && linkBlockedUntil[l - g_nav.links] > gameTick)
+        return true;
+    if (transFailGen != g_nav.generation)
+        return false;
+    int16_t const a = g_nav.nodes[from].sect, b = g_nav.nodes[l->to].sect;
+    if (a == b)
+        return false;
+    auto const t = Path_TransFind(a, b, false);
+    return t && t->blockedUntil > gameTick;
 }
 
 static int32_t Path_FindLink(int32_t from, int32_t to)
@@ -282,8 +368,22 @@ static void Path_LinkFailed(int32_t from, int32_t to)
 {
     Path_LinkFailReserve();
     int32_t const li = Path_FindLink(from, to);
-    if (li >= 0 && linkFail[li] < BOTPATH_FAIL_MAX)
+    if (li < 0)
+        return;
+    if (linkFail[li] < BOTPATH_FAIL_MAX)
         linkFail[li]++;
+    if (linkFail[li] >= BOTPATH_FAIL_BLOCK)
+        linkBlockedUntil[li] = gameTick + min(BOTPATH_BLOCK_TICKS * (linkFail[li] - BOTPATH_FAIL_BLOCK + 1), 5 * BOTPATH_BLOCK_TICKS);
+
+    int16_t const a = g_nav.nodes[from].sect, b = g_nav.nodes[to].sect;
+    if (a != b)
+    {
+        auto t = Path_TransFind(a, b, true);
+        t->fails++;
+        t->lastTick = gameTick;
+        if (t->fails >= BOTPATH_FAIL_BLOCK)
+            t->blockedUntil = gameTick + min(BOTPATH_BLOCK_TICKS * (t->fails - BOTPATH_FAIL_BLOCK + 1), 5 * BOTPATH_BLOCK_TICKS);
+    }
 }
 
 static void Path_LinkSucceeded(int32_t from, int32_t to)
@@ -291,8 +391,20 @@ static void Path_LinkSucceeded(int32_t from, int32_t to)
     if (linkFailGen != g_nav.generation || !linkFail)
         return;
     int32_t const li = Path_FindLink(from, to);
-    if (li >= 0 && linkFail[li] > 0)
+    if (li < 0)
+        return;
+    if (linkFail[li] > 0)
         linkFail[li]--;
+    linkBlockedUntil[li] = 0;
+
+    int16_t const a = g_nav.nodes[from].sect, b = g_nav.nodes[to].sect;
+    if (a != b)
+        if (auto t = Path_TransFind(a, b, false))
+        {
+            t->fails        = max(t->fails - 1, 0);
+            t->blockedUntil = 0;
+            t->lastTick     = gameTick;
+        }
 }
 
 // A stored link between a moving sector and anything else only holds while
@@ -398,7 +510,7 @@ static int32_t AStar_Search(BotPath_t const *bp, int32_t start, int32_t goalNode
             auto const    link = &g_nav.links[li];
             int32_t const to   = link->to;
 
-            if (astarStamp[to] == closedStamp || !Path_LinkUsable(link) || !Path_FrameLinkOk(cur, to))
+            if (astarStamp[to] == closedStamp || !Path_LinkUsable(link, cur) || !Path_FrameLinkOk(cur, to))
                 continue;
 
             relax(to, astarG[cur] + link->cost + (bp ? Path_BadPenalty(bp, cur, to) : 0) + Path_LockedPenalty(link) + Path_FailPenalty(li), li);
@@ -415,19 +527,72 @@ static int32_t AStar_Search(BotPath_t const *bp, int32_t start, int32_t goalNode
     return (best == start) ? -1 : best;
 }
 
+// Where the bot's feet are. On the ground this is the floor P_ProcessInput
+// stands it on (getzrange: sprite tops, ledge edges within its radius), which
+// is right whether it is standing, crouching or wading; eye + 40 is not.
+static int32_t Path_FeetZ(DukePlayer_t const *p)
+{
+    return p->on_ground ? (int32_t)actor[p->i].floorz : p->pos.z + NAV_EYE_STAND;
+}
+
+// Is the bot at node n's height? Either the floor it stands on or the sector
+// floor under it may match the node (a node sampled at a ledge edge has the
+// ledge's height). Underwater, any depth near the node will do.
+static bool Path_AtNodeHeight(DukePlayer_t const *p, NavNode_t const *n, int32_t tolerance)
+{
+    if (n->flags & NNF_UNDERWATER)
+        return klabs(p->pos.z - (n->pos.z - NAV_EYE_SWIM)) < (48 << 8);
+    return klabs(n->pos.z - Path_FeetZ(p)) < tolerance || (p->on_ground && klabs(n->pos.z - p->truefz) < tolerance);
+}
+
+// The node a search starts from: of the nearest few, the first the bot can
+// really walk to from where it stands (the nearest one may be behind a fence,
+// up a ledge or across a gap). Cached for a moment: it costs a few sweeps.
 static int32_t Path_BotNode(int playerNum)
 {
-    auto const p = g_player[playerNum].ps;
+    auto const p  = g_player[playerNum].ps;
+    auto       bp = &botPaths[playerNum];
     if (p->cursectnum < 0)
         return -1;
+
+    if (bp->startNode >= 0 && bp->startSect == p->cursectnum && gameTick - bp->startTick < REALGAMETICSPERSEC
+        && Path_Dist2D(p->pos.x - bp->startPos.x, p->pos.y - bp->startPos.y) < 48 && klabs(p->pos.z - bp->startPos.z) < (8 << 8))
+        return bp->startNode;
+
     vec3_t pos = p->pos;
-    pos.z += NAV_EYE_STAND;  // Approximate floor.
-    return BotNav_NearestNodeEx(&pos, p->cursectnum, 1024, p->on_ground != 0);
+    pos.z      = Path_FeetZ(p);
+
+    int32_t       cand[6];
+    int32_t const count = BotNav_NearestNodesEx(&pos, p->cursectnum, 1024, p->on_ground != 0, 0, cand, 6);
+    int32_t       best  = (count > 0) ? cand[0] : -1;
+
+    if (p->on_ground && sector[p->cursectnum].lotag != ST_2_UNDERWATER)
+        for (int32_t i = 0; i < count; i++)
+        {
+            int32_t maxDrop;
+            if (BotNav_CanWalkTo(&p->pos, p->cursectnum, cand[i], &maxDrop, NULL, Path_FeetZ(p)) && maxDrop < (48 << 8))
+            {
+                best = cand[i];
+                break;
+            }
+        }
+
+    bp->startNode = best;
+    bp->startSect = p->cursectnum;
+    bp->startTick = gameTick;
+    bp->startPos  = p->pos;
+    return best;
 }
 
 bool BotPath_Plan(int playerNum, vec3_t const *goal, int16_t goalSect)
 {
     auto bp = &botPaths[playerNum];
+
+    // Replanning on the way to the same goal (periodic replans, a moving
+    // goal, an off-path repath) must not restart the stuck timer, or a bot
+    // that keeps replanning in front of a wall is never seen as stuck.
+    bool const sameTrip = bp->valid || bp->repathPending;
+    bp->repathPending   = 0;
 
     bp->valid    = 0;
     bp->goalPos  = *goal;
@@ -500,7 +665,10 @@ bool BotPath_Plan(int playerNum, vec3_t const *goal, int16_t goalSect)
     }
     bp->partial      = (end != goalNode);
     bp->progressDist = INT32_MAX;
-    bp->progressTick = gameTick;
+    if (sameTrip)
+        bp->progressSoft = 1;  // Next distance is only a baseline.
+    else
+        bp->progressTick = gameTick, bp->progressSoft = 0;
     return true;
 }
 
@@ -573,7 +741,7 @@ bool BotPath_CostField(int playerNum, int32_t maxExpand)
         {
             auto const    link = &g_nav.links[li];
             int32_t const to   = link->to;
-            if (astarStamp[to] == closedStamp || !Path_LinkUsable(link) || !Path_FrameLinkOk(cur, to))
+            if (astarStamp[to] == closedStamp || !Path_LinkUsable(link, cur) || !Path_FrameLinkOk(cur, to))
                 continue;
             relax(to, astarG[cur] + link->cost + Path_BadPenalty(bp, cur, to) + Path_LockedPenalty(link) + Path_FailPenalty(li));
         }
@@ -616,7 +784,7 @@ static void Path_SkipAhead(int playerNum, BotPath_t *bp)
             continue;
 
         int32_t maxDrop;
-        if (BotNav_CanWalkTo(&p->pos, p->cursectnum, bp->wp[j].node, &maxDrop) && maxDrop < PLAYER_STEP_HEIGHT)
+        if (BotNav_CanWalkTo(&p->pos, p->cursectnum, bp->wp[j].node, &maxDrop, NULL, p->on_ground ? Path_FeetZ(p) : INT32_MIN) && maxDrop < PLAYER_STEP_HEIGHT)
         {
             bp->cur = j;
             return;
@@ -835,7 +1003,7 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
 
     // Reached the goal itself?
     int32_t const goalDist = Path_Dist2D(goal->x - p->pos.x, goal->y - p->pos.y);
-    if (goalDist < 64 && klabs(goal->z - (p->pos.z + NAV_EYE_STAND)) < (32 << 8))
+    if (goalDist < 64 && (klabs(goal->z - Path_FeetZ(p)) < (32 << 8) || (p->on_ground && klabs(goal->z - p->truefz) < (32 << 8))))
     {
         out->arrived = 1;
         if (bp->valid)
@@ -879,7 +1047,7 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
     }
 
     int32_t       dist   = Path_Dist2D(target.x - p->pos.x, target.y - p->pos.y);
-    int32_t const floorZ = p->pos.z + NAV_EYE_STAND;
+    int32_t const floorZ = Path_FeetZ(p);
 
     // Advance through waypoints we have reached.
     bool advanced = false;
@@ -889,7 +1057,7 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
         int32_t const radius  = precise ? 48 : 112;
         auto const    n       = &g_nav.nodes[bp->wp[bp->cur].node];
 
-        if (!(dist < radius && klabs(n->pos.z - floorZ) < (28 << 8)))
+        if (!(dist < radius && Path_AtNodeHeight(p, n, 28 << 8)))
             break;
 
         if (bp->cur + 1 >= bp->len)
@@ -921,6 +1089,7 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
     {
         bp->progressDist = dist;
         bp->progressTick = gameTick;
+        bp->progressSoft = 0;
     }
 
     bool const lastWaypoint = (bp->cur + 1 >= bp->len);
@@ -935,8 +1104,10 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
     // Progress / stuck detection.
     if (dist + 16 < bp->progressDist)
     {
+        if (!bp->progressSoft)
+            bp->progressTick = gameTick;
+        bp->progressSoft = 0;
         bp->progressDist = dist;
-        bp->progressTick = gameTick;
     }
     else if (lastWaypoint && gameTick - bp->progressTick > REALGAMETICSPERSEC / 2
              && Path_Dist2D(g_nav.nodes[wp->node].pos.x - p->pos.x, g_nav.nodes[wp->node].pos.y - p->pos.y) < 96)
@@ -947,6 +1118,30 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
         bp->goalsReached++;
         bp->valid = 0;
         return;
+    }
+    else if (gameTick - bp->progressTick > 12 && gameTick - bp->progressTick <= BOTPATH_STUCK_TICKS && gameTick - bp->repathTick > 15 && p->on_ground
+             && Path_IsPlainWalk(wp) && !lastWaypoint && sector[p->cursectnum].lotag != ST_2_UNDERWATER)
+    {
+        // Stalled for a moment: if we can't walk straight to the waypoint
+        // from here (knocked off the path, slid past a corner), replan now
+        // from a node we can reach instead of pushing for 1.5 s.
+        bp->repathTick = gameTick;
+        int32_t maxDrop;
+        bool    byPlayer;
+        if (!BotNav_CanWalkTo(&p->pos, p->cursectnum, wp->node, &maxDrop, &byPlayer, Path_FeetZ(p)) && !byPlayer)
+        {
+            // This bot avoids that link for a while; the shared failure
+            // memory only learns from real stuck events.
+            if (bp->cur > 0)
+                Path_MarkBad(bp, bp->wp[bp->cur - 1].node, bp->wp[bp->cur].node);
+            bp->repaths++;
+            bp->valid         = 0;
+            bp->repathPending = 1;
+            bp->startNode     = -1;
+            if (bot_debug)
+                OSD_Printf("REPATH p%d pos %d %d %d sect %d -> wp %d/%d node %d sect %d\n", playerNum, p->pos.x, p->pos.y, p->pos.z, p->cursectnum, bp->cur,
+                           bp->len, wp->node, g_nav.nodes[wp->node].sect);
+        }
     }
     else if (gameTick - bp->progressTick > BOTPATH_STUCK_TICKS)
     {
@@ -1359,8 +1554,8 @@ bool BotPath_LedgeGuard(int playerNum, int32_t *fvel, int32_t *svel, bool moment
 void BotPath_WriteJSON(FILE *f, int playerNum)
 {
     auto const bp = &botPaths[playerNum];
-    fprintf(f, ", \"plans\": %d, \"plansFailed\": %d, \"stuckEvents\": %d, \"goalsReached\": %d, \"goalsFailed\": %d", bp->plans, bp->plansFailed, bp->stuckEvents,
-            bp->goalsReached, bp->goalsFailed);
+    fprintf(f, ", \"plans\": %d, \"plansFailed\": %d, \"stuckEvents\": %d, \"goalsReached\": %d, \"goalsFailed\": %d, \"repaths\": %d", bp->plans, bp->plansFailed,
+            bp->stuckEvents, bp->goalsReached, bp->goalsFailed, bp->repaths);
 }
 
 void BotPath_DrawOverhead(int32_t cposx, int32_t cposy, int32_t xvect, int32_t yvect, int32_t xvect2, int32_t yvect2)

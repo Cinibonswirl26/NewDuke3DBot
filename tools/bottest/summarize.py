@@ -44,6 +44,7 @@ def map_row(rep):
         "speed": sum(b["distance"] for b in bots) / (alive / TICKS_PER_SEC),
         "stuck_per_min": sum(b["stuckSeconds"] for b in bots) / alive_min,
         "stuck_ev_per_min": sum(b.get("stuckEvents", 0) for b in bots) / alive_min,
+        "repaths_per_min": sum(b.get("repaths", 0) for b in bots) / alive_min,
         "deaths": sum(b["deaths"] for b in bots),
         "fall_deaths": sum(b["fallDeaths"] for b in bots),
         "frags": sum(b["frags"] for b in bots),
@@ -93,10 +94,10 @@ def main():
         print("-" * len(hdr))
         avg = lambda k: sum(r[k] for r in ok) / len(ok)
         print("avg speed %.0f u/s, stuck %.2f s/bot-min, stuck events %.2f/bot-min, item reach %.1f%%, items picked %d, "
-              "max think %d us, fall deaths %d, errors %d" % (
+              "max think %d us, fall deaths %d, errors %d, repaths %.2f/bot-min" % (
             avg("speed"), avg("stuck_per_min"), avg("stuck_ev_per_min"),
             sum(r.get("item_reach") or 0 for r in ok) / len(ok), sum(r["items"] for r in ok),
-            max(r["us_think"] for r in ok), sum(r["fall_deaths"] for r in ok), len(rows) - len(ok)))
+            max(r["us_think"] for r in ok), sum(r["fall_deaths"] for r in ok), len(rows) - len(ok), avg("repaths_per_min")))
 
     if "--json" in sys.argv:
         with open(sys.argv[sys.argv.index("--json") + 1], "w") as f:
