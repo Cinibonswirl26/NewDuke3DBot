@@ -2204,7 +2204,10 @@ void BotNav_UpdateFrames(void)
     {
         auto f = &g_nav.frames[fi];
         if (sprite[f->sprite].statnum != STAT_EFFECTOR || sprite[f->sprite].sectnum != f->sect)
-            continue;  // Effector gone (killed SE0): leave the nodes where they are.
+        {
+            f->omega = f->vx = f->vy = 0;  // Effector gone (killed SE0): the sector stays put.
+            continue;
+        }
 
         int32_t const sx = sprite[f->sprite].x, sy = sprite[f->sprite].y;
         int32_t const t3 = actor[f->sprite].t_data[2];

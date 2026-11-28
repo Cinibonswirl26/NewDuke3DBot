@@ -249,8 +249,10 @@ void BotNav_ForEachFramePartner(int32_t node, int32_t maxDist, int32_t ahead, F 
     }
     // A fixed node can border several moving sectors (portal samples border
     // every train): try each frame it is an outer node of.
-    for (uint32_t m = g_nav.nodeOuterMask[node]; m; m &= m - 1)
-        BotNav_ForEachFramePartnerIn(__builtin_ctz(m), node, maxDist, ahead, fn);
+    uint32_t const mask = g_nav.nodeOuterMask[node];
+    for (int32_t fi = 0; fi < g_nav.numFrames && (mask >> fi); fi++)
+        if (mask & (1u << fi))
+            BotNav_ForEachFramePartnerIn(fi, node, maxDist, ahead, fn);
 }
 
 template <typename F>
