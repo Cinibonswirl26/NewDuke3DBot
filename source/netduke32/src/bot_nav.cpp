@@ -193,6 +193,7 @@ void BotNav_Free(void)
     DO_FREE_AND_NULL(g_nav.secretNodes);
     DO_FREE_AND_NULL(g_nav.secretNeedsJet);
     DO_FREE_AND_NULL(g_nav.nodeTrap);
+    DO_FREE_AND_NULL(g_nav.trapRegion);
     g_nav.numSecretNodes = 0;
     for (int32_t i = 0; i < g_nav.numFrames; i++)
     {
@@ -2739,8 +2740,62 @@ static void Nav_ComputeTraps(void)
     }
     int32_t traps = 0;
     for (int32_t i = 0; i < n; i++) reach[i] = !reach[i], traps += reach[i];
+
+    // Trap regions: the strongly connected parts of the trap nodes over
+    // walkable links (every spot of a region can be walked to from every
+    // other), so a trapped bot patrols only where it can get to.
+    g_nav.trapRegion = (int32_t *)Xmalloc(n * sizeof(int32_t));
+    for (int32_t i = 0; i < n; i++) g_nav.trapRegion[i] = -1;
+    int32_t  regions = 0;
+    int32_t *order   = (int32_t *)Xmalloc(n * sizeof(int32_t));
+    int32_t *edgeIdx = (int32_t *)Xmalloc(n * sizeof(int32_t));
+    uint8_t *visited = (uint8_t *)Xcalloc(n, 1);
+    int32_t  numOrder = 0;
+    // Pass 1: post-order of an iterative DFS over trap nodes (queue as stack).
+    for (int32_t root = 0; root < n; root++)
+    {
+        if (!reach[root] || visited[root])
+            continue;
+        int32_t sp    = 0;
+        queue[sp++]   = root;
+        visited[root] = 1;
+        edgeIdx[root] = 0;
+        while (sp > 0)
+        {
+            int32_t const cur = queue[sp - 1];
+            auto const    nd  = &g_nav.nodes[cur];
+            if (edgeIdx[cur] < nd->numLinks)
+            {
+                auto const    l  = &g_nav.links[nd->firstLink + edgeIdx[cur]++];
+                int32_t const to = l->to;
+                if (reach[to] && !visited[to] && walkable(l))
+                    visited[to] = 1, edgeIdx[to] = 0, queue[sp++] = to;
+            }
+            else
+                order[numOrder++] = cur, sp--;
+        }
+    }
+    // Pass 2: flood the reversed walkable links in reverse post-order.
+    for (int32_t k = numOrder - 1; k >= 0; k--)
+    {
+        int32_t const root = order[k];
+        if (g_nav.trapRegion[root] >= 0)
+            continue;
+        int32_t sp             = 0;
+        queue[sp++]            = root;
+        g_nav.trapRegion[root] = regions;
+        while (sp > 0)
+        {
+            int32_t const cur = queue[--sp];
+            for (int32_t e = start[cur]; e < start[cur + 1]; e++)
+                if (reach[from[e]] && g_nav.trapRegion[from[e]] < 0)
+                    g_nav.trapRegion[from[e]] = regions, queue[sp++] = from[e];
+        }
+        regions++;
+    }
+    Xfree(order), Xfree(edgeIdx), Xfree(visited);
     Xfree(queue), Xfree(fill), Xfree(from), Xfree(start);
-    LOG_F(INFO, "BotNav: %d trap nodes (no way back to the main component on foot)", traps);
+    LOG_F(INFO, "BotNav: %d trap nodes in %d regions (no way back to the main component on foot)", traps, regions);
 }
 
 bool BotNav_IsTrap(int32_t node)
@@ -2801,7 +2856,7 @@ static void Nav_IndexSecrets(void)
                     if (ns < 0)
                         continue;
                     for (int32_t i = g_nav.sectFirstNode[ns], ie = i + g_nav.sectNumNodes[ns]; i < ie; i++)
-                        if (g_nav.nodes[i].component == g_nav.mainComponent && !(g_nav.nodes[i].flags & NNF_ORPHAN) && (!onFoot || foot[i]))
+                        if (g_nav.nodes[i].component == g_nav.mainComponent && !(g_nav.nodes[i].flags & NNF_ORPHAN) && (!onFoot || (foot[i] && !BotNav_IsTrap(i))))
                         {
                             best = i;
                             break;
@@ -3194,15 +3249,14 @@ bool BotNav_CanWalkTo(vec3_t const *eyePos, int16_t sect, int32_t to, int32_t *m
     return ok;
 }
 
-// A random node of any component (a bot stuck outside the main one patrols
-// where it is), avoiding the same places as BotNav_RandomNode.
-int32_t BotNav_RandomNodeIn(int32_t *seed, int32_t component, bool trapOnly)
+// A random node of a trap region (a bot that cannot get back to the main
+// area patrols the part it is in), avoiding hazards, teleporters and doors.
+int32_t BotNav_RandomTrapNode(int32_t *seed, int32_t region)
 {
-    if (!g_nav.built)
+    if (!g_nav.built || !g_nav.trapRegion || region < 0)
         return -1;
     int32_t size = 0;
-    auto inSet = [&](int32_t i) { return g_nav.nodes[i].component == component && (!trapOnly || BotNav_IsTrap(i)); };
-    for (int32_t i = 0; i < g_nav.numNodes; i++) size += inSet(i);
+    for (int32_t i = 0; i < g_nav.numNodes; i++) size += (g_nav.trapRegion[i] == region);
     if (size <= 0)
         return -1;
     uint16_t const avoid = NNF_HAZARD | NNF_TELEPORTER | NNF_DOOR | NNF_ORPHAN | NNF_DEADLY;
@@ -3210,7 +3264,7 @@ int32_t BotNav_RandomNodeIn(int32_t *seed, int32_t component, bool trapOnly)
     {
         int32_t k = (int32_t)((uint32_t)seed_krand(seed) % (uint32_t)size);
         for (int32_t i = 0; i < g_nav.numNodes; i++)
-            if (inSet(i) && k-- == 0)
+            if (g_nav.trapRegion[i] == region && k-- == 0)
             {
                 if (!(g_nav.nodes[i].flags & avoid))
                     return i;
@@ -3218,6 +3272,11 @@ int32_t BotNav_RandomNodeIn(int32_t *seed, int32_t component, bool trapOnly)
             }
     }
     return -1;
+}
+
+int32_t BotNav_TrapRegion(int32_t node)
+{
+    return (g_nav.trapRegion && (unsigned)node < (unsigned)g_nav.numNodes) ? g_nav.trapRegion[node] : -1;
 }
 
 int32_t BotNav_RandomNode(int32_t *seed)

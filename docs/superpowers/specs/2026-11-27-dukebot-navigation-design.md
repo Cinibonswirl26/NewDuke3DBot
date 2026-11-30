@@ -380,6 +380,13 @@ Secrets found moves between about 64 and 75 from run to run with the same graph.
    - rooms visited 79.3% → 80.2%, coverage 54.6% → 55.4%;
    - failed goals 9,537 → 8,658, secret pickups 719 → 766;
    - stuck events 3.37 → 3.53 per bot-minute, items picked 9,158 → 8,986 (more of the map gets explored).
+4. **Trap regions.** Trap regions are the strongly connected parts of the trap nodes over walkable links. A trapped bot patrols only its own region; a component can also hold a pit whose only exit is a flight. A bot counts as trapped only when:
+   - it is on the ground or underwater, and not flying;
+   - it has less than 320 units of fuel. With more, it plans its way out through the jetpack links.
+
+   Secret targets prefer walkable nodes that are not traps. The sweep is neutral against step 3: rooms 79.9%, stuck events 3.50 per bot-minute, items 8,977.
+
+   Left over: a trapped bot can still aim at enemies it sees outside its region (E4L6, a bot in vent sector 20), which costs failed plans but no stuck time.
 
 **Sweep** (2 seeds, 41 maps, 8 bots, 5 min):
 
