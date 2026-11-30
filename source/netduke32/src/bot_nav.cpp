@@ -76,10 +76,18 @@ bool BotNav_SEDoorMoving(int16_t sect)
 
 static bool Nav_IsDoorLotag(int32_t lotag);
 
+// ST27 stretch sectors you can stand in are doors or bridges: stretched out
+// (SE20 "opening") they let you through. A flat one (no headroom) is a wall
+// that closes in when stretched, never a way through.
+static bool Nav_IsStretchDoor(int sect)
+{
+    return Nav_SectLotag(sect) == ST_27_STRETCH_BRIDGE && sector[sect].floorz - sector[sect].ceilingz >= NAV_HEADROOM_CROUCH;
+}
+
 // Door lotags, plus SE31/SE32 movers that close a sector.
 static bool Nav_IsDoorSector(int sect)
 {
-    return Nav_IsDoorLotag(Nav_SectLotag(sect)) || BotNav_IsSEDoor(sect);
+    return Nav_IsDoorLotag(Nav_SectLotag(sect)) || BotNav_IsSEDoor(sect) || Nav_IsStretchDoor(sect);
 }
 
 static bool Nav_IsDoorLotag(int32_t lotag)
@@ -303,7 +311,25 @@ typedef struct
 static NavSavedSector_t *navSavedSectors;
 static int32_t           navNumSavedSectors;
 static uint16_t          navSavedPlayerCstat[MAXPLAYERS];
-static vec2_t           *navSavedWalls;  // Every wall's position, once a sliding door moved.
+static vec2_t           *navSavedWalls;  // Every wall's position, once a wall-moving door moved.
+
+// Wall-moving doors the build opened: the walls each one moved, shut and open,
+// and the box they sweep, so links near one can be tested with it shut.
+typedef struct
+{
+    int16_t wall;
+    vec2_t  shut, open;
+} NavMovedWall_t;
+typedef struct
+{
+    int16_t sect;
+    int32_t first, num;  // Into navMovedWalls.
+    int32_t x0, y0, x1, y1;
+} NavWallDoor_t;
+static NavMovedWall_t *navMovedWalls;
+static int32_t         navNumMovedWalls;
+static NavWallDoor_t  *navWallDoors;
+static int32_t         navNumWallDoors;
 
 static void Nav_SaveSector(int sect)
 {
@@ -326,44 +352,105 @@ static int32_t Nav_NeighborFloorBelow(int sect, int32_t refz)
     return (n >= 0) ? sector[n].floorz : sector[sect].floorz;
 }
 
-// ST25 subway doors: an SE15 slides the whole sector (its door panel) by
-// yvel/8 steps of 16 units each (ms() in actors.cpp). Slide each one the rest
-// of the way open, in effector-list order as the game moves them, so shared
-// corners end up where the game leaves them.
-static void Nav_OpenSlidingDoors(void)
+// Record the walls a door just moved (against `before`) as one wall door.
+static void Nav_RecordWallDoor(int16_t sect, vec2_t const *before)
 {
+    int32_t const first = navNumMovedWalls;
+    NavWallDoor_t d     = { sect, first, 0, INT32_MAX, INT32_MAX, INT32_MIN, INT32_MIN };
+    for (int w = 0; w < numwalls; w++)
+    {
+        int32_t const x = wall[w].x, y = wall[w].y;
+        if (x == before[w].x && y == before[w].y)
+            continue;
+        navMovedWalls = (NavMovedWall_t *)Xrealloc(navMovedWalls, (navNumMovedWalls + 1) * sizeof(NavMovedWall_t));
+        navMovedWalls[navNumMovedWalls++] = { (int16_t)w, before[w], { x, y } };
+        d.x0 = min(d.x0, min(before[w].x, x)), d.x1 = max(d.x1, max(before[w].x, x));
+        d.y0 = min(d.y0, min(before[w].y, y)), d.y1 = max(d.y1, max(before[w].y, y));
+    }
+    d.num = navNumMovedWalls - first;
+    if (!d.num)
+        return;
+    navWallDoors = (NavWallDoor_t *)Xrealloc(navWallDoors, (navNumWallDoors + 1) * sizeof(NavWallDoor_t));
+    navWallDoors[navNumWallDoors++] = d;
+}
+
+// Doors that move walls instead of heights, opened the rest of the way, in
+// effector-list order as the game moves them (shared corners end up where the
+// game leaves them):
+// - ST25 subway doors: an SE15 slides its whole sector (the door panel) by
+//   yvel/8 steps of 16 units (ms() in actors.cpp);
+// - ST27 stretch doors and bridges: an SE20 drags the sector's two corners
+//   nearest to it by 8 units a tick along its angle while t_data[3] (+8 a
+//   tick) stays below yvel rounded down to 64.
+static void Nav_OpenWallDoors(void)
+{
+    vec2_t *before = NULL;
     for (int32_t i = headspritestat[STAT_EFFECTOR]; i >= 0; i = nextspritestat[i])
     {
         auto const spr = &sprite[i];
-        if (spr->lotag != SE_15_SLIDING_DOOR || (unsigned)spr->sectnum >= (unsigned)numsectors)
+        if ((unsigned)spr->sectnum >= (unsigned)numsectors)
             continue;
-        int const     sect  = spr->sectnum;
-        int32_t const steps = (spr->yvel >> 3) - actor[i].t_data[3];
-        if (steps <= 0)
+        int16_t const sect  = spr->sectnum;
+        int32_t const slotag = Nav_SectLotag(sect);
+        bool const    slide = spr->lotag == SE_15_SLIDING_DOOR && slotag == ST_25_SLIDING_DOOR;
+        bool const    stretch = (spr->lotag & 0xff) == SE_20_STRETCH_BRIDGE && Nav_IsStretchDoor(sect);
+        if (!slide && !stretch)
             continue;
-        // ang points the way it moves now: open while lotag bit 0x8000 is set,
-        // otherwise the closing way, so open is the opposite.
-        int32_t const ang = (sector[sect].lotag & 0x8000) ? spr->ang : spr->ang + 1024;
-        int32_t const dx  = steps * ((16 * sintable[(ang + 512) & 2047]) >> 14);
-        int32_t const dy  = steps * ((16 * sintable[ang & 2047]) >> 14);
+
+        int32_t dx, dy;
+        if (slide)
+        {
+            int32_t const steps = (spr->yvel >> 3) - actor[i].t_data[3];
+            if (steps <= 0)
+                continue;
+            // ang points the way it moves now: open while lotag bit 0x8000 is
+            // set, otherwise the closing way, so open is the opposite.
+            int32_t const ang = (sector[sect].lotag & 0x8000) ? spr->ang : spr->ang + 1024;
+            dx                = steps * ((16 * sintable[(ang + 512) & 2047]) >> 14);
+            dy                = steps * ((16 * sintable[ang & 2047]) >> 14);
+        }
+        else
+        {
+            int32_t const full = (spr->yvel >> 6) << 6, t3 = actor[i].t_data[3];
+            int32_t const steps = (full > t3) ? (full - t3 - 1) / 8 : 0;
+            if (steps <= 0)
+                continue;
+            dx = steps * ((8 * sintable[(spr->ang + 512) & 2047]) >> 14);
+            dy = steps * ((8 * sintable[spr->ang & 2047]) >> 14);
+        }
 
         if (!navSavedWalls)
         {
             navSavedWalls = (vec2_t *)Xmalloc(numwalls * sizeof(vec2_t));
             for (int w = 0; w < numwalls; w++) navSavedWalls[w] = { wall[w].x, wall[w].y };
         }
-        // Targets first: dragging one corner moves the walls that share it.
-        int const startWall = sector[sect].wallptr, numWalls = sector[sect].wallnum;
-        vec2_t   *target    = (vec2_t *)Xmalloc(numWalls * sizeof(vec2_t));
-        for (int w = 0; w < numWalls; w++) target[w] = { wall[startWall + w].x + dx, wall[startWall + w].y + dy };
-        for (int w = 0; w < numWalls; w++) dragpoint(startWall + w, target[w].x, target[w].y, 0);
-        Xfree(target);
+        if (!before)
+            before = (vec2_t *)Xmalloc(numwalls * sizeof(vec2_t));
+        for (int w = 0; w < numwalls; w++) before[w] = { wall[w].x, wall[w].y };
+
+        if (slide)
+        {
+            // Targets first: dragging one corner moves the walls that share it.
+            int const startWall = sector[sect].wallptr, numWalls = sector[sect].wallnum;
+            for (int w = 0; w < numWalls; w++)
+                dragpoint(startWall + w, before[startWall + w].x + dx, before[startWall + w].y + dy, 0);
+        }
+        else
+        {
+            int32_t const w1 = actor[i].t_data[1], w2 = actor[i].t_data[2];
+            if ((unsigned)w1 >= (unsigned)numwalls || (unsigned)w2 >= (unsigned)numwalls)
+                continue;
+            dragpoint(w1, wall[w1].x + dx, wall[w1].y + dy, 0);
+            dragpoint(w2, wall[w2].x + dx, wall[w2].y + dy, 0);
+        }
+        Nav_RecordWallDoor(sect, before);
     }
+    Xfree(before);
 }
 
 static void Nav_OpenDoors(void)
 {
-    Nav_OpenSlidingDoors();
+    Nav_OpenWallDoors();
 
     navNumSavedSectors = 0;
 
@@ -483,6 +570,9 @@ static void Nav_RestoreWorld(void)
         for (int w = 0; w < numwalls; w++) wall[w].x = navSavedWalls[w].x, wall[w].y = navSavedWalls[w].y;
         DO_FREE_AND_NULL(navSavedWalls);
     }
+    DO_FREE_AND_NULL(navMovedWalls);
+    DO_FREE_AND_NULL(navWallDoors);
+    navNumMovedWalls = navNumWallDoors = 0;
 
     for (int ALL_PLAYERS(i))
     {
@@ -866,6 +956,39 @@ static bool Nav_TestMove(NavNode_t const *a, NavNode_t const *b, bool crouch, Na
             sec->floorz = of, sec->ceilingz = oc;
             if (!shutOk)
                 info->doorSect = info->nearDoor;
+        }
+    }
+
+    // Wall-moving doors: the doorway they clear can lie in another sector,
+    // so the sweep never enters the door sector. Near one, test again with it
+    // shut; if that fails, the link needs the door.
+    if (r && info->doorSect < 0 && info->breakSect < 0 && navNumWallDoors)
+    {
+        int32_t const pad = 256;
+        int32_t const x0 = min(a->pos.x, b->pos.x) - pad, x1 = max(a->pos.x, b->pos.x) + pad;
+        int32_t const y0 = min(a->pos.y, b->pos.y) - pad, y1 = max(a->pos.y, b->pos.y) + pad;
+        for (int32_t d = 0; d < navNumWallDoors && info->doorSect < 0; d++)
+        {
+            auto const door = &navWallDoors[d];
+            if (door->x1 < x0 || door->x0 > x1 || door->y1 < y0 || door->y0 > y1)
+                continue;
+            // Put back where they are now, not this door's open position: a
+            // later door may have moved a shared corner again.
+            int32_t const num = door->num;
+            vec2_t       *now = (vec2_t *)Xmalloc(num * sizeof(vec2_t));
+            for (int32_t k = 0; k < num; k++)
+            {
+                auto const mw = &navMovedWalls[door->first + k];
+                now[k]        = { wall[mw->wall].x, wall[mw->wall].y };
+                wall[mw->wall].x = mw->shut.x, wall[mw->wall].y = mw->shut.y;
+            }
+            NavMoveInfo_t shutInfo;
+            bool const    shutOk = Nav_TestMoveInner(a, b, crouch, &shutInfo);
+            for (int32_t k = 0; k < num; k++)
+                wall[navMovedWalls[door->first + k].wall].x = now[k].x, wall[navMovedWalls[door->first + k].wall].y = now[k].y;
+            Xfree(now);
+            if (!shutOk)
+                info->doorSect = door->sect;
         }
     }
 
