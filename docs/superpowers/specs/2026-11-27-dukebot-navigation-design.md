@@ -382,7 +382,7 @@ Secrets found moves between about 64 and 75 from run to run with the same graph.
    - stuck events 3.37 → 3.53 per bot-minute, items picked 9,158 → 8,986 (more of the map gets explored).
 4. **Trap regions.** Trap regions are the strongly connected parts of the trap nodes over walkable links. A trapped bot patrols only its own region; a component can also hold a pit whose only exit is a flight. A bot counts as trapped only when:
    - it is on the ground or underwater, and not flying;
-   - it lacks the fuel for its region's cheapest flight out (`trapExitFuel` plus the reserve; a roofed pit has none). With enough fuel, it plans its way out through the jetpack links.
+   - it lacks the fuel for its region's cheapest route out (`trapExitFuel` plus the reserve; a roofed pit has none). With enough fuel, it plans its way out through the jetpack links. A route can pass through other trap regions (a hop to an inner ledge, a drop into a lower pit), and it costs its dearest flight, because A* checks fuel one flight at a time.
 
    Trapped bots accept patrol spots from 256 units away (regions can be small). A follow-up sweep against the first version of step 4: failed goals 9,014 → 8,366, trips 5,002 → 5,970, stuck time 10.4 → 10.1 s per bot-minute.
 

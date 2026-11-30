@@ -2804,6 +2804,9 @@ static void Nav_ComputeTraps(void)
     g_nav.trapRegionSize = (int32_t *)Xcalloc(max(regions, 1), sizeof(int32_t));
     g_nav.trapExitFuel   = (int32_t *)Xmalloc(max(regions, 1) * sizeof(int32_t));
     for (int32_t r = 0; r < regions; r++) g_nav.trapExitFuel[r] = INT32_MAX;
+    // A flight straight out of the traps; then routes through other trap
+    // regions (a hop to an inner ledge, a drop into a lower pit): a route
+    // costs its dearest flight, as A* checks fuel per flight.
     for (int32_t i = 0; i < n; i++)
     {
         int32_t const r = g_nav.trapRegion[i];
@@ -2812,8 +2815,38 @@ static void Nav_ComputeTraps(void)
         g_nav.trapRegionSize[r]++;
         auto const nd = &g_nav.nodes[i];
         for (int32_t l = nd->firstLink, le = l + nd->numLinks; l < le; l++)
-            if (g_nav.links[l].type == NL_JETPACK && g_nav.trapRegion[g_nav.links[l].to] != r)
+            if (g_nav.links[l].type == NL_JETPACK && g_nav.trapRegion[g_nav.links[l].to] < 0)
                 g_nav.trapExitFuel[r] = min<int32_t>(g_nav.trapExitFuel[r], g_nav.links[l].damage);
+    }
+    for (int32_t pass = 0; pass < regions; pass++)
+    {
+        bool changed = false;
+        for (int32_t i = 0; i < n; i++)
+        {
+            int32_t const r = g_nav.trapRegion[i];
+            if (r < 0)
+                continue;
+            auto const nd = &g_nav.nodes[i];
+            for (int32_t l = nd->firstLink, le = l + nd->numLinks; l < le; l++)
+            {
+                auto const    link = &g_nav.links[l];
+                int32_t const q    = g_nav.trapRegion[link->to];
+                if (q < 0 || q == r || g_nav.trapExitFuel[q] == INT32_MAX)
+                    continue;
+                int32_t hop;
+                if (link->type == NL_JETPACK)
+                    hop = link->damage;
+                else if (walkable(link))
+                    hop = 0;
+                else
+                    continue;
+                int32_t const via = max(hop, g_nav.trapExitFuel[q]);
+                if (via < g_nav.trapExitFuel[r])
+                    g_nav.trapExitFuel[r] = via, changed = true;
+            }
+        }
+        if (!changed)
+            break;
     }
     Xfree(queue), Xfree(fill), Xfree(from), Xfree(start);
     LOG_F(INFO, "BotNav: %d trap nodes in %d regions (no way back to the main component on foot)", traps, regions);
