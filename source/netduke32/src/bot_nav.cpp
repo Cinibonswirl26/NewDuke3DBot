@@ -1853,7 +1853,14 @@ static void Nav_BridgeGaps(int32_t level)
                 continue;
             bool opening = (ns == t);
             if (!opening && !g_nav.sectNumNodes[ns])
-                for (int32_t v = sector[ns].wallptr, ve = v + sector[ns].wallnum; v < ve && !opening; v++) opening = (wall[v].nextsector == t);
+                for (int32_t v = sector[ns].wallptr, ve = v + sector[ns].wallnum; v < ve && !opening; v++)
+                {
+                    int32_t const vs = wall[v].nextsector;
+                    opening          = (vs == t);
+                    // Or through a second node-less strip (a door frame split in two).
+                    if (!opening && vs >= 0 && vs != s && !g_nav.sectNumNodes[vs])
+                        for (int32_t u = sector[vs].wallptr, ue = u + sector[vs].wallnum; u < ue && !opening; u++) opening = (wall[u].nextsector == t);
+                }
             if (!opening)
                 continue;
             auto const    w1 = &wall[w], w2 = &wall[w1->point2];
@@ -1888,7 +1895,7 @@ static void Nav_BridgeGaps(int32_t level)
     };
 
     // Each sector with nodes against its neighbours with nodes, directly or
-    // through one node-less sector (a narrow strip, a door frame). Candidate
+    // through one or two node-less sectors (a narrow strip, a door frame). Candidate
     // pairs are collected, sorted and deduplicated first so each is tried once.
     int32_t   nc = 0, maxc = 1024;
     uint32_t *cand = (uint32_t *)Xmalloc(maxc * sizeof(uint32_t));
@@ -1918,6 +1925,13 @@ static void Nav_BridgeGaps(int32_t level)
                 int32_t const t = wall[v].nextsector;
                 if (t > s && g_nav.sectNumNodes[t])
                     addCand(s, t);
+                else if (t >= 0 && t != s && !g_nav.sectNumNodes[t])
+                    for (int32_t u = sector[t].wallptr, ue = u + sector[t].wallnum; u < ue; u++)
+                    {
+                        int32_t const t2 = wall[u].nextsector;
+                        if (t2 > s && g_nav.sectNumNodes[t2])
+                            addCand(s, t2);
+                    }
             }
         }
     }
