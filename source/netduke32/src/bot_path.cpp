@@ -392,7 +392,7 @@ static bool Path_LinkUsable(NavLink_t const *l, int32_t from)
     {
         if (astarBot && (astarBot->detourSwitch >= 0 || (astarBot->giveUpSect == l->sect && gameTick < astarBot->giveUpUntil)))
             return false;
-        return BotNav_UnlockSwitch(l->sect) >= 0;
+        return BotNav_LockedLinkOk((int32_t)(l - g_nav.links));
     }
     return true;
 }

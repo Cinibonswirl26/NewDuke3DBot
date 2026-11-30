@@ -174,6 +174,7 @@ typedef struct
     int32_t     *secretNodes;       // A target node for each secret on the main component.
     uint8_t     *secretNeedsJet;    // Per secret target: only reachable by flying (jetpack links).
     uint8_t     *nodeTrap;          // Per node: cannot get back to the main component without flying.
+    uint8_t     *linkLockFar;       // Bitmap per link: locked, and no switch that opens it is reachable from its start.
     int32_t     *trapRegion;        // Per trap node: its region (strongly connected over walkable links), else -1.
     int32_t     *trapRegionSize;    // Per trap region: its node count...
     int32_t     *trapExitFuel;      // ...and the fuel of its cheapest jetpack flight out (INT32_MAX: none).
@@ -231,6 +232,7 @@ void BotNav_WhyReason(int32_t sa, int32_t sb, char *out, int32_t outSize);
 // Puzzles: switch that unlocks a locked sector (-1 if none known), and the
 // access card sprite for a key bit (-1 if none on the map).
 int32_t BotNav_UnlockSwitch(int16_t sect);
+bool    BotNav_LockedLinkOk(int32_t link);  // Locked link: a switch for it is known and reachable from its start.
 
 // Remote doors: door sectors that Use cannot open (P_CheckSectors ignores
 // sectors holding an ACTIVATOR or MASTERSWITCH); a switch or touchplate with

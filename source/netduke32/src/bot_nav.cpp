@@ -193,6 +193,7 @@ void BotNav_Free(void)
     DO_FREE_AND_NULL(g_nav.secretNodes);
     DO_FREE_AND_NULL(g_nav.secretNeedsJet);
     DO_FREE_AND_NULL(g_nav.nodeTrap);
+    DO_FREE_AND_NULL(g_nav.linkLockFar);
     DO_FREE_AND_NULL(g_nav.trapRegion);
     DO_FREE_AND_NULL(g_nav.trapRegionSize);
     DO_FREE_AND_NULL(g_nav.trapExitFuel);
@@ -2387,6 +2388,121 @@ static void Nav_IndexPuzzles(void)
     }
 }
 
+// A locked link is only worth planning through from where a switch that
+// opens it can be reached on foot without going through locked links (the
+// detour rule in bot_path.cpp). A subway door whose switches are all on one
+// side opens only from that side. For each switch that opens a locked sector,
+// flood backwards from its stand node; links with no such switch reachable
+// from their start are marked far.
+static void Nav_IndexLockReach(void)
+{
+    int32_t const n = g_nav.numNodes, numLinks = g_nav.numLinks;
+    g_nav.linkLockFar = (uint8_t *)Xcalloc((numLinks >> 3) + 1, 1);
+    if (n <= 0 || g_nav.numSwitches <= 0)
+        return;
+
+    // Which switches open some locked link's sector (the candidates the
+    // follower may pick: the recorded one, plus any remote-door switch with
+    // the door's lotag).
+    auto opens = [](int32_t i, int16_t sect) {
+        if (BotNav_UnlockSwitch(sect) == i)
+            return true;
+        int32_t const lotag = BotNav_RemoteLotag(sect);
+        auto const    sw    = &g_nav.switches[i];
+        return lotag && sw->lotag == lotag && !sw->keyBit && sw->standNode >= 0;
+    };
+    uint8_t *used = (uint8_t *)Xcalloc(g_nav.numSwitches, 1);
+    bool     any  = false;
+    for (int32_t l = 0; l < numLinks; l++)
+    {
+        auto const link = &g_nav.links[l];
+        if (!(link->flags & NLF_LOCKED) || BotNav_UnlockSwitch(link->sect) < 0)
+            continue;
+        for (int32_t i = 0; i < g_nav.numSwitches; i++)
+            if (!used[i] && g_nav.switches[i].standNode >= 0 && opens(i, link->sect))
+                used[i] = 1, any = true;
+    }
+    if (!any)
+    {
+        Xfree(used);
+        return;
+    }
+
+    // Reverse links (CSR) over what a detour may use: no flights, no locks.
+    int32_t *start = (int32_t *)Xcalloc(n + 1, sizeof(int32_t));
+    int32_t *from  = (int32_t *)Xmalloc(max(numLinks, 1) * sizeof(int32_t));
+    auto     ok    = [](NavLink_t const *l) { return l->type != NL_JETPACK && !(l->flags & NLF_LOCKED); };
+    for (int32_t l = 0; l < numLinks; l++)
+        if (ok(&g_nav.links[l]))
+            start[g_nav.links[l].to + 1]++;
+    for (int32_t i = 0; i < n; i++) start[i + 1] += start[i];
+    int32_t *fill = (int32_t *)Xmalloc((n + 1) * sizeof(int32_t));
+    Bmemcpy(fill, start, (n + 1) * sizeof(int32_t));
+    for (int32_t i = 0; i < n; i++)
+    {
+        auto const nd = &g_nav.nodes[i];
+        for (int32_t l = nd->firstLink, le = l + nd->numLinks; l < le; l++)
+            if (ok(&g_nav.links[l]))
+                from[fill[g_nav.links[l].to]++] = i;
+    }
+    Xfree(fill);
+
+    // Per switch: the nodes that can walk to it. Links that no candidate
+    // switch reaches end up far.
+    uint8_t *reach = (uint8_t *)Xmalloc(n);
+    uint8_t *okLink = (uint8_t *)Xcalloc((numLinks >> 3) + 1, 1);
+    int32_t *queue = (int32_t *)Xmalloc(n * sizeof(int32_t));
+    for (int32_t i = 0; i < g_nav.numSwitches; i++)
+    {
+        if (!used[i])
+            continue;
+        Bmemset(reach, 0, n);
+        int32_t head = 0, tail = 0;
+        reach[g_nav.switches[i].standNode] = 1, queue[tail++] = g_nav.switches[i].standNode;
+        while (head < tail)
+        {
+            int32_t const v = queue[head++];
+            for (int32_t k = start[v]; k < start[v + 1]; k++)
+                if (!reach[from[k]])
+                    reach[from[k]] = 1, queue[tail++] = from[k];
+        }
+        for (int32_t a = 0; a < n; a++)
+        {
+            if (!reach[a])
+                continue;
+            auto const nd = &g_nav.nodes[a];
+            for (int32_t l = nd->firstLink, le = l + nd->numLinks; l < le; l++)
+                if ((g_nav.links[l].flags & NLF_LOCKED) && opens(i, g_nav.links[l].sect))
+                    okLink[l >> 3] |= 1 << (l & 7);
+        }
+    }
+
+    // Links that start inside the locked sector itself are only taken once
+    // through its way in, so they never count as far.
+    int32_t numFar = 0, locked = 0;
+    for (int32_t a = 0; a < n; a++)
+    {
+        auto const nd = &g_nav.nodes[a];
+        for (int32_t l = nd->firstLink, le = l + nd->numLinks; l < le; l++)
+        {
+            auto const link = &g_nav.links[l];
+            if (!(link->flags & NLF_LOCKED) || BotNav_UnlockSwitch(link->sect) < 0 || nd->sect == link->sect)
+                continue;
+            locked++;
+            if (!(okLink[l >> 3] & (1 << (l & 7))))
+                g_nav.linkLockFar[l >> 3] |= 1 << (l & 7), numFar++;
+        }
+    }
+    LOG_F(INFO, "BotNav: %d of %d locked links have no reachable switch from their start", numFar, locked);
+
+    Xfree(queue);
+    Xfree(okLink);
+    Xfree(reach);
+    Xfree(from);
+    Xfree(start);
+    Xfree(used);
+}
+
 // Before links are built: which door sectors ignore Use.
 static void Nav_MarkRemoteDoors(void)
 {
@@ -3026,6 +3142,16 @@ static void Nav_DebugPuzzles(void)
                    g_nav.switches[i].keyBit, g_nav.switches[i].touch, g_nav.switches[i].standNode);
 }
 
+bool BotNav_LockedLinkOk(int32_t link)
+{
+    auto const l = &g_nav.links[link];
+    if (!(l->flags & NLF_LOCKED))
+        return true;
+    if (BotNav_UnlockSwitch(l->sect) < 0)
+        return false;
+    return !g_nav.linkLockFar || !(g_nav.linkLockFar[link >> 3] & (1 << (link & 7)));
+}
+
 int32_t BotNav_UnlockSwitch(int16_t sect)
 {
     if (!g_nav.sectUnlockSwitch || (unsigned)sect >= (unsigned)numsectors)
@@ -3247,6 +3373,7 @@ void BotNav_BuildForMap(void)
     Nav_ComputeComponents();
     Nav_IndexFrames();
     Nav_IndexPuzzles();
+    Nav_IndexLockReach();
     Nav_ComputeTraps();  // After the puzzles: locks without a known switch are no way out.
     Nav_IndexSecrets();
     Nav_IndexBreakTriggers();
