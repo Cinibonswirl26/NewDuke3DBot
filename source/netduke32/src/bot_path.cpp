@@ -366,6 +366,11 @@ static bool Path_LinkUsable(NavLink_t const *l, int32_t from)
     if (Path_LinkBlocked(l, from))
         return false;
 
+    // Never walk into a place with no way back (a bot already inside one
+    // may move around in it).
+    if (g_nav.nodeTrap && g_nav.nodeTrap[l->to] && !g_nav.nodeTrap[from])
+        return false;
+
     // Breakable wall still sealed: usable if this bot can set it off (and is
     // not already busy with a detour, nor gave up on this one lately).
     if ((l->flags & NLF_BREAK) && BotNav_BreakShut(l->sect))

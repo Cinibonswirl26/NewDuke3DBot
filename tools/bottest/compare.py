@@ -52,7 +52,7 @@ def per_map(dirs):
             if "error" in row:
                 continue
             m = acc[row["map"]]
-            for k in ("stuck_ev_per_min", "stuck_per_min", "repaths_per_min", "items", "fall_deaths", "deaths", "goals_fail"):
+            for k in ("stuck_ev_per_min", "stuck_per_min", "repaths_per_min", "stranded_per_min", "items", "fall_deaths", "deaths", "goals_fail"):
                 m[k] += row[k] / len(dirs)
             for k in ("rooms", "sec_found", "sec_reach", "item_reach"):
                 if row.get(k) is not None:
@@ -163,7 +163,7 @@ def main():
 
     ma, mb = per_map(A), per_map(B)
     print("\n== per map (largest changes)")
-    for key, label, spec in (("stuck_ev_per_min", "stuck events/bot-min", ".2f"), ("items", "items", ".0f"),
+    for key, label, spec in (("stuck_ev_per_min", "stuck events/bot-min", ".2f"), ("stranded_per_min", "stranded s/bot-min", ".2f"), ("items", "items", ".0f"),
                              ("fall_deaths", "fall deaths", ".0f"), ("deaths", "deaths", ".0f"),
                              ("goals_fail", "goals failed", ".0f"), ("sec_found", "secrets found", ".1f")):
         rows = [(mb[m].get(key, 0) - ma[m].get(key, 0), m) for m in sorted(set(ma) | set(mb))]

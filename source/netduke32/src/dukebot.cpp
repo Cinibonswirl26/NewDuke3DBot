@@ -470,7 +470,14 @@ static int32_t DukeBot_ChoosePatrol(int snum)
     // know the maps like seasoned players do). Secrets only reachable by
     // flying are for bots with fuel to spare, and then worth more: few get
     // the chance.
-    int32_t const numSecret = DukeBot_Exploring(bot) ? g_nav.numSecretNodes : 0;
+    // A bot where there is no way back to the main area on foot (spawned in a
+    // closed-off part, dropped into a pit) patrols the part it is in.
+    int32_t here = botPaths[snum].startNode;
+    if ((unsigned)here >= (unsigned)g_nav.numNodes)
+        here = BotNav_NearestNode(pos, sprite[g_player[snum].ps->i].sectnum, 512);
+    int32_t const trapComp = BotNav_IsTrap(here) ? g_nav.nodes[here].component : -1;
+
+    int32_t const numSecret = (DukeBot_Exploring(bot) && trapComp < 0) ? g_nav.numSecretNodes : 0;
     bool const    canFly    = g_player[snum].ps->inv_amount[GET_JETPACK] >= NAV_JETPACK_RESERVE + 200;
     for (int32_t k = 0; k < 16 + numSecret; k++)
     {
@@ -478,7 +485,7 @@ static int32_t DukeBot_ChoosePatrol(int snum)
         bool const    jet    = secret && g_nav.secretNeedsJet[k - 16];
         if (jet && !canFly)
             continue;
-        int32_t const node = secret ? g_nav.secretNodes[k - 16] : BotNav_RandomNode(&bot->rand);
+        int32_t const node = secret ? g_nav.secretNodes[k - 16] : (trapComp >= 0) ? BotNav_RandomNodeIn(&bot->rand, trapComp) : BotNav_RandomNode(&bot->rand);
         if (node < 0)
             continue;
         auto const    n = &g_nav.nodes[node];

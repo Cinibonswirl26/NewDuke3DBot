@@ -34,6 +34,7 @@ typedef struct
     vec3_t   lastPos;
     vec3_t   windowPos;
     int32_t  windowTicks;
+    int32_t  strandedTicks;  // Alive with no way on foot back to the main graph component.
     uint8_t  wasDead;
 } BotMetrics_t;
 
@@ -287,6 +288,65 @@ static inline bool Secrets_ItemShown(int16_t i)
     return spr->statnum != MAXSTATUS && spr->xrepeat > 0 && spr->yrepeat > 0 && !(spr->cstat & 32768);
 }
 
+// ---- Stranded bots: a start node in a trap (no way back to the main graph
+// component without flying; g_nav.nodeTrap). Observation only.
+
+static int32_t  strandNodes;      // numNodes the array was made for.
+static uint32_t strandGen;
+static int32_t *strandSectTicks;  // Per sector: stranded bot-ticks there.
+
+static void Strand_Reset(void)
+{
+    DO_FREE_AND_NULL(strandSectTicks);
+    strandNodes = 0;
+    if (!g_nav.built || g_nav.numNodes <= 0 || !g_nav.nodeTrap)
+        return;
+    strandNodes     = g_nav.numNodes;
+    strandGen       = g_nav.generation;
+    strandSectTicks = (int32_t *)Xcalloc(numsectors, sizeof(int32_t));
+}
+
+static void Strand_Visit(int playerNum)
+{
+    if (!strandSectTicks || strandGen != g_nav.generation || strandNodes != g_nav.numNodes)
+        return;
+    auto const p    = g_player[playerNum].ps;
+    int32_t    node = botPaths[playerNum].startNode;
+    if ((unsigned)node >= (unsigned)strandNodes)
+        node = BotNav_NearestNode(&p->pos, p->cursectnum, 512);
+    if (node < 0 || !BotNav_IsTrap(node))
+        return;
+    botMetrics[playerNum].strandedTicks++;
+    if ((unsigned)p->cursectnum < (unsigned)numsectors)
+        strandSectTicks[p->cursectnum]++;
+}
+
+static void Strand_WriteJSON(FILE *f)
+{
+    // The sectors where bots were stranded longest (bot-ticks), top 8.
+    fprintf(f, "  \"stranded\": [");
+    if (strandSectTicks)
+    {
+        int32_t done[8], nd = 0;
+        for (int k = 0; k < 8; k++)
+        {
+            int32_t best = -1;
+            for (int32_t s = 0; s < numsectors; s++)
+            {
+                bool used = false;
+                for (int j = 0; j < nd; j++) used |= (done[j] == s);
+                if (!used && strandSectTicks[s] > 0 && (best < 0 || strandSectTicks[s] > strandSectTicks[best]))
+                    best = s;
+            }
+            if (best < 0)
+                break;
+            fprintf(f, "%s[%d, %d]", nd ? ", " : "", best, strandSectTicks[best]);
+            done[nd++] = best;
+        }
+    }
+    fprintf(f, "],\n");
+}
+
 static void Secrets_Reset(void)
 {
     numSecrets = numSecretItems = 0;
@@ -469,6 +529,7 @@ void BotDebug_MapLoaded(void)
     BotDebug_ResetMetrics();
     Explore_Reset();
     Secrets_Reset();
+    Strand_Reset();
     navTestElapsed = 0;
 }
 
@@ -603,7 +664,7 @@ static void BotDebug_UpdateMetrics(void)
 
         m->aliveTicks++;
         if (g_player[i].isBot)
-            Explore_Visit(i), Secrets_Visit(i, navTestElapsed);
+            Explore_Visit(i), Secrets_Visit(i, navTestElapsed), Strand_Visit(i);
 
         int32_t const step = ldist(&m->lastPos, &p->pos);
         if (step < 2048)  // Bigger jumps are teleports/respawns.
@@ -652,6 +713,7 @@ static void BotDebug_WriteReport(char const *fileName)
     BotNav_WriteReportJSON(f);
     Explore_WriteJSON(f);
     Secrets_WriteJSON(f);
+    Strand_WriteJSON(f);
 
     fprintf(f,
             "  \"simtest\": {\"samples\": %" PRId64 ", \"exact\": %" PRId64 ", \"within16\": %" PRId64 ", \"skipped\": %" PRId64 ", \"meanErrXY\": %" PRId64
@@ -679,7 +741,7 @@ static void BotDebug_WriteReport(char const *fileName)
                 usPerThink);
         BotNav_WriteBotJSON(f, i);
         BotPath_WriteJSON(f, i);
-        fprintf(f, ", \"itemsPicked\": %d", botAI[i].itemsPicked);
+        fprintf(f, ", \"itemsPicked\": %d, \"strandedTicks\": %d", botAI[i].itemsPicked, m->strandedTicks);
         fprintf(f, "}");
         first = false;
     }

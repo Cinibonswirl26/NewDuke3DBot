@@ -345,10 +345,47 @@ Secrets found moves between about 64 and 75 from run to run with the same graph.
 
 **Known gaps.**
 - **E2L4** loses about 85 bots per 5 minutes to deaths that are not frags (19 of them falls). This predates this session and is not investigated yet.
-- **Stranded bots.** About 7,000 plans per sweep fail because the bot stands in a graph component with no way out to its goal (`PLANFAIL` with a different `comp`). Examples:
-  - E1L2 lift 201 (ST18, run by a touchplate in its own sector plus a MASTERSWITCH), where bots stay at the bottom level after the ride back has failed and been blocked;
-  - E2L2 sector 164.
-
-  This predates this session, and it is the next thing to look at.
+- **Stranded bots and split maps** (session 4, 2026-11-30; see below).
 - **Sprite-top nodes.** A bot on the floor can count as having reached a node on a crate top (E4L8 sector 306) and then try a link it can only take from up there.
 - **Stuck events by cause.** The largest remaining categories are "moving-no-progress" (20%), doors (11%), strafe drift (10%), pushing a wall (7%), and jump and swim links (7% each).
+
+## Stranded bots and split maps (session 4, 2026-11-30)
+
+**Tooling.**
+- Seeded sweeps: `bot_seed`; `logsweep.sh` with `SEEDS="1 2"`; `summarize.py` and `compare.py` take several folders.
+- `navquery.py`:
+  - `sect` / `comp` / `node` views;
+  - a `split` view (the big components, their spawns, and the sector borders between them);
+  - `png` renders.
+- `bot_nav_why n<A> n<B>` sweeps one node pair, and also tries a jump.
+- `bot_at` and `bot_mark`.
+- `/mapcase` skill.
+- Windows CI build (`.github/workflows/windows-build.yml`, VS2022 Release x64). Its first run caught an MSVC-only error: `near` is a macro in the Windows headers.
+
+**Measure.** A node is a *trap* if no path without jetpack flights leads from it back to the main component (the largest strongly connected one). Nodes on moving sectors count as connected, because their links are made up at run time. The report gives stranded seconds per bot-minute (bots standing on trap nodes) and the sectors where they stood.
+
+**Finding.** Many maps' graphs fall apart into several big regions. Only 253 of 329 spawn points are in the main component. On E3L3, 79% of the nodes are outside it; on E1L6, 70%; on E4L8, 65%. Bots spent about 11 s per bot-minute stranded. The causes differ from map to map:
+- E1L2 has a spawn on a lift (sector 201) that had no links at either height. Bridging now also runs at each lift height.
+- E2L2's island around sectors 181/245 has one spawn. Its exits are low trenches (sectors 176/182, a slit about 14 units high) and a rising floor (SE31) with floating rotating platforms (SE0+SE29). It looks like a puzzle.
+- E2L2's main regions are joined by a train (SE30). The stored graph can't see this, but A* makes up the links at run time.
+
+**Changes.**
+1. **Bridging improvements.** Bridging now also runs with lifts at their activated height. As well as the three closest node pairs, it tries nodes on either side of points spread along each opening, every 512 units. A long strip's closest pairs all sit in a corner, where the end wall blocks the way.
+2. **Trap avoidance.** A* never takes a link from a non-trap node into a trap node, so bots no longer walk into pits or dead-end regions they can't leave. A bot that is already in a trap (it spawned there, or a moving map piece left it there) patrols its own region instead of failing a plan every tick.
+
+**Sweep** (2 seeds, 41 maps, 8 bots, 5 min):
+
+| Metric | Before | After |
+|---|---|---|
+| Failed plans of stranded bots | 6,068 | 1,056 |
+| Failed goals | 12,098 | 9,537 |
+| Trips completed | 2,712 | 5,356 |
+| Stuck seconds per bot-minute | 10.7 | 10.1 |
+| Stranded seconds per bot-minute | 11.2 | 10.8 |
+| Average speed | 2,684 u/s | 2,761 u/s |
+| Rooms visited | 79.1% | 79.3% |
+| Items picked | 9,148 | 9,158 |
+
+Stranded time barely drops: bots now stay out of traps, but many spawn in regions that the graph cuts off.
+
+**Next.** Join the split regions. `navquery.py split` lists the borders per map. The next causes to check are doors and lifts between regions, node-less connectors, trains, and puzzles. Ask the user about puzzle areas. A station area reachable only by train still counts as a trap; it would need the trains' docking positions to count as connected.

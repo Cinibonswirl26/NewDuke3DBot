@@ -9,6 +9,12 @@ Usage:
   navquery.py DUMP comp C          a component: its sectors, and every link
                                    leaving or entering it
   navquery.py DUMP node N [N...]   one node and all its links
+  navquery.py DUMP split [MIN]       how the map's graph falls apart: components
+                                   of at least MIN nodes (default 200) with
+                                   their spawns, and for each pair of them the
+                                   sector borders between them and the links
+                                   each way (a border with links one way only,
+                                   or none, is where a way is missing)
   navquery.py DUMP png S OUT.png [--pad 1024]
                                    render the area round sector S (walls,
                                    nodes, links) with render_nav.py
@@ -139,6 +145,55 @@ def node_report(d, i):
         print("   in  " + d.link_str(l, l["frm"]))
 
 
+def split_report(d, minsize):
+    size = collections.Counter(n["comp"] for n in d.nodes.values())
+    big = {c for c, k in size.items() if k >= minsize}
+    spawns = collections.Counter(n["comp"] for n in d.nodes.values() if n["flags"] & (1 << 7))
+    sect_comps = collections.defaultdict(collections.Counter)
+    for n in d.nodes.values():
+        sect_comps[n["sect"]][n["comp"]] += 1
+    print("== %d nodes; components with >= %d nodes:" % (len(d.nodes), minsize))
+    for c in sorted(big, key=lambda c: -size[c]):
+        sects = collections.Counter(n["sect"] for n in d.nodes.values() if n["comp"] == c)
+        print("   comp %s: %d nodes, %d spawns, sectors %s" % (d.comp_name(c), size[c], spawns.get(c, 0),
+                                                            ", ".join(str(s_) for s_, _ in sects.most_common(6))))
+    small = sum(k for c, k in size.items() if c not in big)
+    print("   (%d nodes in %d smaller components; %d spawns there)" % (small, len(size) - len(big), sum(v for c, v in spawns.items() if c not in big)))
+    # Links between big components, by sector pair.
+    cross = collections.Counter()
+    for frm, ls in d.out.items():
+        ca = d.nodes[frm]["comp"]
+        for l in ls:
+            cb = d.nodes[l["to"]]["comp"]
+            if ca != cb and ca in big and cb in big:
+                cross[(ca, cb, d.nodes[frm]["sect"], d.nodes[l["to"]]["sect"])] += 1
+    # Sector borders between big components (directly, or through a node-less sector).
+    borders = collections.defaultdict(set)
+    def comps_of(s_):
+        return {c for c in sect_comps.get(s_, {}) if c in big}
+    for s_ in list(sect_comps):
+        for ns in d.neigh.get(s_, ()):
+            via = [ns] if sect_comps.get(ns) else [t for t in d.neigh.get(ns, ()) if t != s_ and sect_comps.get(t)]
+            for t in via:
+                for ca in comps_of(s_):
+                    for cb in comps_of(t):
+                        if ca != cb:
+                            borders[(min(ca, cb), max(ca, cb))].add((s_, t, ns if t != ns else -1))
+    for (ca, cb), bs in sorted(borders.items(), key=lambda kv: -len(kv[1])):
+        ab = sum(v for k, v in cross.items() if k[0] == ca and k[1] == cb)
+        ba = sum(v for k, v in cross.items() if k[0] == cb and k[1] == ca)
+        print("== comp %s <-> comp %s: links %d -> / %d <-, %d sector borders" % (d.comp_name(ca), d.comp_name(cb), ab, ba, len(bs)))
+        shown = 0
+        for s_, t, via in sorted(bs):
+            if s_ > t or shown >= 12:
+                continue
+            sa, sb = d.sectors[s_], d.sectors[t]
+            print("     sect %5d (floorz %7d) %s sect %5d (floorz %7d)%s" % (
+                s_, sa["floorz"], "--" if via < 0 else "-[%d]-" % via, t, sb["floorz"],
+                "" if via < 0 else "  via node-less %d (floorz %d, height %d)" % (via, d.sectors[via]["floorz"], (d.sectors[via]["floorz"] - d.sectors[via]["ceilz"]) >> 8)))
+            shown += 1
+
+
 def png(d, s, out, pad, path):
     xs, ys = [], []
     for w in d.walls:
@@ -158,7 +213,7 @@ def png(d, s, out, pad, path):
 
 def main():
     a = sys.argv[1:]
-    if len(a) < 3:
+    if len(a) < 2 or (len(a) < 3 and a[1] != "split"):
         print(__doc__)
         sys.exit(1)
     d = Dump(a[0])
@@ -171,6 +226,8 @@ def main():
     elif cmd == "node":
         for i in a[2:]:
             node_report(d, int(i))
+    elif cmd == "split":
+        split_report(d, int(a[2]) if len(a) > 2 else 200)
     elif cmd == "png":
         pad = int(a[a.index("--pad") + 1]) if "--pad" in a else 1024
         png(d, int(a[2]), a[3], pad, a[0])

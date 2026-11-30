@@ -82,7 +82,7 @@ python3 -I tools/bottest/summarize.py tools/bottest/logs-s1 tools/bottest/logs-s
 python3 -I tools/bottest/compare.py OLD-s1,OLD-s2 NEW-s1,NEW-s2 [--count REGEX] [--pairs]  # before/after: deltas, maps, stuck causes, stranded bots
 python3 -I tools/bottest/stuckreport.py tools/bottest/logs --examples 5   # classify STUCK events
 python3 -I tools/bottest/mapinfo.py $DUKE3D_GRP E1L1 sect 12 34          # sector tags, SEs, activators from the GRP
-python3 -I tools/bottest/navquery.py navdump.txt sect 201 | comp 51 | node 123 | png 201 out.png  # graph around a spot
+python3 -I tools/bottest/navquery.py navdump.txt sect 201 | comp 51 | node 123 | split | png 201 out.png  # graph around a spot / how a map falls apart
 ```
 
 The `/mapcase` skill walks through investigating one bad spot (map data, probes, graph,
@@ -112,7 +112,12 @@ Things that will bite you:
   moves by about ±6 between runs. Compare reachability numbers (exact), and use
   per-map log counts (e.g. `STUCK` lines naming a link's sector) to tie a change to its effect.
 - `PLANFAIL` lines whose start and goal `comp` differ mean a bot is stranded with no
-  way out in the graph.
+  way out in the graph. Trap nodes (`g_nav.nodeTrap`: no way back to the main component
+  without flying) are never entered by A*; the report's stranded seconds count bots on them.
+- Never rebuild `./netduke32` while a sweep runs in the background: the maps started
+  after the rebuild use the new binary and the sweep is mixed.
+- Windows headers define `near` and `far` as macros: don't use them as names (the Windows
+  CI build catches this).
 
 The `/navtest` skill runs the standard regression check and compares it with the last
 recorded results.

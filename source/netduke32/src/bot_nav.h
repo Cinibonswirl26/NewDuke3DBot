@@ -173,6 +173,7 @@ typedef struct
     int32_t      numBreakTriggers;
     int32_t     *secretNodes;       // A target node for each secret on the main component.
     uint8_t     *secretNeedsJet;    // Per secret target: only reachable by flying (jetpack links).
+    uint8_t     *nodeTrap;          // Per node: cannot get back to the main component without flying.
     int32_t      numSecretNodes;
     NavFrame_t  *frames;
     int32_t      numFrames;
@@ -267,6 +268,8 @@ bool BotNav_CanWalkTo(vec3_t const *eyePos, int16_t sect, int32_t to, int32_t *m
 
 // Random node in the main component (for roaming), using the caller's seed.
 int32_t BotNav_RandomNode(int32_t *seed);
+int32_t BotNav_RandomNodeIn(int32_t *seed, int32_t component);  // Same, in any component.
+bool    BotNav_IsTrap(int32_t node);
 
 int32_t BotNav_FrameHashKey(int32_t x, int32_t y);
 

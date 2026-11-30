@@ -48,6 +48,8 @@ def map_row(rep):
         "stuck_per_min": sum(b["stuckSeconds"] for b in bots) / alive_min,
         "stuck_ev_per_min": sum(b.get("stuckEvents", 0) for b in bots) / alive_min,
         "repaths_per_min": sum(b.get("repaths", 0) for b in bots) / alive_min,
+        "stranded_per_min": sum(b.get("strandedTicks", 0) for b in bots) / TICKS_PER_SEC / alive_min,
+        "stranded_top": rep.get("stranded", []),
         "deaths": sum(b["deaths"] for b in bots),
         "fall_deaths": sum(b["fallDeaths"] for b in bots),
         "frags": sum(b["frags"] for b in bots),
@@ -100,7 +102,7 @@ def totals(rows):
     avg = lambda k: sum(r[k] for r in ok) / len(ok)
     t.update({
         "speed": avg("speed"), "stuck_s": avg("stuck_per_min"), "stuck_ev": avg("stuck_ev_per_min"),
-        "repaths": avg("repaths_per_min"), "item_reach": sum(r.get("item_reach") or 0 for r in ok) / len(ok),
+        "repaths": avg("repaths_per_min"), "stranded": avg("stranded_per_min"), "item_reach": sum(r.get("item_reach") or 0 for r in ok) / len(ok),
         "items": sum(r["items"] for r in ok), "think_us": max(r["us_think"] for r in ok),
         "falls": sum(r["fall_deaths"] for r in ok), "deaths": sum(r["deaths"] for r in ok),
         "goals_fail": sum(r["goals_fail"] for r in ok),
@@ -123,7 +125,7 @@ def totals(rows):
 
 # Order and format of the headline numbers in multi-folder output.
 HEADLINE = [("stuck_ev", "stuck events /bot-min", ".2f"), ("stuck_s", "stuck s /bot-min", ".2f"),
-            ("repaths", "repaths /bot-min", ".2f"), ("rooms", "rooms visited %", ".1f"),
+            ("repaths", "repaths /bot-min", ".2f"), ("stranded", "stranded s /bot-min", ".2f"), ("rooms", "rooms visited %", ".1f"),
             ("coverage", "coverage %", ".1f"), ("item_reach", "item reach %", ".1f"), ("items", "items picked", ".0f"),
             ("sec_found", "secrets found", ".0f"), ("sec_reach", "secrets reachable", ".0f"),
             ("sec_jet", "secrets w/ jetpack", ".0f"), ("sec_taken", "secret pickups", ".0f"),
@@ -190,6 +192,11 @@ def main():
             avg("speed"), avg("stuck_per_min"), avg("stuck_ev_per_min"),
             sum(r.get("item_reach") or 0 for r in ok) / len(ok), sum(r["items"] for r in ok),
             max(r["us_think"] for r in ok), sum(r["fall_deaths"] for r in ok), len(rows) - len(ok), avg("repaths_per_min")))
+
+    if ok and any(r.get("stranded_top") for r in ok):
+        spots = sorted(((t, r["map"], s) for r in ok for s, t in r.get("stranded_top", [])), reverse=True)[:8]
+        print("stranded %.2f s/bot-min; longest: %s" % (avg("stranded_per_min"),
+              ", ".join("%s sect %d %.0fs" % (m, s, t / TICKS_PER_SEC) for t, m, s in spots)))
 
     ex = [r for r in ok if r.get("cov") is not None]
     if ex:
