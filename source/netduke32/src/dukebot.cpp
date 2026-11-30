@@ -476,11 +476,17 @@ static int32_t DukeBot_ChoosePatrol(int snum)
     if ((unsigned)here >= (unsigned)g_nav.numNodes)
         here = BotNav_NearestNode(pos, sprite[g_player[snum].ps->i].sectnum, 512);
     // Not while jumping or flying (the nearest node may be in the pit below),
-    // and not with fuel to fly out.
-    auto const    ps         = g_player[snum].ps;
-    bool const    canFly     = ps->inv_amount[GET_JETPACK] >= NAV_JETPACK_RESERVE + 200;
-    bool const    grounded   = !ps->jetpack_on && (ps->on_ground || ((unsigned)ps->cursectnum < (unsigned)numsectors && sector[ps->cursectnum].lotag == ST_2_UNDERWATER));
-    int32_t const trapRegion = (grounded && !canFly) ? BotNav_TrapRegion(here) : -1;
+    // and not with fuel for the cheapest flight out of this trap.
+    auto const    ps       = g_player[snum].ps;
+    bool const    canFly   = ps->inv_amount[GET_JETPACK] >= NAV_JETPACK_RESERVE + 200;
+    bool const    grounded = !ps->jetpack_on && (ps->on_ground || ((unsigned)ps->cursectnum < (unsigned)numsectors && sector[ps->cursectnum].lotag == ST_2_UNDERWATER));
+    int32_t       trapRegion = grounded ? BotNav_TrapRegion(here) : -1;
+    if (trapRegion >= 0)
+    {
+        int32_t const exitFuel = BotNav_TrapExitFuel(trapRegion);
+        if (exitFuel != INT32_MAX && ps->inv_amount[GET_JETPACK] >= exitFuel + NAV_JETPACK_RESERVE)
+            trapRegion = -1;  // We can fly out: patrol the main area.
+    }
 
     int32_t const numSecret = (DukeBot_Exploring(bot) && trapRegion < 0) ? g_nav.numSecretNodes : 0;
     for (int32_t k = 0; k < 16 + numSecret; k++)
@@ -495,7 +501,7 @@ static int32_t DukeBot_ChoosePatrol(int snum)
             continue;
         auto const    n = &g_nav.nodes[node];
         int32_t const d = ldist(pos, &n->pos);
-        if (d < 1024)
+        if (d < ((trapRegion >= 0) ? 256 : 1024))  // A trap region may be small.
             continue;
 
         int32_t const seen  = botVisit[snum][n->sect];

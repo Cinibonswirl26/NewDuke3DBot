@@ -175,6 +175,9 @@ typedef struct
     uint8_t     *secretNeedsJet;    // Per secret target: only reachable by flying (jetpack links).
     uint8_t     *nodeTrap;          // Per node: cannot get back to the main component without flying.
     int32_t     *trapRegion;        // Per trap node: its region (strongly connected over walkable links), else -1.
+    int32_t     *trapRegionSize;    // Per trap region: its node count...
+    int32_t     *trapExitFuel;      // ...and the fuel of its cheapest jetpack flight out (INT32_MAX: none).
+    int32_t      numTrapRegions;
     int32_t      numSecretNodes;
     NavFrame_t  *frames;
     int32_t      numFrames;
@@ -271,6 +274,7 @@ bool BotNav_CanWalkTo(vec3_t const *eyePos, int16_t sect, int32_t to, int32_t *m
 int32_t BotNav_RandomNode(int32_t *seed);
 int32_t BotNav_RandomTrapNode(int32_t *seed, int32_t region);  // A node of trap region `region`.
 int32_t BotNav_TrapRegion(int32_t node);                          // A trap node's region, else -1.
+int32_t BotNav_TrapExitFuel(int32_t region);                      // Cheapest flight out of it (INT32_MAX: none).
 bool    BotNav_IsTrap(int32_t node);
 
 int32_t BotNav_FrameHashKey(int32_t x, int32_t y);

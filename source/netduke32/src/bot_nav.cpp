@@ -194,6 +194,9 @@ void BotNav_Free(void)
     DO_FREE_AND_NULL(g_nav.secretNeedsJet);
     DO_FREE_AND_NULL(g_nav.nodeTrap);
     DO_FREE_AND_NULL(g_nav.trapRegion);
+    DO_FREE_AND_NULL(g_nav.trapRegionSize);
+    DO_FREE_AND_NULL(g_nav.trapExitFuel);
+    g_nav.numTrapRegions = 0;
     g_nav.numSecretNodes = 0;
     for (int32_t i = 0; i < g_nav.numFrames; i++)
     {
@@ -2794,6 +2797,24 @@ static void Nav_ComputeTraps(void)
         regions++;
     }
     Xfree(order), Xfree(edgeIdx), Xfree(visited);
+
+    // Per region: its size, and the cheapest jetpack flight out of it (fuel;
+    // INT32_MAX: none, e.g. a roofed pit).
+    g_nav.numTrapRegions = regions;
+    g_nav.trapRegionSize = (int32_t *)Xcalloc(max(regions, 1), sizeof(int32_t));
+    g_nav.trapExitFuel   = (int32_t *)Xmalloc(max(regions, 1) * sizeof(int32_t));
+    for (int32_t r = 0; r < regions; r++) g_nav.trapExitFuel[r] = INT32_MAX;
+    for (int32_t i = 0; i < n; i++)
+    {
+        int32_t const r = g_nav.trapRegion[i];
+        if (r < 0)
+            continue;
+        g_nav.trapRegionSize[r]++;
+        auto const nd = &g_nav.nodes[i];
+        for (int32_t l = nd->firstLink, le = l + nd->numLinks; l < le; l++)
+            if (g_nav.links[l].type == NL_JETPACK && g_nav.trapRegion[g_nav.links[l].to] != r)
+                g_nav.trapExitFuel[r] = min<int32_t>(g_nav.trapExitFuel[r], g_nav.links[l].damage);
+    }
     Xfree(queue), Xfree(fill), Xfree(from), Xfree(start);
     LOG_F(INFO, "BotNav: %d trap nodes in %d regions (no way back to the main component on foot)", traps, regions);
 }
@@ -2856,7 +2877,7 @@ static void Nav_IndexSecrets(void)
                     if (ns < 0)
                         continue;
                     for (int32_t i = g_nav.sectFirstNode[ns], ie = i + g_nav.sectNumNodes[ns]; i < ie; i++)
-                        if (g_nav.nodes[i].component == g_nav.mainComponent && !(g_nav.nodes[i].flags & NNF_ORPHAN) && (!onFoot || (foot[i] && !BotNav_IsTrap(i))))
+                        if (g_nav.nodes[i].component == g_nav.mainComponent && !(g_nav.nodes[i].flags & NNF_ORPHAN) && !BotNav_IsTrap(i) && (!onFoot || foot[i]))
                         {
                             best = i;
                             break;
@@ -3253,10 +3274,9 @@ bool BotNav_CanWalkTo(vec3_t const *eyePos, int16_t sect, int32_t to, int32_t *m
 // area patrols the part it is in), avoiding hazards, teleporters and doors.
 int32_t BotNav_RandomTrapNode(int32_t *seed, int32_t region)
 {
-    if (!g_nav.built || !g_nav.trapRegion || region < 0)
+    if (!g_nav.built || !g_nav.trapRegion || region < 0 || region >= g_nav.numTrapRegions)
         return -1;
-    int32_t size = 0;
-    for (int32_t i = 0; i < g_nav.numNodes; i++) size += (g_nav.trapRegion[i] == region);
+    int32_t const size = g_nav.trapRegionSize[region];
     if (size <= 0)
         return -1;
     uint16_t const avoid = NNF_HAZARD | NNF_TELEPORTER | NNF_DOOR | NNF_ORPHAN | NNF_DEADLY;
@@ -3277,6 +3297,11 @@ int32_t BotNav_RandomTrapNode(int32_t *seed, int32_t region)
 int32_t BotNav_TrapRegion(int32_t node)
 {
     return (g_nav.trapRegion && (unsigned)node < (unsigned)g_nav.numNodes) ? g_nav.trapRegion[node] : -1;
+}
+
+int32_t BotNav_TrapExitFuel(int32_t region)
+{
+    return (g_nav.trapExitFuel && (unsigned)region < (unsigned)g_nav.numTrapRegions) ? g_nav.trapExitFuel[region] : INT32_MAX;
 }
 
 int32_t BotNav_RandomNode(int32_t *seed)
