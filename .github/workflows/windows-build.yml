@@ -22,7 +22,9 @@ permissions:
 
 jobs:
   build:
-    runs-on: windows-latest
+    # windows-2022: Visual Studio 2022 with the v143 toolset the project uses
+    # (windows-latest has a newer Visual Studio without it).
+    runs-on: windows-2022
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -30,7 +32,8 @@ jobs:
       - uses: microsoft/setup-msbuild@v2
 
       - name: Build netduke32 (Release x64)
-        run: msbuild platform/Windows/eduke32.sln /t:netduke32 /p:Configuration=Release /p:Platform=x64 /m /v:minimal /nologo
+        # The project sits in the solution's "Game" folder.
+        run: msbuild platform/Windows/eduke32.sln /t:Game\netduke32 /p:Configuration=Release /p:Platform=x64 /m /v:minimal /nologo
 
       - name: Upload netduke32.exe
         uses: actions/upload-artifact@v4
