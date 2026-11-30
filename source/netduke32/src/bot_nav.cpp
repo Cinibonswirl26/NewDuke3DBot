@@ -302,6 +302,7 @@ typedef struct
 static NavSavedSector_t *navSavedSectors;
 static int32_t           navNumSavedSectors;
 static uint16_t          navSavedPlayerCstat[MAXPLAYERS];
+static vec2_t           *navSavedWalls;  // Every wall's position, once a sliding door moved.
 
 static void Nav_SaveSector(int sect)
 {
@@ -324,8 +325,45 @@ static int32_t Nav_NeighborFloorBelow(int sect, int32_t refz)
     return (n >= 0) ? sector[n].floorz : sector[sect].floorz;
 }
 
+// ST25 subway doors: an SE15 slides the whole sector (its door panel) by
+// yvel/8 steps of 16 units each (ms() in actors.cpp). Slide each one the rest
+// of the way open, in effector-list order as the game moves them, so shared
+// corners end up where the game leaves them.
+static void Nav_OpenSlidingDoors(void)
+{
+    for (int32_t i = headspritestat[STAT_EFFECTOR]; i >= 0; i = nextspritestat[i])
+    {
+        auto const spr = &sprite[i];
+        if (spr->lotag != SE_15_SLIDING_DOOR || (unsigned)spr->sectnum >= (unsigned)numsectors)
+            continue;
+        int const     sect  = spr->sectnum;
+        int32_t const steps = (spr->yvel >> 3) - actor[i].t_data[3];
+        if (steps <= 0)
+            continue;
+        // ang points the way it moves now: open while lotag bit 0x8000 is set,
+        // otherwise the closing way, so open is the opposite.
+        int32_t const ang = (sector[sect].lotag & 0x8000) ? spr->ang : spr->ang + 1024;
+        int32_t const dx  = steps * ((16 * sintable[(ang + 512) & 2047]) >> 14);
+        int32_t const dy  = steps * ((16 * sintable[ang & 2047]) >> 14);
+
+        if (!navSavedWalls)
+        {
+            navSavedWalls = (vec2_t *)Xmalloc(numwalls * sizeof(vec2_t));
+            for (int w = 0; w < numwalls; w++) navSavedWalls[w] = { wall[w].x, wall[w].y };
+        }
+        // Targets first: dragging one corner moves the walls that share it.
+        int const startWall = sector[sect].wallptr, numWalls = sector[sect].wallnum;
+        vec2_t   *target    = (vec2_t *)Xmalloc(numWalls * sizeof(vec2_t));
+        for (int w = 0; w < numWalls; w++) target[w] = { wall[startWall + w].x + dx, wall[startWall + w].y + dy };
+        for (int w = 0; w < numWalls; w++) dragpoint(startWall + w, target[w].x, target[w].y, 0);
+        Xfree(target);
+    }
+}
+
 static void Nav_OpenDoors(void)
 {
+    Nav_OpenSlidingDoors();
+
     navNumSavedSectors = 0;
 
     for (int s = 0; s < numsectors; s++)
@@ -438,6 +476,12 @@ static void Nav_RestoreWorld(void)
 
     DO_FREE_AND_NULL(navSavedSectors);
     navNumSavedSectors = 0;
+
+    if (navSavedWalls)
+    {
+        for (int w = 0; w < numwalls; w++) wall[w].x = navSavedWalls[w].x, wall[w].y = navSavedWalls[w].y;
+        DO_FREE_AND_NULL(navSavedWalls);
+    }
 
     for (int ALL_PLAYERS(i))
     {
