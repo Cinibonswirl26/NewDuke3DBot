@@ -473,7 +473,9 @@ static void Nav_OpenDoors(void)
             continue;
         }
 
-        if (sec->floorz - sec->ceilingz >= NAV_HEADROOM_STAND + (8 << 8))
+        // A swing door's panel is a raised block whatever its height says
+        // (E1L6's double door south of sector 323).
+        if (sec->floorz - sec->ceilingz >= NAV_HEADROOM_STAND + (8 << 8) && lotag != ST_23_SWINGING_DOOR)
             continue;  // Already open.
 
         if (BotNav_IsSEDoor(s))
