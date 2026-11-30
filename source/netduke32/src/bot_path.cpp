@@ -1476,17 +1476,17 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
             {
                 vec2_t const  old   = bp->posRing[((gameTick >> 3) + 3) & 7];  // About 40 ticks ago.
                 int32_t const moved = Path_Dist2D(p->pos.x - old.x, p->pos.y - old.y);
-                int32_t       near  = INT32_MAX, nearP = -1;
+                int32_t       nearDist = INT32_MAX, nearP = -1;
                 for (int32_t ALL_PLAYERS(j))
                     if (j != playerNum && g_player[j].ps->i >= 0 && sprite[g_player[j].ps->i].extra > 0)
                     {
                         int32_t const d = Path_Dist2D(g_player[j].ps->pos.x - p->pos.x, g_player[j].ps->pos.y - p->pos.y);
-                        if (d < near)
-                            near = d, nearP = j;
+                        if (d < nearDist)
+                            nearDist = d, nearP = j;
                     }
                 auto const s = &sector[max<int16_t>(p->cursectnum, 0)];
                 OSD_Printf("STUCKX p%d moved %d gap %d gapago %d near %d(p%d) ctx %d pin %d %d vel %d %d gnd %d slo %d shi %d dz %d lastwp %d partial %d plannedago %d\n",
-                           playerNum, moved, bp->lastGap, gameTick - bp->lastGapTick, near, nearP, bp->dbgPrevCtx | bp->dbgCtx, bp->dbgPrevFvel, bp->dbgPrevSvel,
+                           playerNum, moved, bp->lastGap, gameTick - bp->lastGapTick, nearDist, nearP, bp->dbgPrevCtx | bp->dbgCtx, bp->dbgPrevFvel, bp->dbgPrevSvel,
                            p->vel.x >> 8, p->vel.y >> 8, p->on_ground, s->lotag, s->hitag, (n->pos.z - floorZ) >> 8, lastWaypoint, bp->partial,
                            gameTick - bp->planTick);
                 OSD_Printf("STUCKN p%d nsect %d floorz %d ceilz %d nodez %d\n", playerNum, n->sect, sector[n->sect].floorz, sector[n->sect].ceilingz, n->pos.z);
