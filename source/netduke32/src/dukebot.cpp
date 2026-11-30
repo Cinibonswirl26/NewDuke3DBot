@@ -472,11 +472,14 @@ static int32_t DukeBot_ChoosePatrol(int snum)
     // the chance.
     // A bot where there is no way back to the main area on foot (spawned in a
     // closed-off part, dropped into a pit) patrols the part it is in.
-    // The cached search start only while fresh (same sector, last second).
+    // The cached search start only while fresh, by the same test the planner
+    // uses (same sector, last second, within 48 units and 8 up or down).
     auto const bpth = &botPaths[snum];
+    auto const bps  = g_player[snum].ps;
     int32_t    here = bpth->startNode;
-    if ((unsigned)here >= (unsigned)g_nav.numNodes || bpth->startSect != g_player[snum].ps->cursectnum || gameTick - bpth->startTick >= REALGAMETICSPERSEC)
-        here = BotNav_NearestNode(pos, sprite[g_player[snum].ps->i].sectnum, 512);
+    if ((unsigned)here >= (unsigned)g_nav.numNodes || bpth->startSect != bps->cursectnum || gameTick - bpth->startTick >= REALGAMETICSPERSEC
+        || klabs(bps->pos.x - bpth->startPos.x) + klabs(bps->pos.y - bpth->startPos.y) >= 48 || klabs(bps->pos.z - bpth->startPos.z) >= (8 << 8))
+        here = BotNav_NearestNode(pos, sprite[bps->i].sectnum, 512);
     // Not while jumping or flying (the nearest node may be in the pit below),
     // and not with fuel for the cheapest flight out of this trap.
     auto const    ps       = g_player[snum].ps;

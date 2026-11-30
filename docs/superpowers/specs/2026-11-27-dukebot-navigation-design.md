@@ -388,7 +388,9 @@ Secrets found moves between about 64 and 75 from run to run with the same graph.
 
    Secret targets prefer walkable nodes that are not traps. The sweep is neutral against step 3: rooms 79.9%, stuck events 3.50 per bot-minute, items 8,977.
 
-   Left over: a trapped bot can still aim at enemies it sees outside its region (E4L6, a bot in vent sector 20), which costs failed plans but no stuck time.
+   Left over:
+   - A trapped bot can still aim at enemies it sees outside its region (E4L6, a bot in vent sector 20), which costs failed plans but no stuck time.
+   - A* checks fuel one flight at a time, against what the bot has when it plans, while each flight in the game uses fuel up. On a route with two flights, a bot can land on an inner ledge without the fuel for the second; it then patrols there.
 
 **Sweep** (2 seeds, 41 maps, 8 bots, 5 min):
 
