@@ -672,6 +672,10 @@ static void Nav_TryAddNode(int32_t x, int32_t y, int16_t sect, uint16_t flags)
     vec3_t  pos  = { x, y, getflorzofslope(sect, x, y) - Nav_EyeOffset(sect, false) };
     int16_t psec = sect;
 
+    // A crawlspace lower than standing eye height: probe from just under its
+    // ceiling, or the ceiling reads as a floor.
+    pos.z = max(pos.z, getceilzofslope(sect, x, y) + (4 << 8));
+
     // Same clearances as the pushmove in P_ProcessInput.
     if (pushmove(&pos, &psec, PLAYER_WALLDIST, (4L << 8), PLAYER_STEP_HEIGHT, CLIPMASK0) < 0 || psec != sect)
         return;
