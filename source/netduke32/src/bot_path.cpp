@@ -1763,10 +1763,18 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
     // Underwater, swim towards the waypoint's height.
     if (sector[p->cursectnum].lotag == ST_2_UNDERWATER)
     {
-        int32_t const wantZ = target.z - (24 << 8);
-        if (p->pos.z > wantZ + (16 << 8))
+        int32_t wantZ = target.z - (24 << 8), band = 16 << 8;
+        // A low slot (graph swims those right under the ceiling): hold just
+        // under it, or clipmove keeps us out.
+        if (wp->node >= 0 && !(lastWaypoint && !bp->partial))
+        {
+            auto const n = &g_nav.nodes[wp->node];
+            if (n->pos.z - n->ceilz < (48 << 8))
+                wantZ = n->ceilz + PMINHEIGHT + (2 << 8), band = 2 << 8;
+        }
+        if (p->pos.z > wantZ + band)
             out->bits |= BIT(SK_JUMP);
-        else if (p->pos.z < wantZ - (16 << 8))
+        else if (p->pos.z < wantZ - band)
             out->bits |= BIT(SK_CROUCH);
     }
 }

@@ -916,6 +916,7 @@ static int64_t  navStatMoves, navStatJumps;
 static uint64_t navStatMoveTime, navStatJumpTime;
 
 static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouch, NavMoveInfo_t *info);
+static int32_t navSwimHigh;  // Swim sweeps hug the ceiling (second try).
 // Index of a door sector's saved (shut) heights, or -1.
 static int32_t Nav_SavedIndex(int16_t sect)
 {
@@ -929,6 +930,15 @@ static bool Nav_TestMove(NavNode_t const *a, NavNode_t const *b, bool crouch, Na
 {
     uint64_t const t0 = timerGetPerformanceCounter();
     bool           r  = Nav_TestMoveInner(a, b, crouch, info);
+    if (!r && !crouch && (a->flags & NNF_UNDERWATER) && (b->flags & NNF_UNDERWATER))
+    {
+        // Keep the high depth set for the door re-tests below, so they sweep
+        // the same way as the pass that succeeded.
+        navSwimHigh = 1;
+        r           = Nav_TestMoveInner(a, b, crouch, info);
+        if (!r)
+            navSwimHigh = 0;
+    }
 
     // The sweep brushed an open door's edge without crossing it. A player's
     // radius overlaps the door sector there, so a shut door may still block
@@ -992,6 +1002,7 @@ static bool Nav_TestMove(NavNode_t const *a, NavNode_t const *b, bool crouch, Na
         }
     }
 
+    navSwimHigh = 0;
     navStatMoveTime += timerGetPerformanceCounter() - t0;
     navStatMoves++;
     return r;
@@ -1018,6 +1029,11 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
         // Swimmers can move vertically freely; sweep at the shallower floor.
         pos.z = min(a->pos.z, b->pos.z) - NAV_EYE_SWIM;
         pos.z = max(pos.z, max(a->ceilz, b->ceilz) + (8 << 8));
+        // Retry for low gaps: clipmove only lets us into a sector whose floor
+        // is a step (20 units) below our eye, so in a slot 32 units tall we
+        // must swim right under its ceiling.
+        if (navSwimHigh)
+            pos.z = max(a->ceilz, b->ceilz) + PMINHEIGHT + (2 << 8);
     }
 
     int32_t const dx = b->pos.x - a->pos.x, dy = b->pos.y - a->pos.y;
