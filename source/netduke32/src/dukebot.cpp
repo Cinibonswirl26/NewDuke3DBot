@@ -475,7 +475,8 @@ static int32_t DukeBot_ChoosePatrol(int snum)
     int32_t here = botPaths[snum].startNode;
     if ((unsigned)here >= (unsigned)g_nav.numNodes)
         here = BotNav_NearestNode(pos, sprite[g_player[snum].ps->i].sectnum, 512);
-    int32_t const trapComp = BotNav_IsTrap(here) ? g_nav.nodes[here].component : -1;
+    // (Not while in the air: the nearest node may be in the pit we fly over.)
+    int32_t const trapComp = (g_player[snum].ps->on_ground && BotNav_IsTrap(here)) ? g_nav.nodes[here].component : -1;
 
     int32_t const numSecret = (DukeBot_Exploring(bot) && trapComp < 0) ? g_nav.numSecretNodes : 0;
     bool const    canFly    = g_player[snum].ps->inv_amount[GET_JETPACK] >= NAV_JETPACK_RESERVE + 200;
@@ -485,8 +486,9 @@ static int32_t DukeBot_ChoosePatrol(int snum)
         bool const    jet    = secret && g_nav.secretNeedsJet[k - 16];
         if (jet && !canFly)
             continue;
-        int32_t const node = secret ? g_nav.secretNodes[k - 16] : (trapComp >= 0) ? BotNav_RandomNodeIn(&bot->rand, trapComp) : BotNav_RandomNode(&bot->rand);
-        if (node < 0)
+        int32_t const node = secret ? g_nav.secretNodes[k - 16] : (trapComp >= 0) ? BotNav_RandomNodeIn(&bot->rand, trapComp, true) : BotNav_RandomNode(&bot->rand);
+        // Outside a trap, never aim into one (A* would refuse every plan).
+        if (node < 0 || (trapComp < 0 && BotNav_IsTrap(node)))
             continue;
         auto const    n = &g_nav.nodes[node];
         int32_t const d = ldist(pos, &n->pos);

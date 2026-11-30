@@ -268,7 +268,7 @@ bool BotNav_CanWalkTo(vec3_t const *eyePos, int16_t sect, int32_t to, int32_t *m
 
 // Random node in the main component (for roaming), using the caller's seed.
 int32_t BotNav_RandomNode(int32_t *seed);
-int32_t BotNav_RandomNodeIn(int32_t *seed, int32_t component);  // Same, in any component.
+int32_t BotNav_RandomNodeIn(int32_t *seed, int32_t component, bool trapOnly);  // Same, in any component (only its trap nodes).
 bool    BotNav_IsTrap(int32_t node);
 
 int32_t BotNav_FrameHashKey(int32_t x, int32_t y);

@@ -2681,9 +2681,9 @@ bool BotNav_IsSecretArea(int16_t sect)
 }
 
 // Secret areas and a reachable target node for each (after components).
-// Trap nodes: places from which no path (without flying) leads back to the
-// main component, such as a pit, a one-way drop into a closed room, or a lift
-// stuck in its shaft. A* never enters a trap from outside. Moving sectors
+// Trap nodes: places from which no path on foot (no flights, no locks without
+// a known switch) leads back to a spawn point in the main component, such as
+// a pit, a one-way drop into a closed room, or a lift stuck in its shaft. A* never enters a trap from outside. Moving sectors
 // count as connected: their links are made up at run time.
 static void Nav_ComputeTraps(void)
 {
@@ -2695,8 +2695,10 @@ static void Nav_ComputeTraps(void)
     // Reverse links (CSR), then a backwards flood from the main component.
     int32_t *start = (int32_t *)Xcalloc(n + 1, sizeof(int32_t));
     int32_t *from  = (int32_t *)Xmalloc(max(g_nav.numLinks, 1) * sizeof(int32_t));
+    // On foot: no flights, and no locks we know no switch for.
+    auto walkable = [](NavLink_t const *l) { return l->type != NL_JETPACK && !((l->flags & NLF_LOCKED) && BotNav_UnlockSwitch(l->sect) < 0); };
     for (int32_t l = 0; l < g_nav.numLinks; l++)
-        if (g_nav.links[l].type != NL_JETPACK)
+        if (walkable(&g_nav.links[l]))
             start[g_nav.links[l].to + 1]++;
     for (int32_t i = 0; i < n; i++) start[i + 1] += start[i];
     int32_t *fill = (int32_t *)Xmalloc((n + 1) * sizeof(int32_t));
@@ -2705,16 +2707,29 @@ static void Nav_ComputeTraps(void)
     {
         auto const nd = &g_nav.nodes[i];
         for (int32_t l = nd->firstLink, le = l + nd->numLinks; l < le; l++)
-            if (g_nav.links[l].type != NL_JETPACK)
+            if (walkable(&g_nav.links[l]))
                 from[fill[g_nav.links[l].to]++] = i;
     }
     uint8_t *reach = g_nav.nodeTrap;  // Filled with "reaches main", inverted below.
     Bmemset(reach, 0, n);
     int32_t *queue = (int32_t *)Xmalloc(n * sizeof(int32_t));
     int32_t  head = 0, tail = 0;
+    // Seeds: the spawn points in the main component (a pit whose only way out
+    // is a jetpack flight is in the main component, but cannot walk back to
+    // a spawn), and moving-sector nodes. With no spawn there, the whole main
+    // component.
+    for (int32_t i = 0; i < g_numPlayerSprites; i++)
+    {
+        vec3_t        pos  = g_playerSpawnPoints[i].pos;
+        int32_t const node = BotNav_NearestNode(&pos, g_playerSpawnPoints[i].sectnum, 512);
+        if (node >= 0 && !reach[node] && g_nav.nodes[node].component == g_nav.mainComponent)
+            reach[node] = 1, queue[tail++] = node;
+    }
+    bool const noSpawn = (tail == 0);
     for (int32_t i = 0; i < n; i++)
-        if (g_nav.nodes[i].component == g_nav.mainComponent || BotNav_NodeFrame(i) >= 0)
-            reach[i] = 1, queue[tail++] = i;
+        if ((noSpawn && g_nav.nodes[i].component == g_nav.mainComponent) || BotNav_NodeFrame(i) >= 0)
+            if (!reach[i])
+                reach[i] = 1, queue[tail++] = i;
     while (head < tail)
     {
         int32_t const v = queue[head++];
@@ -2886,8 +2901,8 @@ static int32_t navWhyQueue[16][4], navWhyQueued;  // a, b, lift level, node mode
 
 static void Nav_SetAllLifts(int32_t level);
 
-// Sweep one node pair both ways, verbosely (offline only: opens doors and
-// lifts for a moment, then restores them).
+// Sweep one node pair from a to b, verbosely, and try a jump (offline only:
+// opens doors and lifts for a moment, then restores them).
 static void Nav_WhyPair(int32_t ai, int32_t bi)
 {
     if ((unsigned)ai >= (unsigned)g_nav.numNodes || (unsigned)bi >= (unsigned)g_nav.numNodes)
@@ -3078,8 +3093,8 @@ void BotNav_BuildForMap(void)
 
     Nav_ComputeComponents();
     Nav_IndexFrames();
-    Nav_ComputeTraps();
     Nav_IndexPuzzles();
+    Nav_ComputeTraps();  // After the puzzles: locks without a known switch are no way out.
     Nav_IndexSecrets();
     Nav_IndexBreakTriggers();
     {
@@ -3181,12 +3196,13 @@ bool BotNav_CanWalkTo(vec3_t const *eyePos, int16_t sect, int32_t to, int32_t *m
 
 // A random node of any component (a bot stuck outside the main one patrols
 // where it is), avoiding the same places as BotNav_RandomNode.
-int32_t BotNav_RandomNodeIn(int32_t *seed, int32_t component)
+int32_t BotNav_RandomNodeIn(int32_t *seed, int32_t component, bool trapOnly)
 {
     if (!g_nav.built)
         return -1;
     int32_t size = 0;
-    for (int32_t i = 0; i < g_nav.numNodes; i++) size += (g_nav.nodes[i].component == component);
+    auto inSet = [&](int32_t i) { return g_nav.nodes[i].component == component && (!trapOnly || BotNav_IsTrap(i)); };
+    for (int32_t i = 0; i < g_nav.numNodes; i++) size += inSet(i);
     if (size <= 0)
         return -1;
     uint16_t const avoid = NNF_HAZARD | NNF_TELEPORTER | NNF_DOOR | NNF_ORPHAN | NNF_DEADLY;
@@ -3194,7 +3210,7 @@ int32_t BotNav_RandomNodeIn(int32_t *seed, int32_t component)
     {
         int32_t k = (int32_t)((uint32_t)seed_krand(seed) % (uint32_t)size);
         for (int32_t i = 0; i < g_nav.numNodes; i++)
-            if (g_nav.nodes[i].component == component && k-- == 0)
+            if (inSet(i) && k-- == 0)
             {
                 if (!(g_nav.nodes[i].flags & avoid))
                     return i;
@@ -3221,7 +3237,7 @@ int32_t BotNav_RandomNode(int32_t *seed)
                 // Not inside trains: they are only reachable while docked.
                 int32_t const f     = BotNav_NodeFrame(i);
                 bool const    train = f >= 0 && sprite[g_nav.frames[f].sprite].lotag != SE_0_ROTATING_SECTOR;
-                if (!(g_nav.nodes[i].flags & avoid) && !train)
+                if (!(g_nav.nodes[i].flags & avoid) && !train && !BotNav_IsTrap(i))
                     return i;
                 break;
             }

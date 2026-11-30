@@ -372,6 +372,14 @@ Secrets found moves between about 64 and 75 from run to run with the same graph.
 **Changes.**
 1. **Bridging improvements.** Bridging now also runs with lifts at their activated height. As well as the three closest node pairs, it tries nodes on either side of points spread along each opening, every 512 units. A long strip's closest pairs all sit in a corner, where the end wall blocks the way.
 2. **Trap avoidance.** A* never takes a link from a non-trap node into a trap node, so bots no longer walk into pits or dead-end regions they can't leave. A bot that is already in a trap (it spawned there, or a moving map piece left it there) patrols its own region instead of failing a plan every tick.
+3. **Review refinement.** Trap nodes are now those that cannot walk back to a spawn point in the main component:
+   - no jetpack flights count (an open pit joins the main component only through its jetpack link);
+   - no locks without a known switch count.
+
+   Patrols outside traps skip trap targets. A trapped bot patrols its region's trap nodes only, and only while it is on the ground. Against step 2 (2 seeds):
+   - rooms visited 79.3% → 80.2%, coverage 54.6% → 55.4%;
+   - failed goals 9,537 → 8,658, secret pickups 719 → 766;
+   - stuck events 3.37 → 3.53 per bot-minute, items picked 9,158 → 8,986 (more of the map gets explored).
 
 **Sweep** (2 seeds, 41 maps, 8 bots, 5 min):
 
