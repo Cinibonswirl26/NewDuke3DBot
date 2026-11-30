@@ -184,6 +184,16 @@ void BotNav_FallModel(int32_t dropZ, int32_t *ticks, int32_t *damage)
         *damage = 0;
 }
 
+// Force fields (see Nav_IndexForceFields).
+struct NavField_t
+{
+    int16_t  wall, sect;
+    uint16_t cstat, cstatNext;  // As they were before the build turned the field off.
+};
+static NavField_t *navFields;
+static int32_t     navNumFields;
+static bool        navFieldsOpen;
+
 // ---- Graph storage --------------------------------------------------------
 
 void BotNav_Free(void)
@@ -192,6 +202,9 @@ void BotNav_Free(void)
     DO_FREE_AND_NULL(g_nav.sectUnlockSwitch);
     DO_FREE_AND_NULL(g_nav.sectRemote);
     DO_FREE_AND_NULL(g_nav.sectRemoteLotag);
+    DO_FREE_AND_NULL(g_nav.sectField);
+    DO_FREE_AND_NULL(navFields);
+    navNumFields = 0;
     DO_FREE_AND_NULL(g_nav.sectSEDoor);
     DO_FREE_AND_NULL(g_nav.sectSecretArea);
     DO_FREE_AND_NULL(g_nav.sectBreakTag);
@@ -448,9 +461,70 @@ static void Nav_OpenWallDoors(void)
     Xfree(before);
 }
 
+// ---- Force fields -----------------------------------------------------------
+// W_FORCEFIELD walls with a lotag block until a switch with that lotag turns
+// them off (G_OperateForceFields toggles them; shooting the switch counts
+// too). The build turns them off; links that need one off are given its
+// sector as a remote door with that lotag.
+
+static bool Nav_IsFieldWall(int32_t w)
+{
+    auto const wal = &wall[w];
+    return wal->overpicnum >= W_FORCEFIELD && wal->overpicnum <= W_FORCEFIELD + 2 && wal->lotag != 0 && wal->nextwall >= 0
+           && (wal->cstat & CSTAT_WALL_BLOCK);
+}
+
+static void Nav_IndexForceFields(void)
+{
+    g_nav.sectField = (int16_t *)Xmalloc(numsectors * sizeof(int16_t));
+    for (int32_t i = 0; i < numsectors; i++) g_nav.sectField[i] = -1;
+    DO_FREE_AND_NULL(navFields);
+    navNumFields = 0;
+    navFields    = (NavField_t *)Xmalloc(max((int32_t)numwalls, 1) * sizeof(NavField_t));
+
+    for (int32_t w = 0; w < numwalls; w++)
+    {
+        // One entry per two-sided field: the lower wall index of the pair.
+        if (!Nav_IsFieldWall(w) || (wall[w].nextwall < w && Nav_IsFieldWall(wall[w].nextwall)))
+            continue;
+        // A field inside a door sector would hide the door's own lock: leave
+        // those as they are (blocking).
+        int32_t const sect = sectorofwall(w);
+        if ((unsigned)sect >= (unsigned)numsectors || g_nav.sectField[sect] >= 0 || Nav_IsDoorSector(sect) || (sector[sect].lotag & 16384))
+            continue;
+        g_nav.sectField[sect]        = (int16_t)w;
+        navFields[navNumFields].wall = (int16_t)w;
+        navFields[navNumFields].sect = (int16_t)sect;
+        navNumFields++;
+    }
+}
+
+static void Nav_SetFields(bool open)
+{
+    for (int32_t f = 0; f < navNumFields; f++)
+    {
+        auto const    fd = &navFields[f];
+        int32_t const nw = wall[fd->wall].nextwall;
+        if (open)
+        {
+            fd->cstat = wall[fd->wall].cstat, fd->cstatNext = wall[nw].cstat;
+            wall[fd->wall].cstat = wall[nw].cstat = 0;
+        }
+        else
+            wall[fd->wall].cstat = fd->cstat, wall[nw].cstat = fd->cstatNext;
+    }
+    navFieldsOpen = open;
+}
+
+int16_t BotNav_FieldWall(int16_t sect)
+{
+    return (g_nav.sectField && (unsigned)sect < (unsigned)numsectors) ? g_nav.sectField[sect] : -1;
+}
+
 static void Nav_OpenDoors(void)
 {
     Nav_OpenWallDoors();
+    Nav_SetFields(true);
 
     navNumSavedSectors = 0;
 
@@ -575,6 +649,9 @@ static void Nav_RestoreWorld(void)
     DO_FREE_AND_NULL(navMovedWalls);
     DO_FREE_AND_NULL(navWallDoors);
     navNumMovedWalls = navNumWallDoors = 0;
+
+    if (navFieldsOpen)
+        Nav_SetFields(false);
 
     for (int ALL_PLAYERS(i))
     {
@@ -1005,6 +1082,30 @@ static bool Nav_TestMove(NavNode_t const *a, NavNode_t const *b, bool crouch, Na
             Xfree(now);
             if (!shutOk)
                 info->doorSect = door->sect;
+        }
+    }
+
+    // Force fields: near one, test again with it on; if that fails, the link
+    // needs it off.
+    if (r && info->doorSect < 0 && info->breakSect < 0 && navFieldsOpen)
+    {
+        int32_t const pad = 256;
+        int32_t const x0 = min(a->pos.x, b->pos.x) - pad, x1 = max(a->pos.x, b->pos.x) + pad;
+        int32_t const y0 = min(a->pos.y, b->pos.y) - pad, y1 = max(a->pos.y, b->pos.y) + pad;
+        for (int32_t f = 0; f < navNumFields && info->doorSect < 0; f++)
+        {
+            auto const    fd = &navFields[f];
+            auto const    w1 = &wall[fd->wall], w2 = &wall[w1->point2];
+            int32_t const wx0 = min(w1->x, w2->x), wx1 = max(w1->x, w2->x), wy0 = min(w1->y, w2->y), wy1 = max(w1->y, w2->y);
+            if (wx1 < x0 || wx0 > x1 || wy1 < y0 || wy0 > y1)
+                continue;
+            int32_t const nw = w1->nextwall;
+            wall[fd->wall].cstat = fd->cstat, wall[nw].cstat = fd->cstatNext;
+            NavMoveInfo_t shutInfo;
+            bool const    shutOk = Nav_TestMoveInner(a, b, crouch, &shutInfo);
+            wall[fd->wall].cstat = wall[nw].cstat = 0;
+            if (!shutOk)
+                info->doorSect = fd->sect;
         }
     }
 
@@ -2545,6 +2646,23 @@ static void Nav_IndexPuzzles(void)
         }
         g_nav.sectUnlockSwitch[sect] = (int16_t)best;
     }
+
+    // Force fields: the closest switch with the field's lotag.
+    for (int32_t f = 0; f < navNumFields; f++)
+    {
+        auto const    w1 = &wall[navFields[f].wall], w2 = &wall[w1->point2];
+        int32_t const mx = (w1->x + w2->x) >> 1, my = (w1->y + w2->y) >> 1;
+        int32_t       best = -1, bestD = INT32_MAX;
+        for (int32_t i = 0; i < g_nav.numSwitches; i++)
+        {
+            if (g_nav.switches[i].lotag != w1->lotag || g_nav.switches[i].keyBit)
+                continue;
+            int32_t const d = Nav_Dist2D(g_nav.switches[i].pos.x - mx, g_nav.switches[i].pos.y - my);
+            if (d < bestD)
+                bestD = d, best = i;
+        }
+        g_nav.sectUnlockSwitch[navFields[f].sect] = (int16_t)best;
+    }
 }
 
 // A locked link is only worth planning through from where a switch that
@@ -2683,6 +2801,12 @@ static void Nav_MarkRemoteDoors(void)
                 g_nav.sectRemoteLotag[sect] = sprite[i].lotag;
                 break;
             }
+    }
+
+    for (int32_t f = 0; f < navNumFields; f++)
+    {
+        g_nav.sectRemote[navFields[f].sect]      = 1;
+        g_nav.sectRemoteLotag[navFields[f].sect] = wall[navFields[f].wall].lotag;
     }
 }
 
@@ -3502,6 +3626,7 @@ void BotNav_BuildForMap(void)
 
     Nav_ComputeLifts();
     Nav_MarkSEDoors();
+    Nav_IndexForceFields();
     Nav_MarkBreakables();
     Nav_HidePlayers();
 
