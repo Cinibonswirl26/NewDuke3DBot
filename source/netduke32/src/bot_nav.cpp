@@ -2696,32 +2696,71 @@ static void Nav_ComputeTraps(void)
     if (n <= 0)
         return;
 
-    // Reverse links (CSR), then a backwards flood from the main component.
-    int32_t *start = (int32_t *)Xcalloc(n + 1, sizeof(int32_t));
-    int32_t *from  = (int32_t *)Xmalloc(max(g_nav.numLinks, 1) * sizeof(int32_t));
-    // On foot: no flights, and no locks we know no switch for.
+    // Walkable edges (CSR both ways): stored links on foot (no flights, no
+    // locks we know no switch for), plus, for rotating sectors (SE0), every
+    // pairing of their boundary nodes with the fixed nodes they meet as they
+    // turn (the links A* makes up at run time join exactly these).
     auto walkable = [](NavLink_t const *l) { return l->type != NL_JETPACK && !((l->flags & NLF_LOCKED) && BotNav_UnlockSwitch(l->sect) < 0); };
-    for (int32_t l = 0; l < g_nav.numLinks; l++)
-        if (walkable(&g_nav.links[l]))
-            start[g_nav.links[l].to + 1]++;
-    for (int32_t i = 0; i < n; i++) start[i + 1] += start[i];
-    int32_t *fill = (int32_t *)Xmalloc((n + 1) * sizeof(int32_t));
-    Bmemcpy(fill, start, (n + 1) * sizeof(int32_t));
+    int32_t numExtra = 0;
+    for (int32_t fi = 0; fi < g_nav.numFrames; fi++)
+    {
+        auto const f = &g_nav.frames[fi];
+        if (sprite[f->sprite].lotag != SE_0_ROTATING_SECTOR)
+            continue;
+        int32_t in = 0, out = 0;
+        for (int32_t k = 0; k < f->numInner; k++) in += (g_nav.sectFrame[g_nav.nodes[f->inner[k]].sect] == fi);
+        for (int32_t k = 0; k < f->numOuter; k++) out += (g_nav.sectFrame[g_nav.nodes[f->outer[k]].sect] != fi);
+        numExtra += 2 * in * out;
+    }
+    int32_t const maxEdges = g_nav.numLinks + numExtra;
+    int32_t      *eFrom = (int32_t *)Xmalloc(max(maxEdges, 1) * sizeof(int32_t));
+    int32_t      *eTo   = (int32_t *)Xmalloc(max(maxEdges, 1) * sizeof(int32_t));
+    int32_t       ne    = 0;
     for (int32_t i = 0; i < n; i++)
     {
         auto const nd = &g_nav.nodes[i];
         for (int32_t l = nd->firstLink, le = l + nd->numLinks; l < le; l++)
             if (walkable(&g_nav.links[l]))
-                from[fill[g_nav.links[l].to]++] = i;
+                eFrom[ne] = i, eTo[ne] = g_nav.links[l].to, ne++;
     }
+    for (int32_t fi = 0; fi < g_nav.numFrames; fi++)
+    {
+        auto const f = &g_nav.frames[fi];
+        if (sprite[f->sprite].lotag != SE_0_ROTATING_SECTOR)
+            continue;
+        for (int32_t a = 0; a < f->numInner; a++)
+        {
+            int32_t const i = f->inner[a];
+            if (g_nav.sectFrame[g_nav.nodes[i].sect] != fi)
+                continue;
+            for (int32_t b = 0; b < f->numOuter; b++)
+            {
+                int32_t const o = f->outer[b];
+                if (g_nav.sectFrame[g_nav.nodes[o].sect] == fi)
+                    continue;
+                eFrom[ne] = i, eTo[ne] = o, ne++;
+                eFrom[ne] = o, eTo[ne] = i, ne++;
+            }
+        }
+    }
+    int32_t *fstart = (int32_t *)Xcalloc(n + 1, sizeof(int32_t)), *fto = (int32_t *)Xmalloc(max(ne, 1) * sizeof(int32_t));
+    int32_t *start  = (int32_t *)Xcalloc(n + 1, sizeof(int32_t)), *from = (int32_t *)Xmalloc(max(ne, 1) * sizeof(int32_t));
+    for (int32_t e = 0; e < ne; e++) fstart[eFrom[e] + 1]++, start[eTo[e] + 1]++;
+    for (int32_t i = 0; i < n; i++) fstart[i + 1] += fstart[i], start[i + 1] += start[i];
+    int32_t *ffill = (int32_t *)Xmalloc((n + 1) * sizeof(int32_t)), *fill = (int32_t *)Xmalloc((n + 1) * sizeof(int32_t));
+    Bmemcpy(ffill, fstart, (n + 1) * sizeof(int32_t));
+    Bmemcpy(fill, start, (n + 1) * sizeof(int32_t));
+    for (int32_t e = 0; e < ne; e++) fto[ffill[eFrom[e]]++] = eTo[e], from[fill[eTo[e]]++] = eFrom[e];
+    Xfree(eFrom), Xfree(eTo), Xfree(ffill), Xfree(fill);
+
     uint8_t *reach = g_nav.nodeTrap;  // Filled with "reaches main", inverted below.
     Bmemset(reach, 0, n);
     int32_t *queue = (int32_t *)Xmalloc(n * sizeof(int32_t));
     int32_t  head = 0, tail = 0;
     // Seeds: the spawn points in the main component (a pit whose only way out
     // is a jetpack flight is in the main component, but cannot walk back to
-    // a spawn), and moving-sector nodes. With no spawn there, the whole main
-    // component.
+    // a spawn), and the nodes of trains, which may stop next to any doorway.
+    // With no spawn there, the whole main component.
     for (int32_t i = 0; i < g_numPlayerSprites; i++)
     {
         vec3_t        pos  = g_playerSpawnPoints[i].pos;
@@ -2731,9 +2770,12 @@ static void Nav_ComputeTraps(void)
     }
     bool const noSpawn = (tail == 0);
     for (int32_t i = 0; i < n; i++)
-        if ((noSpawn && g_nav.nodes[i].component == g_nav.mainComponent) || BotNav_NodeFrame(i) >= 0)
-            if (!reach[i])
-                reach[i] = 1, queue[tail++] = i;
+    {
+        int32_t const fi    = BotNav_NodeFrame(i);
+        bool const    train = fi >= 0 && sprite[g_nav.frames[fi].sprite].lotag != SE_0_ROTATING_SECTOR;
+        if (((noSpawn && g_nav.nodes[i].component == g_nav.mainComponent) || train) && !reach[i])
+            reach[i] = 1, queue[tail++] = i;
+    }
     while (head < tail)
     {
         int32_t const v = queue[head++];
@@ -2744,15 +2786,15 @@ static void Nav_ComputeTraps(void)
     int32_t traps = 0;
     for (int32_t i = 0; i < n; i++) reach[i] = !reach[i], traps += reach[i];
 
-    // Trap regions: the strongly connected parts of the trap nodes over
-    // walkable links (every spot of a region can be walked to from every
+    // Trap regions: the strongly connected parts of the trap nodes over the
+    // walkable edges (every spot of a region can be walked to from every
     // other), so a trapped bot patrols only where it can get to.
     g_nav.trapRegion = (int32_t *)Xmalloc(n * sizeof(int32_t));
     for (int32_t i = 0; i < n; i++) g_nav.trapRegion[i] = -1;
-    int32_t  regions = 0;
-    int32_t *order   = (int32_t *)Xmalloc(n * sizeof(int32_t));
-    int32_t *edgeIdx = (int32_t *)Xmalloc(n * sizeof(int32_t));
-    uint8_t *visited = (uint8_t *)Xcalloc(n, 1);
+    int32_t  regions  = 0;
+    int32_t *order    = (int32_t *)Xmalloc(n * sizeof(int32_t));
+    int32_t *edgeIdx  = (int32_t *)Xmalloc(n * sizeof(int32_t));
+    uint8_t *visited  = (uint8_t *)Xcalloc(n, 1);
     int32_t  numOrder = 0;
     // Pass 1: post-order of an iterative DFS over trap nodes (queue as stack).
     for (int32_t root = 0; root < n; root++)
@@ -2762,23 +2804,21 @@ static void Nav_ComputeTraps(void)
         int32_t sp    = 0;
         queue[sp++]   = root;
         visited[root] = 1;
-        edgeIdx[root] = 0;
+        edgeIdx[root] = fstart[root];
         while (sp > 0)
         {
             int32_t const cur = queue[sp - 1];
-            auto const    nd  = &g_nav.nodes[cur];
-            if (edgeIdx[cur] < nd->numLinks)
+            if (edgeIdx[cur] < fstart[cur + 1])
             {
-                auto const    l  = &g_nav.links[nd->firstLink + edgeIdx[cur]++];
-                int32_t const to = l->to;
-                if (reach[to] && !visited[to] && walkable(l))
-                    visited[to] = 1, edgeIdx[to] = 0, queue[sp++] = to;
+                int32_t const to = fto[edgeIdx[cur]++];
+                if (reach[to] && !visited[to])
+                    visited[to] = 1, edgeIdx[to] = fstart[to], queue[sp++] = to;
             }
             else
                 order[numOrder++] = cur, sp--;
         }
     }
-    // Pass 2: flood the reversed walkable links in reverse post-order.
+    // Pass 2: flood the reversed edges in reverse post-order.
     for (int32_t k = numOrder - 1; k >= 0; k--)
     {
         int32_t const root = order[k];
@@ -2798,15 +2838,15 @@ static void Nav_ComputeTraps(void)
     }
     Xfree(order), Xfree(edgeIdx), Xfree(visited);
 
-    // Per region: its size, and the cheapest jetpack flight out of it (fuel;
-    // INT32_MAX: none, e.g. a roofed pit).
+    // Per region: its size, and the fuel of the cheapest way out by jetpack
+    // (INT32_MAX: none, e.g. a roofed pit). A flight straight out of the
+    // traps; then routes through other trap regions (a hop to an inner ledge,
+    // a drop into a lower pit): a route costs its dearest flight, as A*
+    // checks fuel per flight.
     g_nav.numTrapRegions = regions;
     g_nav.trapRegionSize = (int32_t *)Xcalloc(max(regions, 1), sizeof(int32_t));
     g_nav.trapExitFuel   = (int32_t *)Xmalloc(max(regions, 1) * sizeof(int32_t));
     for (int32_t r = 0; r < regions; r++) g_nav.trapExitFuel[r] = INT32_MAX;
-    // A flight straight out of the traps; then routes through other trap
-    // regions (a hop to an inner ledge, a drop into a lower pit): a route
-    // costs its dearest flight, as A* checks fuel per flight.
     for (int32_t i = 0; i < n; i++)
     {
         int32_t const r = g_nav.trapRegion[i];
@@ -2826,29 +2866,25 @@ static void Nav_ComputeTraps(void)
             int32_t const r = g_nav.trapRegion[i];
             if (r < 0)
                 continue;
-            auto const nd = &g_nav.nodes[i];
-            for (int32_t l = nd->firstLink, le = l + nd->numLinks; l < le; l++)
-            {
-                auto const    link = &g_nav.links[l];
-                int32_t const q    = g_nav.trapRegion[link->to];
+            auto relax = [&](int32_t to, int32_t hop) {
+                int32_t const q = g_nav.trapRegion[to];
                 if (q < 0 || q == r || g_nav.trapExitFuel[q] == INT32_MAX)
-                    continue;
-                int32_t hop;
-                if (link->type == NL_JETPACK)
-                    hop = link->damage;
-                else if (walkable(link))
-                    hop = 0;
-                else
-                    continue;
+                    return;
                 int32_t const via = max(hop, g_nav.trapExitFuel[q]);
                 if (via < g_nav.trapExitFuel[r])
                     g_nav.trapExitFuel[r] = via, changed = true;
-            }
+            };
+            auto const nd = &g_nav.nodes[i];
+            for (int32_t l = nd->firstLink, le = l + nd->numLinks; l < le; l++)  // Flights.
+                if (g_nav.links[l].type == NL_JETPACK)
+                    relax(g_nav.links[l].to, g_nav.links[l].damage);
+            for (int32_t e = fstart[i]; e < fstart[i + 1]; e++)  // On foot.
+                relax(fto[e], 0);
         }
         if (!changed)
             break;
     }
-    Xfree(queue), Xfree(fill), Xfree(from), Xfree(start);
+    Xfree(queue), Xfree(fstart), Xfree(fto), Xfree(start), Xfree(from);
     LOG_F(INFO, "BotNav: %d trap nodes in %d regions (no way back to the main component on foot)", traps, regions);
 }
 
@@ -3453,7 +3489,9 @@ static void Nav_Dump(char const *fileName)
     for (int32_t i = 0; i < g_nav.numNodes; i++)
     {
         auto const n = &g_nav.nodes[i];
-        fprintf(f, "N %d %d %d %d %d %d %d %d\n", i, n->pos.x, n->pos.y, n->pos.z, n->sect, n->flags, n->component == g_nav.mainComponent ? 0 : 1, n->component);
+        // ... trap region (-1: none) and moving sector (-1: none) last.
+        fprintf(f, "N %d %d %d %d %d %d %d %d %d %d\n", i, n->pos.x, n->pos.y, n->pos.z, n->sect, n->flags, n->component == g_nav.mainComponent ? 0 : 1, n->component,
+                BotNav_TrapRegion(i), BotNav_NodeFrame(i));
     }
     for (int32_t i = 0; i < g_nav.numNodes; i++)
     {
@@ -3461,6 +3499,9 @@ static void Nav_Dump(char const *fileName)
         for (int32_t l = n->firstLink, le = l + n->numLinks; l < le; l++)
             fprintf(f, "L %d %d %d %d %d\n", i, g_nav.links[l].to, g_nav.links[l].type, g_nav.links[l].flags, g_nav.links[l].cost);
     }
+    // Moving sectors: index, effector sprite, sector, effector lotag.
+    for (int32_t i = 0; i < g_nav.numFrames; i++)
+        fprintf(f, "F %d %d %d %d\n", i, g_nav.frames[i].sprite, g_nav.frames[i].sect, (int)sprite[g_nav.frames[i].sprite].lotag);
     for (int32_t i = 0; i < g_numPlayerSprites; i++)
         fprintf(f, "P %d %d %d %d\n", g_playerSpawnPoints[i].pos.x, g_playerSpawnPoints[i].pos.y, g_playerSpawnPoints[i].pos.z, g_playerSpawnPoints[i].sectnum);
     for (int32_t s = 0; s < MAXSPRITES; s++)

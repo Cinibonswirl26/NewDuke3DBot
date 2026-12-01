@@ -7,7 +7,9 @@
 # Env: DUKE3D_GRP (required), JOBS (default: nproc), BOT_DEBUG (default 1),
 #      LOGOUT (default tools/bottest/logs), SEED (bot_seed, default 0),
 #      SEEDS (e.g. "1 2 3": one sweep per seed into $LOGOUT-s<N>; average them
-#      with summarize.py or compare.py, which take several folders).
+#      with summarize.py or compare.py, which take several folders),
+#      DUMP=1 (also keep each map's bot_nav_dump as $LOGOUT/<map>.nav, for
+#      splits.py and navquery.py).
 # Output: $LOGOUT/<map>.log and $LOGOUT/<map>.json.
 set -euo pipefail
 
@@ -48,10 +50,12 @@ run_map() {
         echo "bot_turbo 16"
         echo "bot_debug ${BOT_DEBUG:-1}"
         echo "bot_seed ${SEED:-0}"
+        if [[ -n "${DUMP:-}" ]]; then echo "bot_nav_dump"; fi
         echo "bot_navtest $ticks $name.json"
     } > "$dir/autoexec.cfg"
     BOTRUN_DIR="$dir" "$repo/tools/bottest/run.sh" --timeout 900 -- "-q$bots" -a "-v$v" "-l$l" > /dev/null 2>&1 || true
     cp -f "$dir/netduke32.log" "$out/$name.log" 2>/dev/null || cp -f "$dir/stdout.log" "$out/$name.log" 2>/dev/null || true
+    if [[ -n "${DUMP:-}" && -f "$dir/navdump.txt" ]]; then mv -f "$dir/navdump.txt" "$out/$name.nav"; fi
     if [[ -f "$dir/$name.json" ]]; then
         mv -f "$dir/$name.json" "$out/$name.json"
     else

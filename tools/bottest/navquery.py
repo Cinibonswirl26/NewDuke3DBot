@@ -55,7 +55,8 @@ class Dump:
             elif t == "W":
                 self.walls.append(v)  # x1 y1 x2 y2 red sect next cstat
             elif t == "N":
-                self.nodes[v[0]] = dict(x=v[1], y=v[2], z=v[3], sect=v[4], flags=v[5], comp=v[7])
+                self.nodes[v[0]] = dict(x=v[1], y=v[2], z=v[3], sect=v[4], flags=v[5], comp=v[7],
+                                        trap=v[8] if len(v) > 8 else -1, frame=v[9] if len(v) > 9 else -1)
             elif t == "L":
                 l = dict(frm=v[0], to=v[1], type=v[2], flags=v[3], cost=v[4])
                 self.out[v[0]].append(l)

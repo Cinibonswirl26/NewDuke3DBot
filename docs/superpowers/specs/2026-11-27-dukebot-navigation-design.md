@@ -408,3 +408,22 @@ Secrets found moves between about 64 and 75 from run to run with the same graph.
 Stranded time barely drops: bots now stay out of traps, but many spawn in regions that the graph cuts off.
 
 **Next.** Join the split regions. `navquery.py split` lists the borders per map. The next causes to check are doors and lifts between regions, node-less connectors, trains, and puzzles. Ask the user about puzzle areas. A station area reachable only by train still counts as a trap; it would need the trains' docking positions to count as connected.
+
+### Split census and moving sectors (2026-12-01)
+
+**Census.** `logsweep.sh DUMP=1` keeps each map's nav dump (it now also carries each node's trap region and moving sector). `tools/bottest/splits.py <dir> <GRP>` lists every component outside the main one that has a spawn or at least 200 nodes, with its links to and from the main component. It labels each region from the map data: platform, underwater, puzzle, lift, door, jetpack, high. "Puzzle" is noisy: activators and touchplates sit on most borders.
+
+76 of 329 spawn points are outside the main component. The largest regions holding spawns are:
+- fully cut off (no links either way): E4L6 (5,088 nodes, 3 spawns), E4L8 (4,218, 3), E3L3 (3,432, 3), E4L4 (16,673, 2), E1L3 (10,911, 1);
+- reachable from the main area with no way back: E4L7 (8,066 nodes, 3 spawns, 470 links in);
+- able to reach the main area but not be reached from it: E1L1 (10,214 nodes, 2 spawns, 35 links out), E2L7 (3,340, 2), E1L6, E4L11.
+
+**Moving sectors in the trap rule.** Every moving-sector node used to count as connected, so a region with a rotating platform was never a trap. E2L2's island was one: 753 failed plans in one seed.
+- A rotating sector (SE0) only ever links at run time to its "outer" nodes, the fixed nodes it was linked to at build time. The trap pass now gets edges both ways between its boundary nodes and those outer nodes.
+- Only trains stay as seeds, because they can stop next to any doorway.
+
+Sweep (2 seeds) against the previous commit:
+- stranded plan failures 1,270 → 475;
+- failed goals 7,768 → 7,160;
+- rooms visited 79.6% → 80.4%, items 8,974 → 9,048;
+- stranded seconds 10.5 → 11.7 per bot-minute. This is a measurement correction: islands like E2L2's now count.
