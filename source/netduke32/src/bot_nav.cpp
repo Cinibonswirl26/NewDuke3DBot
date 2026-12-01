@@ -2684,11 +2684,10 @@ bool BotNav_IsSecretArea(int16_t sect)
     return g_nav.sectSecretArea && (unsigned)sect < (unsigned)numsectors && g_nav.sectSecretArea[sect];
 }
 
-// Secret areas and a reachable target node for each (after components).
 // Trap nodes: places from which no path on foot (no flights, no locks without
 // a known switch) leads back to a spawn point in the main component, such as
-// a pit, a one-way drop into a closed room, or a lift stuck in its shaft. A* never enters a trap from outside. Moving sectors
-// count as connected: their links are made up at run time.
+// a pit, a one-way drop into a closed room, or a lift stuck in its shaft. A* never enters a trap from outside. Rotating
+// sectors are joined to the fixed nodes they meet as they turn; trains count as connected.
 static void Nav_ComputeTraps(void)
 {
     int32_t const n = g_nav.numNodes;
@@ -2701,16 +2700,36 @@ static void Nav_ComputeTraps(void)
     // pairing of their boundary nodes with the fixed nodes they meet as they
     // turn (the links A* makes up at run time join exactly these).
     auto walkable = [](NavLink_t const *l) { return l->type != NL_JETPACK && !((l->flags & NLF_LOCKED) && BotNav_UnlockSwitch(l->sect) < 0); };
+    // A pair counts only if the run-time links could join it: heights within
+    // 20 units (as BotNav_ForEachFramePartnerIn checks), and distances from
+    // the pivot within the link reach of each other (turning keeps them).
+    auto pivotOf = [](NavFrame_t const *f, int32_t *px, int32_t *py) {
+        int32_t const o = sprite[f->sprite].owner;
+        if ((unsigned)o < MAXSPRITES && sprite[o].statnum == STAT_EFFECTOR && sprite[o].lotag == SE_1_PIVOT)
+            *px = sprite[o].x, *py = sprite[o].y;
+        else
+            *px = f->cx, *py = f->cy;
+    };
+    auto framePair = [&](NavFrame_t const *f, int32_t i, int32_t o) {
+        auto const a = &g_nav.nodes[i], b = &g_nav.nodes[o];
+        if (klabs(a->pos.z - b->pos.z) > (20 << 8))
+            return false;
+        int32_t px, py;
+        pivotOf(f, &px, &py);
+        int32_t const ra = Nav_Dist2D(a->pos.x - px, a->pos.y - py), rb = Nav_Dist2D(b->pos.x - px, b->pos.y - py);
+        return klabs(ra - rb) <= 224;  // BOTPATH_FRAME_LINK
+    };
     int32_t numExtra = 0;
     for (int32_t fi = 0; fi < g_nav.numFrames; fi++)
     {
         auto const f = &g_nav.frames[fi];
         if (sprite[f->sprite].lotag != SE_0_ROTATING_SECTOR)
             continue;
-        int32_t in = 0, out = 0;
-        for (int32_t k = 0; k < f->numInner; k++) in += (g_nav.sectFrame[g_nav.nodes[f->inner[k]].sect] == fi);
-        for (int32_t k = 0; k < f->numOuter; k++) out += (g_nav.sectFrame[g_nav.nodes[f->outer[k]].sect] != fi);
-        numExtra += 2 * in * out;
+        for (int32_t a = 0; a < f->numInner; a++)
+            if (g_nav.sectFrame[g_nav.nodes[f->inner[a]].sect] == fi)
+                for (int32_t b = 0; b < f->numOuter; b++)
+                    if (g_nav.sectFrame[g_nav.nodes[f->outer[b]].sect] != fi && framePair(f, f->inner[a], f->outer[b]))
+                        numExtra += 2;
     }
     int32_t const maxEdges = g_nav.numLinks + numExtra;
     int32_t      *eFrom = (int32_t *)Xmalloc(max(maxEdges, 1) * sizeof(int32_t));
@@ -2736,7 +2755,7 @@ static void Nav_ComputeTraps(void)
             for (int32_t b = 0; b < f->numOuter; b++)
             {
                 int32_t const o = f->outer[b];
-                if (g_nav.sectFrame[g_nav.nodes[o].sect] == fi)
+                if (g_nav.sectFrame[g_nav.nodes[o].sect] == fi || !framePair(f, i, o))
                     continue;
                 eFrom[ne] = i, eTo[ne] = o, ne++;
                 eFrom[ne] = o, eTo[ne] = i, ne++;
@@ -2893,6 +2912,7 @@ bool BotNav_IsTrap(int32_t node)
     return g_nav.nodeTrap && (unsigned)node < (unsigned)g_nav.numNodes && g_nav.nodeTrap[node];
 }
 
+// Secret areas and a reachable target node for each (after components).
 static void Nav_IndexSecrets(void)
 {
     g_nav.sectSecretArea = (uint8_t *)Xcalloc(numsectors, 1);

@@ -361,6 +361,26 @@ static int32_t Path_BlastSpot(int playerNum, int32_t triggerSprite, int32_t minD
     return best;
 }
 
+// From outside a trap into one (see Nav_ComputeTraps).
+static inline bool Path_IntoTrap(int32_t from, int32_t to)
+{
+    return g_nav.nodeTrap && g_nav.nodeTrap[to] && !g_nav.nodeTrap[from];
+}
+
+// The same across a moving sector's edge, but never for trains: the trap
+// pass cannot see where they stop, so a station only a train reaches looks
+// like a trap.
+static inline bool Path_IntoTrapByFrame(int32_t from, int32_t to)
+{
+    for (int32_t const node : { from, to })
+    {
+        int32_t const fi = BotNav_NodeFrame(node);
+        if (fi >= 0 && sprite[g_nav.frames[fi].sprite].lotag != SE_0_ROTATING_SECTOR)
+            return false;
+    }
+    return Path_IntoTrap(from, to);
+}
+
 static bool Path_LinkUsable(NavLink_t const *l, int32_t from)
 {
     if (Path_LinkBlocked(l, from))
@@ -368,7 +388,7 @@ static bool Path_LinkUsable(NavLink_t const *l, int32_t from)
 
     // Never walk into a place with no way back (a bot already inside one
     // may move around in it).
-    if (g_nav.nodeTrap && g_nav.nodeTrap[l->to] && !g_nav.nodeTrap[from])
+    if (Path_IntoTrap(from, l->to))
         return false;
 
     // Breakable wall still sealed: usable if this bot can set it off (and is
@@ -668,7 +688,7 @@ static int32_t AStar_Search(BotPath_t const *bp, int32_t start, int32_t goalNode
 
         // Across a moving sector's edge: whatever is next to us right now.
         BotNav_ForEachFramePartner(cur, BOTPATH_FRAME_LINK, astarG[cur] / NAV_COST_SCALE, [&](int32_t to, int32_t d) {
-            if (astarStamp[to] != closedStamp)
+            if (astarStamp[to] != closedStamp && !Path_IntoTrapByFrame(cur, to))
                 relax(to, astarG[cur] + (d * NAV_COST_SCALE) / NAV_RUNSPEED + 2 * NAV_COST_SCALE + (bp ? Path_BadPenalty(bp, cur, to) : 0), -1);
         });
     }
@@ -934,7 +954,7 @@ bool BotPath_CostField(int playerNum, int32_t maxExpand)
         }
 
         BotNav_ForEachFramePartner(cur, BOTPATH_FRAME_LINK, astarG[cur] / NAV_COST_SCALE, [&](int32_t to, int32_t d) {
-            if (astarStamp[to] != closedStamp)
+            if (astarStamp[to] != closedStamp && !Path_IntoTrapByFrame(cur, to))
                 relax(to, astarG[cur] + (d * NAV_COST_SCALE) / NAV_RUNSPEED + 2 * NAV_COST_SCALE + Path_BadPenalty(bp, cur, to));
         });
     }
