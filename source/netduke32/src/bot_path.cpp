@@ -390,8 +390,8 @@ int32_t BotPath_FeelerDist(int playerNum, int32_t ang, int32_t maxDist)
         if (d >= maxDist)
             return maxDist;
         int16_t const next = (hit.wall >= 0 && hit.sprite < 0 && (unsigned)hit.sect < (unsigned)numsectors) ? wall[hit.wall].nextsector : -1;
-        if (next < 0)
-            return d;
+        if (next < 0 || (wall[hit.wall].cstat & CSTAT_WALL_BLOCK))
+            return d;  // A solid wall, or a blocking one in a doorway (fence, glass, force field).
         int32_t const f0 = getflorzofslope(hit.sect, hit.x, hit.y), f1 = getflorzofslope(next, hit.x, hit.y), c1 = getceilzofslope(next, hit.x, hit.y);
         if (f0 - f1 > PLAYER_STEP_HEIGHT || f1 - c1 < (40 << 8))
             return d;  // A real step or a low opening.
@@ -408,7 +408,8 @@ int32_t BotPath_FeelerDist(int playerNum, int32_t ang, int32_t maxDist)
 static bool Path_DangerAt(DukePlayer_t const *p, int32_t x, int32_t y, int32_t myFloor, bool boots);
 
 // Is the ground along `ang` (128 and 256 units out) walkable from here: no
-// drop, no step too high, no hurting floor, no wall?
+// drop or rise beyond a step from our floor, no hurting floor, not outside
+// the map? (Walls are the side feeler's job.)
 static bool Path_SideFloorOk(DukePlayer_t const *p, int32_t ang, int32_t myFloor)
 {
     bool const boots = p->inv_amount[GET_BOOTS] > 0;
@@ -902,6 +903,7 @@ bool BotPath_Plan(int playerNum, vec3_t const *goal, int16_t goalSect)
     bp->cur          = (count > 1) ? 1 : 0;
     bp->finalCredited = 0;
     bp->valid        = 1;
+    bp->avoidUntil   = 0;  // A new plan: feelers look again.
     bp->onFrame      = 0;
     for (int32_t i = 0; i < count && g_nav.numFrames; i++)
     {
@@ -1058,7 +1060,8 @@ static void Path_SkipAhead(int playerNum, BotPath_t *bp)
         int32_t maxDrop;
         if (BotNav_CanWalkTo(&p->pos, p->cursectnum, bp->wp[j].node, &maxDrop, NULL, p->on_ground ? Path_FeetZ(p) : INT32_MIN) && maxDrop < PLAYER_STEP_HEIGHT)
         {
-            bp->cur = j;
+            bp->cur        = j;
+            bp->avoidUntil = 0;  // Feelers look again on the new leg.
             return;
         }
     }

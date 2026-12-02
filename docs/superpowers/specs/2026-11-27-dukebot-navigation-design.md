@@ -473,4 +473,4 @@ Result, 4 seeds against `d4ee43b1b`:
 | Max think time | 183 µs | 168 µs |
 | Rooms visited | 79.6% | 79.5% |
 
-Feelers fire 3.75 times per bot-minute. Ledge-guard stuck events fell by a third. The wall and player stuck categories barely moved.
+Feelers fire 3.75 times per bot-minute. Ledge-guard stuck events fell by a third. The wall and player stuck categories barely moved. A follow-up makes the ray stop at blocking walls in doorways (fences, glass, force fields); the stair fix had let it through them. The avoid state now also resets on every new plan and on skip-ahead. Four seeds against the previous version: rooms 79.5% → 80.0%, items 9,138 → 9,235, everything else unchanged within noise.
