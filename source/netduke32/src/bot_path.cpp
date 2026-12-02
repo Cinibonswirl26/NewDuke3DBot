@@ -373,13 +373,57 @@ int32_t BotPath_FeelerDist(int playerNum, int32_t ang, int32_t maxDist)
     auto const p = g_player[playerNum].ps;
     if ((unsigned)p->cursectnum >= (unsigned)numsectors)
         return maxDist;
-    auto const   spr = &sprite[p->i];  // From our own sprite's spot: the ray skips it.
-    vec3_t const src = { spr->x, spr->y, Path_FeetZ(p) - (28 << 8) };
-    hitdata_t    hit;
-    hitscan(&src, p->cursectnum, sintable[(ang + 512) & 2047], sintable[ang & 2047], 0, &hit, CLIPMASK0);
-    if (hit.wall < 0 && hit.sprite < 0)
-        return maxDist;  // Nothing hit (or out of the map): treat as far.
-    return min(Path_Dist2D(hit.x - src.x, hit.y - src.y), maxDist);
+    auto const    spr = &sprite[p->i];  // From our own sprite's spot: the ray skips it.
+    int32_t const vx = sintable[(ang + 512) & 2047], vy = sintable[ang & 2047];
+    vec3_t        src  = { spr->x, spr->y, Path_FeetZ(p) - (28 << 8) };
+    int16_t       sect = p->cursectnum;
+    int32_t       gone = 0;
+    // Up to 6 legs: a doorway onto a floor we can step up to (stairs) is no
+    // obstacle, so the ray carries on from there at knee height again.
+    for (int leg = 0; leg < 6; leg++)
+    {
+        hitdata_t hit;
+        hitscan(&src, sect, vx, vy, 0, &hit, CLIPMASK0);
+        if (hit.wall < 0 && hit.sprite < 0)
+            return maxDist;  // Nothing hit (or out of the map): treat as far.
+        int32_t const d = gone + Path_Dist2D(clamp(hit.x - src.x, -maxDist, maxDist), clamp(hit.y - src.y, -maxDist, maxDist));
+        if (d >= maxDist)
+            return maxDist;
+        int16_t const next = (hit.wall >= 0 && hit.sprite < 0 && (unsigned)hit.sect < (unsigned)numsectors) ? wall[hit.wall].nextsector : -1;
+        if (next < 0)
+            return d;
+        int32_t const f0 = getflorzofslope(hit.sect, hit.x, hit.y), f1 = getflorzofslope(next, hit.x, hit.y), c1 = getceilzofslope(next, hit.x, hit.y);
+        if (f0 - f1 > PLAYER_STEP_HEIGHT || f1 - c1 < (40 << 8))
+            return d;  // A real step or a low opening.
+        gone = d;
+        src  = { hit.x + (vx >> 12), hit.y + (vy >> 12), f1 - (28 << 8) };  // 4 units on.
+        sect = next;
+        updatesector(src.x, src.y, &sect);
+        if (sect < 0)
+            return d;
+    }
+    return gone;
+}
+
+static bool Path_DangerAt(DukePlayer_t const *p, int32_t x, int32_t y, int32_t myFloor, bool boots);
+
+// Is the ground along `ang` (128 and 256 units out) walkable from here: no
+// drop, no step too high, no hurting floor, no wall?
+static bool Path_SideFloorOk(DukePlayer_t const *p, int32_t ang, int32_t myFloor)
+{
+    bool const boots = p->inv_amount[GET_BOOTS] > 0;
+    for (int32_t const r : { 128, 256 })
+    {
+        int32_t const x = p->pos.x + ((sintable[(ang + 512) & 2047] * r) >> 14), y = p->pos.y + ((sintable[ang & 2047] * r) >> 14);
+        int16_t       s = p->cursectnum;
+        updatesector(x, y, &s);
+        if (s < 0)
+            return false;
+        int32_t const fz = getflorzofslope(s, x, y);
+        if (fz - myFloor > (24 << 8) || myFloor - fz > PLAYER_STEP_HEIGHT || Path_DangerAt(p, x, y, myFloor, boots))
+            return false;
+    }
+    return true;
 }
 
 // From outside a trap into one (see Nav_ComputeTraps).
@@ -1630,7 +1674,9 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
     // Feelers: on a plain walk over solid ground, a wall corner, pillar or
     // player straight ahead (closer than the waypoint) is passed on the
     // clearer side, kept for 8 ticks so the bot does not wobble.
-    if (dist > 96 && p->on_ground && wp->linkType == NL_WALK && !(wp->linkFlags & (NLF_DOOR | NLF_LIFT | NLF_BREAK))
+    if (advanced || !bp->valid)
+        bp->avoidUntil = 0;  // A new waypoint or plan: look again.
+    if (dist > (lastWaypoint ? 128 : 96) && p->on_ground && wp->linkType == NL_WALK && !(wp->linkFlags & (NLF_DOOR | NLF_LIFT | NLF_BREAK))
         && !(g_nav.sectFrame && g_nav.sectFrame[p->cursectnum] >= 0) && sector[p->cursectnum].lotag != ST_1_ABOVE_WATER
         && sector[p->cursectnum].lotag != ST_2_UNDERWATER)
     {
@@ -1639,10 +1685,16 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
         int32_t       side  = (gameTick < bp->avoidUntil) ? bp->avoidSide : 0;
         if (!side)
         {
+            // Look ahead about 1.5 ticks at running speed (194 units a tick).
             int32_t const c = BotPath_FeelerDist(playerNum, fa, ahead);
-            if (c < min(ahead - 32, 192))
+            if (c < min(ahead - 32, 320))
             {
-                int32_t const l = BotPath_FeelerDist(playerNum, (fa - 171) & 2047, 512), r = BotPath_FeelerDist(playerNum, (fa + 171) & 2047, 512);
+                int32_t l = BotPath_FeelerDist(playerNum, (fa - 171) & 2047, 512), r = BotPath_FeelerDist(playerNum, (fa + 171) & 2047, 512);
+                // A side over a drop or a hurting floor is no way round.
+                if (l > c && !Path_SideFloorOk(p, (fa - 256) & 2047, floorZ))
+                    l = 0;
+                if (r > c && !Path_SideFloorOk(p, (fa + 256) & 2047, floorZ))
+                    r = 0;
                 if (max(l, r) >= 128 && max(l, r) > c)
                 {
                     side            = (l > r) ? -1 : 1;

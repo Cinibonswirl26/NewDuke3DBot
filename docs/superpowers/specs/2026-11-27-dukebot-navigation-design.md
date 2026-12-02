@@ -454,3 +454,23 @@ The user asked whether a "lidar" approach would help. A research agent measured 
 - Feelers fire about 2 times per bot-minute.
 - With two seeds, rooms looked down 1.0 point, but four seeds show no change: the seed-to-seed spread of rooms visited is 2.6 points, so compare with at least four seeds.
 - A "shoulder ray" variant (two parallel rays 128 units to either side, for corners the body clips) fired 48 times per bot-minute and made things worse: 142 more "no progress" stuck events and 943 fewer trips. It was dropped.
+
+**Review fixes** (same day):
+- **Stairs.** The ray now carries on through any doorway onto a floor the bot can step up to. Before, the 4th step of a staircase read as a wall, and bots swerved on every upward staircase.
+- **Ledges.** A side counts only if the floor 128 and 256 units along it is walkable: no drop, no step too high, no hurting floor, no wall.
+- **Look-ahead.** 320 units, about 1.5 ticks at running speed.
+- **Avoid state.** It resets on a new waypoint or plan, and is not used within 128 units of the last waypoint.
+- **Strafe flip.** It flips only if the other side has at least 128 more units of room.
+
+Result, 4 seeds against `d4ee43b1b`:
+
+| Metric | Before | After |
+|---|---|---|
+| Failed goals | 8,401 | 6,357 |
+| Repaths per bot-minute | 4.94 | 4.42 |
+| Stuck events per bot-minute | 3.44 | 3.31 |
+| Speed | 2,760 u/s | 2,790 u/s |
+| Max think time | 183 µs | 168 µs |
+| Rooms visited | 79.6% | 79.5% |
+
+Feelers fire 3.75 times per bot-minute. Ledge-guard stuck events fell by a third. The wall and player stuck categories barely moved.
