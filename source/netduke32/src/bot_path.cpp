@@ -81,7 +81,8 @@ static bool Path_SafeToUse(DukePlayer_t const *p, int32_t angle)
 void BotPath_Reset(int playerNum)
 {
     auto          bp    = &botPaths[playerNum];
-    int32_t const plans = bp->plans, failed = bp->plansFailed, stuck = bp->stuckEvents, ok = bp->goalsReached, bad = bp->goalsFailed, repaths = bp->repaths;
+    int32_t const plans = bp->plans, failed = bp->plansFailed, stuck = bp->stuckEvents, ok = bp->goalsReached, bad = bp->goalsFailed, repaths = bp->repaths,
+                  avoids = bp->avoidEvents;
     BotPathStats_t const stats = bp->stats;
     Bmemset(bp, 0, sizeof(BotPath_t));
     bp->goalNode     = -1;
@@ -90,6 +91,7 @@ void BotPath_Reset(int playerNum)
     bp->blastSect    = -1;
     // Keep statistics across respawns.
     bp->plans = plans, bp->plansFailed = failed, bp->stuckEvents = stuck, bp->goalsReached = ok, bp->goalsFailed = bad, bp->repaths = repaths;
+    bp->avoidEvents = avoids;
     bp->stats = stats;
 }
 
@@ -359,6 +361,25 @@ static int32_t Path_BlastSpot(int playerNum, int32_t triggerSprite, int32_t minD
     if (outCost)
         *outCost = bestCost;
     return best;
+}
+
+static int32_t Path_FeetZ(DukePlayer_t const *p);
+
+// Feelers: a ray from the bot at knee height (28 units above its feet, so
+// steps do not count), along `ang`, against what blocks movement (walls and
+// blocking sprites, players included). Returns the free distance, capped.
+int32_t BotPath_FeelerDist(int playerNum, int32_t ang, int32_t maxDist)
+{
+    auto const p = g_player[playerNum].ps;
+    if ((unsigned)p->cursectnum >= (unsigned)numsectors)
+        return maxDist;
+    auto const   spr = &sprite[p->i];  // From our own sprite's spot: the ray skips it.
+    vec3_t const src = { spr->x, spr->y, Path_FeetZ(p) - (28 << 8) };
+    hitdata_t    hit;
+    hitscan(&src, p->cursectnum, sintable[(ang + 512) & 2047], sintable[ang & 2047], 0, &hit, CLIPMASK0);
+    if (hit.wall < 0 && hit.sprite < 0)
+        return maxDist;  // Nothing hit (or out of the map): treat as far.
+    return min(Path_Dist2D(hit.x - src.x, hit.y - src.y), maxDist);
 }
 
 // From outside a trap into one (see Nav_ComputeTraps).
@@ -1606,6 +1627,44 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
         }
     }
 
+    // Feelers: on a plain walk over solid ground, a wall corner, pillar or
+    // player straight ahead (closer than the waypoint) is passed on the
+    // clearer side, kept for 8 ticks so the bot does not wobble.
+    if (dist > 96 && p->on_ground && wp->linkType == NL_WALK && !(wp->linkFlags & (NLF_DOOR | NLF_LIFT | NLF_BREAK))
+        && !(g_nav.sectFrame && g_nav.sectFrame[p->cursectnum] >= 0) && sector[p->cursectnum].lotag != ST_1_ABOVE_WATER
+        && sector[p->cursectnum].lotag != ST_2_UNDERWATER)
+    {
+        int32_t const fa    = out->faceAngle;
+        int32_t const ahead = min(dist, 512);
+        int32_t       side  = (gameTick < bp->avoidUntil) ? bp->avoidSide : 0;
+        if (!side)
+        {
+            int32_t const c = BotPath_FeelerDist(playerNum, fa, ahead);
+            if (c < min(ahead - 32, 192))
+            {
+                int32_t const l = BotPath_FeelerDist(playerNum, (fa - 171) & 2047, 512), r = BotPath_FeelerDist(playerNum, (fa + 171) & 2047, 512);
+                if (max(l, r) >= 128 && max(l, r) > c)
+                {
+                    side            = (l > r) ? -1 : 1;
+                    bp->avoidSide   = side;
+                    bp->avoidUntil  = gameTick + 8;
+                    bp->avoidEvents++;
+                    if (bot_debug)
+                        OSD_Printf("AVOID p%d pos %d %d sect %d ahead %d left %d right %d -> %s (wp %d/%d node %d dist %d)\n", playerNum, p->pos.x, p->pos.y,
+                                   p->cursectnum, c, l, r, side < 0 ? "left" : "right", bp->cur, bp->len, wp->node, dist);
+                }
+            }
+        }
+        if (side)
+        {
+            int32_t const a = (fa + side * 256) & 2047;  // 45 degrees off the line to the waypoint.
+            out->fvel       = (sintable[(a + 512) & 2047] * BOTPATH_MAXINPUT) >> 14;
+            out->svel       = (sintable[a] * BOTPATH_MAXINPUT) >> 14;
+        }
+    }
+    else
+        bp->avoidUntil = 0;
+
     // Link-specific actions for the link that arrives at the current waypoint.
     switch (wp->linkType)
     {
@@ -1905,6 +1964,7 @@ void BotPath_WriteJSON(FILE *f, int playerNum)
             bp->stuckEvents, bp->goalsReached, bp->goalsFailed, bp->repaths);
     fprintf(f, ", \"trips\": %d, \"tripsAbandoned\": %d, \"tripsSlow\": %d, \"tripPlanned\": %" PRId64 ", \"tripActual\": %" PRId64, bp->stats.trips,
             bp->stats.tripsAbandoned, bp->stats.tripsSlow, bp->stats.tripPlannedSum, bp->stats.tripActualSum);
+    fprintf(f, ", \"avoids\": %d", bp->avoidEvents);
 }
 
 void BotPath_DrawOverhead(int32_t cposx, int32_t cposy, int32_t xvect, int32_t yvect, int32_t xvect2, int32_t yvect2)

@@ -88,9 +88,12 @@ typedef struct
     int32_t crouchHold;
     int32_t useCooldown;
     int32_t stuckJumps;
+    int32_t avoidSide;   // Feelers: passing an obstacle ahead on this side (-1/+1, 0: none)...
+    int32_t avoidUntil;  // ...until this tick.
 
     // Statistics.
     int32_t plans, plansFailed, stuckEvents, goalsReached, goalsFailed, repaths;
+    int32_t avoidEvents;  // Feelers steered around something ahead.
     int32_t repathTick;     // Last off-path check.
 
     // Current trip (statistics only).
@@ -144,6 +147,9 @@ typedef struct
 } BotMove_t;
 
 extern BotPath_t botPaths[MAXPLAYERS];
+
+// Free distance along angle `ang` from the bot at knee height (over steps), capped at maxDist.
+int32_t BotPath_FeelerDist(int playerNum, int32_t ang, int32_t maxDist);
 extern int32_t   bot_path_show;
 
 void BotPath_Reset(int playerNum);

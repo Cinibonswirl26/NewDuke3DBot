@@ -949,6 +949,10 @@ void DukeBot_GetInput(int snum, input_t *syn)
             }
         }
 
+        // A wall close on the side we strafe to: strafe the other way.
+        if (BotPath_FeelerDist(snum, (strafeVal >= 0 ? faceAngle + 512 : faceAngle + 1536) & 2047, 256) < 256)
+            strafeVal = -strafeVal;
+
         syn->fvel += ((sintable[(faceAngle + 1024) & 2047] * strafeVal) >> 17);
         syn->svel += ((sintable[(faceAngle + 512) & 2047] * strafeVal) >> 17);
     }

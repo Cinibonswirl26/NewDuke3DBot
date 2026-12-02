@@ -106,11 +106,12 @@ Things that will bite you:
   [note]` (logs every bot's position, path and goal; the user can bind it to a key,
   `bind "F12" "bot_mark"`, to tie a video moment to the log).
 - `bot_debug 1` log lines worth grepping: `STUCK*`, `REPATH`, `STUCK-LOOP`, `PLANFAIL`,
-  `BLAST` (breakable-wall detours), `AIM`, `BREAKABLE`, `DEATH`.
+  `BLAST` (breakable-wall detours), `AIM`, `BREAKABLE`, `DEATH`, `AVOID` (feelers).
 - Bots must never end the round: no exit sectors, exit switches or nuke buttons
   (`Path_SafeToUse`).
 - Sweep results are chaotic: any graph change alters the whole match, so "secrets found"
-  moves by about ±6 between runs. Compare reachability numbers (exact), and use
+  moves by about ±6 between runs, and rooms visited by about ±1.3 points between seeds (use
+  `SEEDS="1 2 3 4"` for decisions that hinge on rooms). Compare reachability numbers (exact), and use
   per-map log counts (e.g. `STUCK` lines naming a link's sector) to tie a change to its effect.
 - `PLANFAIL` lines whose start and goal `comp` differ mean a bot is stranded with no
   way out in the graph. Trap nodes (`g_nav.nodeTrap`: no way back to the main component

@@ -427,3 +427,30 @@ Sweep (2 seeds) against the previous commit:
 - failed goals 7,768 → 7,160;
 - rooms visited 79.6% → 80.4%, items 8,974 → 9,048;
 - stranded seconds 10.5 → 11.7 per bot-minute. This is a measurement correction: islands like E2L2's now count.
+
+### Feelers (2026-12-02)
+
+The user asked whether a "lidar" approach would help. A research agent measured engine ray costs (hitscan about 0.3 µs over 1,024 units, cansee about 0.2 µs) and matched the stuck events against the existing STUCKH ray probes. Its conclusion: rays can only help with walking into walls and players (pushing-wall, final-approach-blocked and player-blocking, about 15% of stuck events). The other stuck causes (no progress while moving, strafe drift, doors and links) and the split regions are not things a bot fails to see. Making bots learn the map by sight would go against "bots know the maps".
+
+**Implementation.** `BotPath_FeelerDist`: one hitscan from the bot's own sprite, 28 units above its feet (steps don't count), against walls and blocking sprites (CLIPMASK0).
+- **In the follower**, on plain walk links, on the ground, not on moving sectors and not in water:
+  - a centre ray toward the waypoint (range up to 512);
+  - if it hits within 192 units, two more rays at ±30°;
+  - the bot then veers 45° to the clearer side for 8 ticks.
+- **In combat strafing:** a 256-unit ray toward the strafe side flips the strafe away from a nearby wall.
+- **Logging:** `AVOID` lines under `bot_debug 1`, and an avoid count in the report.
+
+**Result** (4 seeds, 41 maps, 8 bots, 5 min, against `d4ee43b1b`):
+
+| Metric | Before | After |
+|---|---|---|
+| Failed goals | 8,401 | 5,815 |
+| Repaths per bot-minute | 4.94 | 4.51 |
+| Stuck events per bot-minute | 3.44 | 3.34 |
+| Rooms visited | 79.6% | 79.8% |
+| Max think time | 183 µs | 169 µs |
+
+- The targeted stuck categories fell only 7% (528 → 490), short of the 25% aimed for. Strafe drift did not change.
+- Feelers fire about 2 times per bot-minute.
+- With two seeds, rooms looked down 1.0 point, but four seeds show no change: the seed-to-seed spread of rooms visited is 2.6 points, so compare with at least four seeds.
+- A "shoulder ray" variant (two parallel rays 128 units to either side, for corners the body clips) fired 48 times per bot-minute and made things worse: 142 more "no progress" stuck events and 943 fewer trips. It was dropped.
