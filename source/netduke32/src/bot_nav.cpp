@@ -518,6 +518,28 @@ static void Nav_SetAllLifts(int32_t level)
             Nav_SetLift(s, level);
 }
 
+// Offline reports test pairs as the build did, with lifts at a level; these
+// keep the lifts' real heights (level 0 is where they were at map load, not
+// where they are now) and put them back.
+static int32_t *Nav_SaveLifts(void)
+{
+    if (!g_nav.numLifts)
+        return NULL;
+    int32_t *saved = (int32_t *)Xmalloc(2 * numsectors * sizeof(int32_t));
+    for (int s = 0; s < numsectors; s++) saved[2 * s] = sector[s].floorz, saved[2 * s + 1] = sector[s].ceilingz;
+    return saved;
+}
+
+static void Nav_RestoreLifts(int32_t *saved)
+{
+    if (!saved)
+        return;
+    for (int s = 0; s < numsectors; s++)
+        if (BotNav_IsLift(s))
+            sector[s].floorz = saved[2 * s], sector[s].ceilingz = saved[2 * s + 1];
+    Xfree(saved);
+}
+
 static int32_t Nav_EyeOffset(int sect, bool crouch)
 {
     switch (Nav_SectLotag(sect))
@@ -975,19 +997,23 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
     return false;
 }
 
-// Prove a jump from A up onto B with the physics replica. Returns the number
-// of ticks the jump took, or 0 if it fails.
-static int32_t Nav_TestJumpInner(NavNode_t const *a, NavNode_t const *b);
-static int32_t Nav_TestJump(NavNode_t const *a, NavNode_t const *b)
+// Prove a jump from A onto B with the physics replica. Returns the number
+// of ticks the jump took, or 0 if it fails; *damage (if given): the fall
+// damage on landing (a jump down, or through a window to a lower floor).
+static int32_t Nav_TestJumpInner(NavNode_t const *a, NavNode_t const *b, int32_t *damage);
+static int32_t Nav_TestJump(NavNode_t const *a, NavNode_t const *b, int32_t *damage = NULL)
 {
     uint64_t const t0 = timerGetPerformanceCounter();
-    int32_t const  r  = Nav_TestJumpInner(a, b);
+    int32_t        dmg = 0;
+    int32_t const  r   = Nav_TestJumpInner(a, b, &dmg);
     navStatJumpTime += timerGetPerformanceCounter() - t0;
     navStatJumps++;
+    if (damage)
+        *damage = dmg;
     return r;
 }
 
-static int32_t Nav_TestJumpInner(NavNode_t const *a, NavNode_t const *b)
+static int32_t Nav_TestJumpInner(NavNode_t const *a, NavNode_t const *b, int32_t *damage)
 {
     static int32_t const jumpDelays[] = { 0, 3 };
     // Into a crouch-only space (raised vent): jump, then hold crouch.
@@ -1023,7 +1049,10 @@ static int32_t Nav_TestJumpInner(NavNode_t const *a, NavNode_t const *b)
             if (t > delay + 2 && st.on_ground && ed < 96 && st.jumping_counter == 0
                 && (st.sect == b->sect || klabs(st.pos.z + NAV_EYE_STAND - b->pos.z) < (6 << 8)
                     || (crouchJump && klabs(st.pos.z + NAV_EYE_CROUCH - b->pos.z) < (8 << 8))))
+            {
+                *damage = st.fallDamage;
                 return t + 1;
+            }
         }
     }
 
@@ -1242,8 +1271,10 @@ static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
     }
 
     // A jump can only help if what stopped us is a step (a passable red wall
-    // whose floor is within jump reach) or a sprite to hop onto.
-    bool jumpable = simFail;
+    // whose floor is within jump reach), a sprite to hop onto or over, or a
+    // low opening (a window or vent: in the air the eye only needs to clear
+    // the top of it).
+    bool jumpable = simFail || walkInfo.fail == NAVFAIL_HEADROOM;
     {
         int32_t const hit = walkInfo.blockHit;
         if ((hit & 49152) == 49152)
@@ -1259,12 +1290,19 @@ static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
         }
     }
 
-    // Wading (ST1) a player only steps up 4 units, so even a low pool rim
-    // needs a jump.
-    int32_t const stepUp = (a->flags & NNF_WATER) ? (4 << 8) : PLAYER_STEP_HEIGHT - (4 << 8);
-    if (jumpable && rise > stepUp && !(a->flags & NNF_UNDERWATER))
+    // Any height: a jump up a ledge, over a sill or through a window, or down
+    // past what blocks a walk (it may land lower: its fall damage counts).
+    // Not out of water (there the player swims), and not down into water or
+    // into a sector whose fall passes an SE7 warp: the replica models neither.
+    int32_t const stepUp  = (a->flags & NNF_WATER) ? (4 << 8) : PLAYER_STEP_HEIGHT - (4 << 8);
+    bool const    upward  = rise > stepUp;
+    bool const    warpBelow = navSectRorSE && navSectRorSE[b->sect] >= 0;
+    if (jumpable && !(a->flags & NNF_UNDERWATER) && (upward || !((b->flags & NNF_UNDERWATER) || warpBelow)))
     {
-        int32_t const ticks = Nav_TestJump(a, b);
+        int32_t       damage;
+        int32_t const ticks = Nav_TestJump(a, b, &damage);
+        if (b->flags & NNF_WATER)
+            damage = 0;  // Landing in water never hurts.
         if (ticks > 0)
         {
             // Jumps were proven with doors open: a jump into, out of or past
@@ -1275,7 +1313,7 @@ static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
             info.liftSect = -1;
             info.hazard   = 0;
             *outInfo      = info;
-            return Nav_EmitLink(bi, NL_JUMP, ticks * NAV_COST_SCALE + 4 * NAV_COST_SCALE + hazardCost, &info, 0);
+            return Nav_EmitLink(bi, NL_JUMP, (ticks + 4 + damage * 3) * NAV_COST_SCALE + hazardCost, &info, damage);
         }
     }
 
@@ -1824,6 +1862,15 @@ static void Nav_JoinComponents(void)
     for (int32_t round = 0; round < 2; round++)
     {
         Nav_TempComponents(comp);
+        // Links that exist already (a one-way drop leaves its two ends in
+        // different parts): never emit them twice.
+        uint64_t *have = (uint64_t *)Xmalloc(max(navNumTemp, 1) * sizeof(uint64_t));
+        for (int32_t t = 0; t < navNumTemp; t++) have[t] = ((uint64_t)(uint32_t)navTemp[t].from << 32) | (uint32_t)navTemp[t].link.to;
+        std::sort(have, have + navNumTemp);
+        int32_t const numHave = navNumTemp;
+        auto const    exists  = [have, numHave](int32_t from, int32_t to) {
+            return std::binary_search(have, have + numHave, ((uint64_t)(uint32_t)from << 32) | (uint32_t)to);
+        };
         int32_t numCand = 0, maxCand = 4096;
         Cand   *cand    = (Cand *)Xmalloc(maxCand * sizeof(Cand));
         for (int32_t s = 0; s < numsectors; s++)
@@ -1850,11 +1897,12 @@ static void Nav_JoinComponents(void)
                     int32_t bi = -1, bj = -1, bd = 1025;
                     for (int32_t i = g_nav.sectFirstNode[s], ie = i + g_nav.sectNumNodes[s]; i < ie; i++)
                     {
-                        if (g_nav.nodes[i].flags & NNF_LIFTALT)
+                        // Deadly warp spots take no links (Nav_BuildTransportLinks).
+                        if (g_nav.nodes[i].flags & (NNF_LIFTALT | NNF_DEADLY))
                             continue;
                         for (int32_t j = g_nav.sectFirstNode[t], je = j + g_nav.sectNumNodes[t]; j < je; j++)
                         {
-                            if (comp[j] == comp[i] || (g_nav.nodes[j].flags & NNF_LIFTALT))
+                            if (comp[j] == comp[i] || (g_nav.nodes[j].flags & (NNF_LIFTALT | NNF_DEADLY)))
                                 continue;
                             int32_t const d = Nav_Dist2D(g_nav.nodes[i].pos.x - g_nav.nodes[j].pos.x, g_nav.nodes[i].pos.y - g_nav.nodes[j].pos.y);
                             if (d < bd)
@@ -1891,12 +1939,15 @@ static void Nav_JoinComponents(void)
             if (run >= 8)
                 continue;
             NavMoveInfo_t info;
-            Nav_TryLink(cand[c].i, cand[c].j, &info);
-            Nav_TryLink(cand[c].j, cand[c].i, &info);
+            if (!exists(cand[c].i, cand[c].j))
+                Nav_TryLink(cand[c].i, cand[c].j, &info);
+            if (!exists(cand[c].j, cand[c].i))
+                Nav_TryLink(cand[c].j, cand[c].i, &info);
             tried++;
         }
         made += navNumTemp - before;
         Xfree(cand);
+        Xfree(have);
         if (navNumTemp == before)
             break;
     }
@@ -2773,7 +2824,7 @@ void BotNav_UpdateFrames(void)
             int32_t outside = 0;
             for (int32_t k = 0; k < f->numNodes; k++)
                 outside += (inside(g_nav.nodes[f->firstNode + k].pos.x, g_nav.nodes[f->firstNode + k].pos.y, f->sect) != 1);
-            OSD_Printf("FRAME %d sect %d spr %d lotag %d dt %d move %d %d outside %d/%d inner %d outer %d\n", fi, f->sect, f->sprite, sprite[f->sprite].lotag, dt,
+            OSD_Printf("FRAME %d sect %d spr %d lotag %d dt %d move %d %d outside %d/%d inner %d outer %d\n", fi, f->sect, f->sprite, (int)sprite[f->sprite].lotag, dt,
                        sx - f->sx, sy - f->sy, outside, f->numNodes, f->numInner, f->numOuter);
         }
     }
@@ -3241,30 +3292,16 @@ static void Nav_WhyPair(int32_t ai, int32_t bi)
     auto const a = &g_nav.nodes[ai], b = &g_nav.nodes[bi];
     Nav_HidePlayers();
     Nav_OpenDoors();
-    // Save the lifts' real current heights: level 0 is where they were at map
-    // load, not where they are now.
-    int32_t *savedLiftFloor = NULL, *savedLiftCeil = NULL;
-    if (navWhyLevel && g_nav.numLifts)
-    {
-        savedLiftFloor = (int32_t *)Xmalloc(numsectors * sizeof(int32_t));
-        savedLiftCeil  = (int32_t *)Xmalloc(numsectors * sizeof(int32_t));
-        for (int s = 0; s < numsectors; s++) savedLiftFloor[s] = sector[s].floorz, savedLiftCeil[s] = sector[s].ceilingz;
-        Nav_SetAllLifts(1);
-    }
+    int32_t *savedLifts = Nav_SaveLifts();
+    if (savedLifts)
+        Nav_SetAllLifts(navWhyLevel ? 1 : 0);
     NavMoveInfo_t info;
     navVerbose = 1;
     OSD_Printf(" stand: %d\n", Nav_TestMove(a, b, false, &info));
     OSD_Printf(" crouch: %d\n", Nav_TestMove(a, b, true, &info));
     OSD_Printf(" jump: %d ticks\n", Nav_TestJump(a, b));
     navVerbose = 0;
-    if (savedLiftFloor)
-    {
-        for (int s = 0; s < numsectors; s++)
-            if (BotNav_IsLift(s))
-                sector[s].floorz = savedLiftFloor[s], sector[s].ceilingz = savedLiftCeil[s];
-        Xfree(savedLiftFloor);
-        Xfree(savedLiftCeil);
-    }
+    Nav_RestoreLifts(savedLifts);
     Nav_RestoreWorld();
 }
 
@@ -3378,7 +3415,7 @@ static void Nav_PairReason(int32_t ai, int32_t bi, char *out, int32_t outSize, b
             if ((hit & 49152) == 49152)
             {
                 why = "sprite";
-                Bsnprintf(extra, sizeof(extra), ":%d", sprite[hit & (MAXSPRITES - 1)].picnum);
+                Bsnprintf(extra, sizeof(extra), ":%d", (int)sprite[hit & (MAXSPRITES - 1)].picnum);
             }
             else if ((hit & 49152) == 32768)
             {
@@ -3428,6 +3465,9 @@ static void Nav_SplitReport(char const *fileName)
     Nav_HidePlayers();
     Nav_OpenDoors();
     Nav_IndexRorTransports();  // As during the build, so dry-run link tests match it.
+    int32_t *savedLifts = Nav_SaveLifts();
+    if (savedLifts)
+        Nav_SetAllLifts(0);
     for (int32_t c = 0; c < numComps; c++)
     {
         if (c == g_nav.mainComponent || (size[c] < 200 && !spawns[c]))
@@ -3461,13 +3501,14 @@ static void Nav_SplitReport(char const *fileName)
                 {
                     int32_t const t = targets[k];
                     int32_t       bi = -1, bj = -1, bd = INT32_MAX;
+                    // Nodes on raised lifts were linked with the lift up: skip them.
                     for (int32_t i = g_nav.sectFirstNode[s], ie = i + g_nav.sectNumNodes[s]; i < ie; i++)
                     {
-                        if (g_nav.nodes[i].component != c)
+                        if (g_nav.nodes[i].component != c || (g_nav.nodes[i].flags & NNF_LIFTALT))
                             continue;
                         for (int32_t j = g_nav.sectFirstNode[t], je = j + g_nav.sectNumNodes[t]; j < je; j++)
                         {
-                            if (g_nav.nodes[j].component == c)
+                            if (g_nav.nodes[j].component == c || (g_nav.nodes[j].flags & NNF_LIFTALT))
                                 continue;
                             int32_t const d = Nav_Dist2D(g_nav.nodes[i].pos.x - g_nav.nodes[j].pos.x, g_nav.nodes[i].pos.y - g_nav.nodes[j].pos.y);
                             if (d < bd)
@@ -3508,6 +3549,7 @@ static void Nav_SplitReport(char const *fileName)
         }
     }
     DO_FREE_AND_NULL(navSectRorSE);
+    Nav_RestoreLifts(savedLifts);
     Nav_RestoreWorld();
     Xfree(size), Xfree(spawns);
     Bfclose(f);
@@ -3532,10 +3574,17 @@ void BotNav_WhyReason(int32_t sa, int32_t sb, char *out, int32_t outSize)
     for (int32_t i = g_nav.sectFirstNode[sa], ie = i + g_nav.sectNumNodes[sa]; i < ie; i++)
         for (int32_t j = g_nav.sectFirstNode[sb], je = j + g_nav.sectNumNodes[sb]; j < je; j++)
         {
+            if ((g_nav.nodes[i].flags | g_nav.nodes[j].flags) & NNF_LIFTALT)
+                continue;  // Tested with lifts at rest.
             int32_t const d = Nav_Dist2D(g_nav.nodes[i].pos.x - g_nav.nodes[j].pos.x, g_nav.nodes[i].pos.y - g_nav.nodes[j].pos.y);
             if (d < bestD)
                 bestD = d, bestA = i, bestB = j;
         }
+    if (bestA < 0)
+    {
+        Bsnprintf(out, outSize, "lift-nodes-only");
+        return;
+    }
     auto const    a    = &g_nav.nodes[bestA], b = &g_nav.nodes[bestB];
     int32_t const rise = (a->pos.z - b->pos.z) >> 8;
 
@@ -3547,7 +3596,13 @@ void BotNav_WhyReason(int32_t sa, int32_t sb, char *out, int32_t outSize)
 
     Nav_HidePlayers();
     Nav_OpenDoors();
+    Nav_IndexRorTransports();  // As during the build, so the dry-run link test matches it.
+    int32_t *savedLifts = Nav_SaveLifts();
+    if (savedLifts)
+        Nav_SetAllLifts(0);
     Nav_PairReason(bestA, bestB, out, outSize, false);
+    Nav_RestoreLifts(savedLifts);
+    DO_FREE_AND_NULL(navSectRorSE);
     Nav_RestoreWorld();
 }
 
