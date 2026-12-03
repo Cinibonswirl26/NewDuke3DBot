@@ -1740,6 +1740,170 @@ static void Nav_BridgeGaps(int32_t level)
         LOG_F(INFO, "BotNav: %d node pairs tried across unlinked neighbouring sectors (lift level %d)", bridged, level);
 }
 
+// Strongly connected parts of the links made so far (navTemp), on foot (no
+// jetpack flights). comp[] gets a part number per node; returns the count.
+static int32_t Nav_TempComponents(int32_t *comp)
+{
+    int32_t const n = g_nav.numNodes;
+    int32_t      *fstart = (int32_t *)Xcalloc(n + 1, sizeof(int32_t)), *rstart = (int32_t *)Xcalloc(n + 1, sizeof(int32_t));
+    int32_t      *fto = (int32_t *)Xmalloc(max(navNumTemp, 1) * sizeof(int32_t)), *rfrom = (int32_t *)Xmalloc(max(navNumTemp, 1) * sizeof(int32_t));
+    for (int32_t t = 0; t < navNumTemp; t++)
+        if (navTemp[t].link.type != NL_JETPACK)
+            fstart[navTemp[t].from + 1]++, rstart[navTemp[t].link.to + 1]++;
+    for (int32_t i = 0; i < n; i++) fstart[i + 1] += fstart[i], rstart[i + 1] += rstart[i];
+    int32_t *ff = (int32_t *)Xmalloc((n + 1) * sizeof(int32_t)), *rf = (int32_t *)Xmalloc((n + 1) * sizeof(int32_t));
+    Bmemcpy(ff, fstart, (n + 1) * sizeof(int32_t));
+    Bmemcpy(rf, rstart, (n + 1) * sizeof(int32_t));
+    for (int32_t t = 0; t < navNumTemp; t++)
+        if (navTemp[t].link.type != NL_JETPACK)
+            fto[ff[navTemp[t].from]++] = navTemp[t].link.to, rfrom[rf[navTemp[t].link.to]++] = navTemp[t].from;
+    Xfree(ff), Xfree(rf);
+
+    int32_t *order = (int32_t *)Xmalloc(max(n, 1) * sizeof(int32_t)), *stack = (int32_t *)Xmalloc(max(n, 1) * sizeof(int32_t));
+    int32_t *edge     = (int32_t *)Xmalloc(max(n, 1) * sizeof(int32_t));
+    uint8_t *visited  = (uint8_t *)Xcalloc(max(n, 1), 1);
+    int32_t  numOrder = 0;
+    for (int32_t root = 0; root < n; root++)
+    {
+        if (visited[root])
+            continue;
+        int32_t sp = 0;
+        stack[sp++] = root, visited[root] = 1, edge[root] = fstart[root];
+        while (sp > 0)
+        {
+            int32_t const cur = stack[sp - 1];
+            if (edge[cur] < fstart[cur + 1])
+            {
+                int32_t const to = fto[edge[cur]++];
+                if (!visited[to])
+                    visited[to] = 1, edge[to] = fstart[to], stack[sp++] = to;
+            }
+            else
+                order[numOrder++] = cur, sp--;
+        }
+    }
+    for (int32_t i = 0; i < n; i++) comp[i] = -1;
+    int32_t numComps = 0;
+    for (int32_t k = numOrder - 1; k >= 0; k--)
+    {
+        int32_t const root = order[k];
+        if (comp[root] >= 0)
+            continue;
+        int32_t sp = 0;
+        stack[sp++] = root, comp[root] = numComps;
+        while (sp > 0)
+        {
+            int32_t const cur = stack[--sp];
+            for (int32_t e = rstart[cur]; e < rstart[cur + 1]; e++)
+                if (comp[rfrom[e]] < 0)
+                    comp[rfrom[e]] = numComps, stack[sp++] = rfrom[e];
+        }
+        numComps++;
+    }
+    Xfree(order), Xfree(stack), Xfree(edge), Xfree(visited), Xfree(fstart), Xfree(rstart), Xfree(fto), Xfree(rfrom);
+    return numComps;
+}
+
+// Join graph parts the earlier passes left apart: after all links are made,
+// for every border between two different parts (neighbouring sectors, or
+// sectors on either side of a node-less one), test the closest node pair in
+// both directions with the normal link test, up to 8 pairs per pair of parts,
+// closest first. Twice, as new links merge parts. Lifts at rest only.
+static void Nav_JoinComponents(void)
+{
+    int32_t const n = g_nav.numNodes;
+    if (n <= 0)
+        return;
+    int32_t *comp  = (int32_t *)Xmalloc(n * sizeof(int32_t));
+    int32_t  tried = 0, made = 0;
+    struct Cand
+    {
+        uint64_t key;  // Pair of parts.
+        int32_t  d, i, j;
+    };
+    for (int32_t round = 0; round < 2; round++)
+    {
+        Nav_TempComponents(comp);
+        int32_t numCand = 0, maxCand = 4096;
+        Cand   *cand    = (Cand *)Xmalloc(maxCand * sizeof(Cand));
+        for (int32_t s = 0; s < numsectors; s++)
+        {
+            if (!g_nav.sectNumNodes[s])
+                continue;
+            for (int32_t w = sector[s].wallptr, we = w + sector[s].wallnum; w < we; w++)
+            {
+                int32_t const m = wall[w].nextsector;
+                if (m < 0)
+                    continue;
+                int32_t targets[16], nt = 0;
+                if (g_nav.sectNumNodes[m])
+                    targets[nt++] = m;
+                else
+                    for (int32_t v = sector[m].wallptr, ve = v + sector[m].wallnum; v < ve && nt < 16; v++)
+                        if (wall[v].nextsector >= 0 && wall[v].nextsector != s && g_nav.sectNumNodes[wall[v].nextsector])
+                            targets[nt++] = wall[v].nextsector;
+                for (int32_t k = 0; k < nt; k++)
+                {
+                    int32_t const t = targets[k];
+                    if (t <= s)
+                        continue;  // Each sector pair once (both directions are tested).
+                    int32_t bi = -1, bj = -1, bd = 1025;
+                    for (int32_t i = g_nav.sectFirstNode[s], ie = i + g_nav.sectNumNodes[s]; i < ie; i++)
+                    {
+                        if (g_nav.nodes[i].flags & NNF_LIFTALT)
+                            continue;
+                        for (int32_t j = g_nav.sectFirstNode[t], je = j + g_nav.sectNumNodes[t]; j < je; j++)
+                        {
+                            if (comp[j] == comp[i] || (g_nav.nodes[j].flags & NNF_LIFTALT))
+                                continue;
+                            int32_t const d = Nav_Dist2D(g_nav.nodes[i].pos.x - g_nav.nodes[j].pos.x, g_nav.nodes[i].pos.y - g_nav.nodes[j].pos.y);
+                            if (d < bd)
+                                bd = d, bi = i, bj = j;
+                        }
+                    }
+                    if (bi < 0)
+                        continue;
+                    if (numCand >= maxCand)
+                        maxCand *= 2, cand = (Cand *)Xrealloc(cand, maxCand * sizeof(Cand));
+                    uint64_t const a = (uint64_t)min(comp[bi], comp[bj]), b = (uint64_t)max(comp[bi], comp[bj]);
+                    cand[numCand++] = { (a << 32) | b, bd, bi, bj };
+                }
+            }
+        }
+        // Per pair of parts, the 8 closest (full key order: deterministic).
+        std::sort(cand, cand + numCand, [](Cand const &x, Cand const &y) {
+            return x.key != y.key ? x.key < y.key : x.d != y.d ? x.d < y.d : x.i != y.i ? x.i < y.i : x.j < y.j;
+        });
+        // The same node pair can come from several walls: keep it once.
+        int32_t uniq = 0;
+        for (int32_t c = 0; c < numCand; c++)
+        {
+            bool dup = false;
+            for (int32_t q = uniq - 1; q >= 0 && cand[q].key == cand[c].key && !dup; q--) dup = (cand[q].i == cand[c].i && cand[q].j == cand[c].j);
+            if (!dup)
+                cand[uniq++] = cand[c];
+        }
+        numCand = uniq;
+        int32_t const before = navNumTemp;
+        for (int32_t c = 0, run = 0; c < numCand; c++)
+        {
+            run = (c > 0 && cand[c].key == cand[c - 1].key) ? run + 1 : 0;
+            if (run >= 8)
+                continue;
+            NavMoveInfo_t info;
+            Nav_TryLink(cand[c].i, cand[c].j, &info);
+            Nav_TryLink(cand[c].j, cand[c].i, &info);
+            tried++;
+        }
+        made += navNumTemp - before;
+        Xfree(cand);
+        if (navNumTemp == before)
+            break;
+    }
+    Xfree(comp);
+    LOG_F(INFO, "BotNav: joining parts: %d border pairs tried, %d links made", tried, made);
+}
+
 static void Nav_BuildLinks(void)
 {
     int32_t const rPortal2 = NAV_PORTAL_LINK_RADIUS * NAV_PORTAL_LINK_RADIUS;
@@ -1853,6 +2017,7 @@ static void Nav_BuildLinks(void)
 
     Nav_BuildTransportLinks();
     Nav_BuildJetpackLinks();
+    Nav_JoinComponents();
 
     // Group by source node (stable counting sort keeps the order deterministic).
     g_nav.numLinks = g_nav.maxLinks = navNumTemp;
@@ -3060,6 +3225,7 @@ int32_t BotNav_KeyCardSprite(uint8_t keyBit)
 
 static void    Nav_Dump(char const *fileName);
 static char    navPendingDump[BMAX_PATH];
+static char    navPendingSplit[BMAX_PATH];
 static int32_t navWhyLevel = 0;  // Lift level of the query being run.
 // Queries made before the map is built (autoexec.cfg), run in order after it.
 static int32_t navWhyQueue[16][4], navWhyQueued;  // a, b, lift level, node mode
@@ -3131,6 +3297,223 @@ static void Nav_Why(int32_t sa, int32_t sb)
     Nav_WhyPair(bestA, bestB);
 }
 
+// Why can a bot not get from node ai to node bi? A short reason from the
+// link sweeps (stand, crouch) and the jump test. The caller opens the world
+// (Nav_HidePlayers, Nav_OpenDoors) and restores it. withJump: also try a
+// jump and give its ticks.
+static void Nav_PairReason(int32_t ai, int32_t bi, char *out, int32_t outSize, bool withJump)
+{
+    auto const    a    = &g_nav.nodes[ai], b = &g_nav.nodes[bi];
+    int32_t const rise = (a->pos.z - b->pos.z) >> 8;
+
+    // An existing link first.
+    for (int32_t l = a->firstLink, le = l + a->numLinks; l < le; l++)
+        if (g_nav.links[l].to == bi)
+        {
+            Bsnprintf(out, outSize, "linked rise:%d", rise);
+            return;
+        }
+
+    // Then the real link test, as a dry run (offline only: after the build
+    // the temporary link list is empty and is freed again): if it makes a
+    // link, the build only never tried this pair.
+    {
+        static char const *const names[] = { "walk", "crouch", "drop", "jump", "swim", "dive", "surface", "teleport", "ride", "jetpack" };
+        int32_t const            before  = navNumTemp;
+        NavMoveInfo_t            dry;
+        navCurFrom = ai;
+        Nav_TryLink(ai, bi, &dry);
+        if (navNumTemp > before)
+        {
+            int32_t const type = navTemp[navNumTemp - 1].link.type;
+            for (int32_t t = before; t < navNumTemp; t++) g_nav.linkTypeCount[navTemp[t].link.type]--;
+            navNumTemp = before;
+            if (before == 0)
+            {
+                DO_FREE_AND_NULL(navTemp);
+                navMaxTemp = 0;
+            }
+            Bsnprintf(out, outSize, "link-ok:%s rise:%d", (unsigned)type < ARRAY_SIZE(names) ? names[type] : "?", rise);
+            return;
+        }
+        if (before == 0)
+        {
+            DO_FREE_AND_NULL(navTemp);
+            navMaxTemp = 0;
+        }
+    }
+
+    NavMoveInfo_t info, cinfo;
+    bool const    stand  = Nav_TestMoveInner(a, b, false, &info);
+    bool const    crouch = Nav_TestMoveInner(a, b, true, &cinfo);
+    int32_t const jump   = withJump ? Nav_TestJump(a, b) : 0;
+
+    if (stand || crouch)
+    {
+        // As Nav_TryLink judges it: a walk, a survivable drop, or a lethal one.
+        NavMoveInfo_t const *ok = stand ? &info : &cinfo;
+        if (ok->maxDrop > NAV_DROP_MIN)
+        {
+            int32_t ticks, damage;
+            BotNav_FallModel(ok->maxDrop, &ticks, &damage);
+            if (b->flags & NNF_WATER)
+                damage = 0;
+            Bsnprintf(out, outSize, "%s:%d rise:%d dmg:%d jump:%d", damage >= BOTSIM_DEATH_DAMAGE ? "lethal-drop" : "drop-ok", ok->maxDrop >> 8, rise, damage, jump);
+        }
+        else
+            Bsnprintf(out, outSize, "%s rise:%d jump:%d", (rise * 256 > NAV_MAX_JUMP_UP) ? "walk-ok-high" : "walk-ok", rise, jump);
+        return;
+    }
+
+    char const *why = "?";
+    char        extra[48] = "";
+    switch (info.fail)
+    {
+        case NAVFAIL_VOID: why = "void"; break;
+        case NAVFAIL_HEADROOM: why = "headroom"; break;
+        case NAVFAIL_LAYER: why = "layer"; break;
+        case NAVFAIL_BLOCKED:
+        {
+            int32_t const hit = info.blockHit;
+            if ((hit & 49152) == 49152)
+            {
+                why = "sprite";
+                Bsnprintf(extra, sizeof(extra), ":%d", sprite[hit & (MAXSPRITES - 1)].picnum);
+            }
+            else if ((hit & 49152) == 32768)
+            {
+                auto const w = &wall[hit & (MAXWALLS - 1)];
+                if (w->nextsector < 0)
+                    why = "wall";
+                else if (w->cstat & CSTAT_WALL_BLOCK)
+                {
+                    why = "blockwall";
+                    Bsnprintf(extra, sizeof(extra), ":%d/%d", (int)w->picnum, (int)w->overpicnum);
+                }
+                else
+                {
+                    why = "step";
+                    int32_t const ledge = getflorzofslope(w->nextsector, info.blockPos.x, info.blockPos.y);
+                    int32_t const ceil  = getceilzofslope(w->nextsector, info.blockPos.x, info.blockPos.y);
+                    Bsnprintf(extra, sizeof(extra), ":%d/gap%d", (a->pos.z - ledge) >> 8, (ledge - ceil) >> 8);
+                }
+            }
+            else
+                why = "blocked";
+            break;
+        }
+    }
+    Bsnprintf(out, outSize, "%s%s rise:%d crouch:%d jump:%d", why, extra, rise, cinfo.fail, jump);
+}
+
+// Offline report (bot_split_report): for every graph component outside the
+// main one that holds a spawn or 200+ nodes, the closest node pairs across
+// its border with other components, each tested both ways with
+// Nav_PairReason. Opens doors and hides players for a moment, then
+// restores them: offline only.
+static void Nav_SplitReport(char const *fileName)
+{
+    FILE *f = Bfopen(fileName, "w");
+    if (!f)
+        return;
+    int32_t const n = g_nav.numNodes;
+    int32_t       numComps = 0;
+    for (int32_t i = 0; i < n; i++) numComps = max(numComps, g_nav.nodes[i].component + 1);
+    int32_t *size   = (int32_t *)Xcalloc(max(numComps, 1), sizeof(int32_t));
+    int32_t *spawns = (int32_t *)Xcalloc(max(numComps, 1), sizeof(int32_t));
+    for (int32_t i = 0; i < n; i++)
+        if (g_nav.nodes[i].component >= 0)
+            size[g_nav.nodes[i].component]++, spawns[g_nav.nodes[i].component] += !!(g_nav.nodes[i].flags & NNF_SPAWN);
+
+    Nav_HidePlayers();
+    Nav_OpenDoors();
+    Nav_IndexRorTransports();  // As during the build, so dry-run link tests match it.
+    for (int32_t c = 0; c < numComps; c++)
+    {
+        if (c == g_nav.mainComponent || (size[c] < 200 && !spawns[c]))
+            continue;
+        int32_t traps = 0;
+        for (int32_t i = 0; i < n; i++) traps += (g_nav.nodes[i].component == c && BotNav_IsTrap(i));
+        fprintf(f, "REGION comp %d nodes %d spawns %d traps %d\n", c, size[c], spawns[c], traps);
+
+        // Closest pairs across the border: per neighbouring sector pair (direct or
+        // through one node-less sector), the closest node pair; then the 8 closest.
+        int32_t pa[64], pb[64], pd[64], np = 0;
+        for (int32_t s = 0; s < numsectors; s++)
+        {
+            bool mine = false;
+            for (int32_t i = g_nav.sectFirstNode[s], ie = i + g_nav.sectNumNodes[s]; i < ie && !mine; i++) mine = (g_nav.nodes[i].component == c);
+            if (!mine)
+                continue;
+            for (int32_t w = sector[s].wallptr, we = w + sector[s].wallnum; w < we; w++)
+            {
+                int32_t const m = wall[w].nextsector;
+                if (m < 0)
+                    continue;
+                int32_t targets[16], nt = 0;
+                if (g_nav.sectNumNodes[m])
+                    targets[nt++] = m;
+                else
+                    for (int32_t v = sector[m].wallptr, ve = v + sector[m].wallnum; v < ve && nt < 16; v++)
+                        if (wall[v].nextsector >= 0 && wall[v].nextsector != s && g_nav.sectNumNodes[wall[v].nextsector])
+                            targets[nt++] = wall[v].nextsector;
+                for (int32_t k = 0; k < nt; k++)
+                {
+                    int32_t const t = targets[k];
+                    int32_t       bi = -1, bj = -1, bd = INT32_MAX;
+                    for (int32_t i = g_nav.sectFirstNode[s], ie = i + g_nav.sectNumNodes[s]; i < ie; i++)
+                    {
+                        if (g_nav.nodes[i].component != c)
+                            continue;
+                        for (int32_t j = g_nav.sectFirstNode[t], je = j + g_nav.sectNumNodes[t]; j < je; j++)
+                        {
+                            if (g_nav.nodes[j].component == c)
+                                continue;
+                            int32_t const d = Nav_Dist2D(g_nav.nodes[i].pos.x - g_nav.nodes[j].pos.x, g_nav.nodes[i].pos.y - g_nav.nodes[j].pos.y);
+                            if (d < bd)
+                                bd = d, bi = i, bj = j;
+                        }
+                    }
+                    if (bi < 0 || bd > 1024)
+                        continue;
+                    bool dup = false;
+                    for (int32_t q = 0; q < np && !dup; q++) dup = (pa[q] == bi && pb[q] == bj);
+                    if (dup)
+                        continue;
+                    if (np < 64)
+                        pa[np] = bi, pb[np] = bj, pd[np] = bd, np++;
+                    else
+                    {
+                        int32_t worst = 0;
+                        for (int32_t q = 1; q < np; q++) worst = (pd[q] > pd[worst]) ? q : worst;
+                        if (bd < pd[worst])
+                            pa[worst] = bi, pb[worst] = bj, pd[worst] = bd;
+                    }
+                }
+            }
+        }
+        // The 8 closest, closest first (selection by index order on ties).
+        for (int32_t k = 0; k < 8 && np > 0; k++)
+        {
+            int32_t best = 0;
+            for (int32_t q = 1; q < np; q++) best = (pd[q] < pd[best]) ? q : best;
+            int32_t const i = pa[best], j = pb[best];
+            char          outR[96], inR[96];
+            Nav_PairReason(i, j, outR, sizeof(outR), true);
+            Nav_PairReason(j, i, inR, sizeof(inR), true);
+            auto const ni = &g_nav.nodes[i], nj = &g_nav.nodes[j];
+            fprintf(f, "PAIR comp %d sect %d -> comp %d%s sect %d dist %d nodes %d %d | out: %s | in: %s\n", c, ni->sect, nj->component,
+                    nj->component == g_nav.mainComponent ? " (main)" : "", nj->sect, pd[best], i, j, outR, inR);
+            pa[best] = pa[np - 1], pb[best] = pb[np - 1], pd[best] = pd[np - 1], np--;
+        }
+    }
+    DO_FREE_AND_NULL(navSectRorSE);
+    Nav_RestoreWorld();
+    Xfree(size), Xfree(spawns);
+    Bfclose(f);
+    OSD_Printf("bot_split_report: wrote %s\n", fileName);
+}
+
 // Why are sectors sa and sb not linked? A short reason for reports, from
 // sweeping between their closest nodes with doors open (offline use only:
 // it opens doors and lifts temporarily, then restores them).
@@ -3164,50 +3547,8 @@ void BotNav_WhyReason(int32_t sa, int32_t sb, char *out, int32_t outSize)
 
     Nav_HidePlayers();
     Nav_OpenDoors();
-    NavMoveInfo_t info, cinfo;
-    bool const    stand  = Nav_TestMoveInner(a, b, false, &info);
-    bool const    crouch = Nav_TestMoveInner(a, b, true, &cinfo);
+    Nav_PairReason(bestA, bestB, out, outSize, false);
     Nav_RestoreWorld();
-
-    if (stand || crouch)
-    {
-        Bsnprintf(out, outSize, "sweep-ok rise:%d (%s)", rise, rise * 256 > NAV_MAX_JUMP_UP ? "too-high" : "sim/jump");
-        return;
-    }
-
-    char const *why = "?";
-    char        extra[48] = "";
-    switch (info.fail)
-    {
-        case NAVFAIL_VOID: why = "void"; break;
-        case NAVFAIL_HEADROOM: why = "headroom"; break;
-        case NAVFAIL_LAYER: why = "layer"; break;
-        case NAVFAIL_BLOCKED:
-        {
-            int32_t const hit = info.blockHit;
-            if ((hit & 49152) == 49152)
-            {
-                why = "sprite";
-                Bsnprintf(extra, sizeof(extra), ":%d", sprite[hit & (MAXSPRITES - 1)].picnum);
-            }
-            else if ((hit & 49152) == 32768)
-            {
-                auto const w = &wall[hit & (MAXWALLS - 1)];
-                if (w->nextsector < 0)
-                    why = "wall";
-                else
-                {
-                    why = "step";
-                    int32_t const ledge = getflorzofslope(w->nextsector, info.blockPos.x, info.blockPos.y);
-                    Bsnprintf(extra, sizeof(extra), ":%d", (a->pos.z - ledge) >> 8);
-                }
-            }
-            else
-                why = "blocked";
-            break;
-        }
-    }
-    Bsnprintf(out, outSize, "%s%s rise:%d crouch:%d", why, extra, rise, cinfo.fail);
 }
 
 void BotNav_BuildForMap(void)
@@ -3319,6 +3660,9 @@ void BotNav_BuildForMap(void)
     }
     navWhyQueued = 0;
 
+    if (navPendingSplit[0] && numplayers < 2)
+        Nav_SplitReport(navPendingSplit);
+    navPendingSplit[0] = 0;
     if (navPendingDump[0])
     {
         Nav_Dump(navPendingDump);
@@ -3550,6 +3894,21 @@ static int osdcmd_bot_nav_dump(osdcmdptr_t parm)
     return OSDCMD_OK;
 }
 
+static int osdcmd_bot_split_report(osdcmdptr_t parm)
+{
+    if (numplayers > 1)
+    {
+        OSD_Printf("bot_split_report: offline only\n");
+        return OSDCMD_OK;
+    }
+    char const *fileName = (parm->numparms >= 1) ? parm->parms[0] : "splitreport.txt";
+    if (!g_nav.built)
+        Bstrncpyz(navPendingSplit, fileName, sizeof(navPendingSplit));  // Once the next graph is built.
+    else
+        Nav_SplitReport(fileName);
+    return OSDCMD_OK;
+}
+
 static int osdcmd_bot_nav_why(osdcmdptr_t parm)
 {
     // Debug probe: it temporarily edits sectors, so keep it out of netgames.
@@ -3585,6 +3944,7 @@ static int osdcmd_bot_nav_why(osdcmdptr_t parm)
 void BotNav_RegisterCommands(void)
 {
     OSD_RegisterFunction("bot_nav_why", "bot_nav_why <sectA> <sectB> [liftLevel] | n<nodeA> n<nodeB>: explain why two sectors (their closest nodes) or two nodes are not linked", osdcmd_bot_nav_why);
+    OSD_RegisterFunction("bot_split_report", "bot_split_report [file]: (offline) why each graph region outside the main one is cut off: border pairs tested both ways", osdcmd_bot_split_report);
     OSD_RegisterFunction("bot_nav_dump", "bot_nav_dump [file]: write the nav graph, walls, spawns and items to a text file", osdcmd_bot_nav_dump);
 
     static osdcvardata_t cvar_nav_show

@@ -474,3 +474,30 @@ Result, 4 seeds against `d4ee43b1b`:
 | Rooms visited | 79.6% | 79.5% |
 
 Feelers fire 3.75 times per bot-minute. Ledge-guard stuck events fell by a third. The wall and player stuck categories barely moved. A follow-up makes the ray stop at blocking walls in doorways (fences, glass, force fields); the stair fix had let it through them. The avoid state now also resets on every new plan and on skip-ahead. Four seeds against the previous version: rooms 79.5% → 80.0%, items 9,138 → 9,235, everything else unchanged within noise.
+
+### Why regions are cut off: the border report (2026-12-03)
+
+`bot_split_report` (offline; `logsweep.sh SPLITS=1`, totals with `tools/bottest/borders.py`) takes every region outside the main graph component that has a spawn or 200+ nodes. It picks the closest node pairs across the region's border and tests each pair out of the region and into it:
+1. Does a link exist?
+2. Would the build's own link test make one (a dry run that leaves nothing behind)?
+3. If not, why: walk, crouch and jump sweeps; step height and room above it; a blocking wall's picture; a blocking sprite; a low ceiling; a lethal drop.
+
+**First finding.** 365 pairs that the link test would link had never been tried. They sat in 128 regions, holding 52 of the 76 cut-off spawns. Bridging skips any sector pair that already has a link somewhere, and the normal pass only tries close neighbours.
+
+**Joining pass.** `Nav_JoinComponents`, at the end of `Nav_BuildLinks`, fixes that. It computes the graph's strongly connected parts on foot. For every border between different parts, it tests the closest node pair both ways with the normal link test, up to 8 pairs per pair of parts. It runs twice.
+- It makes about 2,100 links over all maps; 11 untried pairs remain.
+- In play the 4-seed sweep is neutral (every headline number within noise). Build time is up about 30%.
+- The spawns outside the main component do not change (76 of 329): most new links lead *into* cut-off regions, and the way back stays blocked.
+
+**What really cuts regions off** (border pairs, out of / into regions):
+
+| Barrier | Out | In |
+|---|---|---|
+| Blocking walls in openings: railings, windows, glass, mirrors, force fields (picture 1151 over 663) | 282 | 270 |
+| Solid walls | 117 | 95 |
+| Steps 24–96 units (within the 84-unit jump reach, but the jump test fails from the chosen take-off; often with little room above the ledge) | 183 | 132 |
+| Steps over 96 units (lifts, jetpack) | 98 | 106 |
+| Low ceilings | 78 | 54 |
+| Blocking sprites, mostly GRATE1 (595) and CRACK1 (546) | 30 | 28 |
+
+**Next.** The "platforming" share: jumps with a better take-off point (a run-up, from further back) and crouch-jumps onto ledges with little headroom. After that, lifts and puzzles (force fields, touchplates) per case.
