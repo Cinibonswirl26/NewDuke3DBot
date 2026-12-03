@@ -773,6 +773,8 @@ static void Nav_SampleSectorLevels(int16_t sect)
 
 static int32_t  Nav_NearestInSector(int32_t x, int32_t y, int32_t z, int16_t sect, int32_t maxDist);
 static int16_t *navSectRorSE;
+// Nav_TryLink also tries level and downward jumps (Nav_JoinComponents only).
+static bool navJumpAnyHeight;
 
 typedef struct
 {
@@ -1043,6 +1045,12 @@ static int32_t Nav_TestJumpInner(NavNode_t const *a, NavNode_t const *b, int32_t
             if (BotSim_Step(&st, &in) < 0)
                 break;
 
+            // Never through an exit sector (it ends the round), and never
+            // near an SE7 room-over-room warp (the engine moves the player
+            // when the eye comes within 6144 of it; the replica does not).
+            if (Nav_IsExitSector(st.sect) || (navSectRorSE && navSectRorSE[st.sect] >= 0 && klabs(sprite[navSectRorSE[st.sect]].z - st.pos.z) < 6144))
+                break;
+
             if (st.fallDamage >= BOTSIM_DEATH_DAMAGE)
                 break;
 
@@ -1083,7 +1091,7 @@ static bool Nav_TestWalkSim(NavNode_t const *a, NavNode_t const *b)
         in.svel = (ed > 16) ? (ey * 2880) / ed : 0;
         in.bits = 0;
 
-        if (BotSim_Step(&st, &in) < 0)
+        if (BotSim_Step(&st, &in) < 0 || Nav_IsExitSector(st.sect))
             return false;
         if (st.on_ground && ed < 64 && klabs(st.pos.z + NAV_EYE_STAND - b->pos.z) < (10 << 8))
             return true;
@@ -1222,7 +1230,7 @@ static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
                 int32_t       warpDamage, warpTicks;
                 // The warp fires when the eye gets within 6144 of the effector.
                 int32_t const preDrop = (sprite[se].z - 6144) - eyeTop;
-                if (to >= 0 && Nav_WarpFallOk(preDrop, sprite[other].z + 6144 + NAV_EYE_STAND, to, &warpDamage, &warpTicks))
+                if (to >= 0 && !(g_nav.nodes[to].flags & NNF_DEADLY) && Nav_WarpFallOk(preDrop, sprite[other].z + 6144 + NAV_EYE_STAND, to, &warpDamage, &warpTicks))
                 {
                     *outInfo = info;
                     auto l   = Nav_EmitLink(to, NL_TELEPORT, baseCost + (3 + warpTicks + warpDamage * 3) * NAV_COST_SCALE, &info, warpDamage);
@@ -1271,10 +1279,10 @@ static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
     }
 
     // A jump can only help if what stopped us is a step (a passable red wall
-    // whose floor is within jump reach), a sprite to hop onto or over, or a
-    // low opening (a window or vent: in the air the eye only needs to clear
-    // the top of it).
-    bool jumpable = simFail || walkInfo.fail == NAVFAIL_HEADROOM;
+    // whose floor is within jump reach), a sprite to hop onto or over, or (in
+    // the joining pass) a low opening: a window or vent, which in the air the
+    // eye only needs to clear the top of.
+    bool jumpable = simFail || (navJumpAnyHeight && walkInfo.fail == NAVFAIL_HEADROOM);
     {
         int32_t const hit = walkInfo.blockHit;
         if ((hit & 49152) == 49152)
@@ -1290,14 +1298,16 @@ static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
         }
     }
 
-    // Any height: a jump up a ledge, over a sill or through a window, or down
-    // past what blocks a walk (it may land lower: its fall damage counts).
-    // Not out of water (there the player swims), and not down into water or
-    // into a sector whose fall passes an SE7 warp: the replica models neither.
-    int32_t const stepUp  = (a->flags & NNF_WATER) ? (4 << 8) : PLAYER_STEP_HEIGHT - (4 << 8);
-    bool const    upward  = rise > stepUp;
-    bool const    warpBelow = navSectRorSE && navSectRorSE[b->sect] >= 0;
-    if (jumpable && !(a->flags & NNF_UNDERWATER) && (upward || !((b->flags & NNF_UNDERWATER) || warpBelow)))
+    // Up a ledge. In the joining pass (navJumpAnyHeight) also level and
+    // down: over a sill, through a window, across a gap (it may land lower:
+    // its fall damage counts). Those are less sure in play (a bot pushed off
+    // the take-off line, a floor that moves), so they are only made where
+    // they join parts of the graph that are cut off from each other. Never
+    // out of water (there the player swims) and never down into deep water
+    // (the replica does not model diving in).
+    int32_t const stepUp = (a->flags & NNF_WATER) ? (4 << 8) : PLAYER_STEP_HEIGHT - (4 << 8);
+    bool const    upward = rise > stepUp;
+    if (jumpable && !(a->flags & NNF_UNDERWATER) && (upward || (navJumpAnyHeight && !(b->flags & NNF_UNDERWATER))))
     {
         int32_t       damage;
         int32_t const ticks = Nav_TestJump(a, b, &damage);
@@ -1854,6 +1864,11 @@ static void Nav_JoinComponents(void)
         return;
     int32_t *comp  = (int32_t *)Xmalloc(n * sizeof(int32_t));
     int32_t  tried = 0, made = 0;
+    // Node pairs tested in round 1: round 2 runs in the same world, so a
+    // pair that came up again would give the same links again (a warp link
+    // goes to another node than the pair's, so the link check misses it).
+    uint64_t *done    = NULL;
+    int32_t   numDone = 0;
     struct Cand
     {
         uint64_t key;  // Pair of parts.
@@ -1932,19 +1947,30 @@ static void Nav_JoinComponents(void)
                 cand[uniq++] = cand[c];
         }
         numCand = uniq;
+        if (round == 0)
+            done = (uint64_t *)Xmalloc(max(numCand, 1) * sizeof(uint64_t));
         int32_t const before = navNumTemp;
         for (int32_t c = 0, run = 0; c < numCand; c++)
         {
             run = (c > 0 && cand[c].key == cand[c - 1].key) ? run + 1 : 0;
             if (run >= 8)
                 continue;
+            uint64_t const pairKey = ((uint64_t)(uint32_t)cand[c].i << 32) | (uint32_t)cand[c].j;
+            if (round > 0 && std::binary_search(done, done + numDone, pairKey))
+                continue;
             NavMoveInfo_t info;
+            navJumpAnyHeight = true;
             if (!exists(cand[c].i, cand[c].j))
                 Nav_TryLink(cand[c].i, cand[c].j, &info);
             if (!exists(cand[c].j, cand[c].i))
                 Nav_TryLink(cand[c].j, cand[c].i, &info);
+            navJumpAnyHeight = false;
             tried++;
+            if (round == 0)
+                done[numDone++] = pairKey;
         }
+        if (round == 0)
+            std::sort(done, done + numDone);
         made += navNumTemp - before;
         Xfree(cand);
         Xfree(have);
@@ -1952,6 +1978,7 @@ static void Nav_JoinComponents(void)
             break;
     }
     Xfree(comp);
+    DO_FREE_AND_NULL(done);
     LOG_F(INFO, "BotNav: joining parts: %d border pairs tried, %d links made", tried, made);
 }
 
@@ -3358,8 +3385,10 @@ static void Nav_PairReason(int32_t ai, int32_t bi, char *out, int32_t outSize, b
         static char const *const names[] = { "walk", "crouch", "drop", "jump", "swim", "dive", "surface", "teleport", "ride", "jetpack" };
         int32_t const            before  = navNumTemp;
         NavMoveInfo_t            dry;
-        navCurFrom = ai;
+        navCurFrom       = ai;
+        navJumpAnyHeight = true;  // As the joining pass tests pairs across parts.
         Nav_TryLink(ai, bi, &dry);
+        navJumpAnyHeight = false;
         if (navNumTemp > before)
         {
             int32_t const type = navTemp[navNumTemp - 1].link.type;
@@ -3464,10 +3493,10 @@ static void Nav_SplitReport(char const *fileName)
 
     Nav_HidePlayers();
     Nav_OpenDoors();
-    Nav_IndexRorTransports();  // As during the build, so dry-run link tests match it.
     int32_t *savedLifts = Nav_SaveLifts();
     if (savedLifts)
         Nav_SetAllLifts(0);
+    Nav_IndexRorTransports();  // As during the build, so dry-run link tests match it.
     for (int32_t c = 0; c < numComps; c++)
     {
         if (c == g_nav.mainComponent || (size[c] < 200 && !spawns[c]))
@@ -3596,10 +3625,10 @@ void BotNav_WhyReason(int32_t sa, int32_t sb, char *out, int32_t outSize)
 
     Nav_HidePlayers();
     Nav_OpenDoors();
-    Nav_IndexRorTransports();  // As during the build, so the dry-run link test matches it.
     int32_t *savedLifts = Nav_SaveLifts();
     if (savedLifts)
         Nav_SetAllLifts(0);
+    Nav_IndexRorTransports();  // As during the build, so the dry-run link test matches it.
     Nav_PairReason(bestA, bestB, out, outSize, false);
     Nav_RestoreLifts(savedLifts);
     DO_FREE_AND_NULL(navSectRorSE);

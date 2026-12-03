@@ -1727,11 +1727,19 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
             {
                 auto const    from     = &g_nav.nodes[bp->wp[max(bp->cur - 1, 0)].node];
                 int32_t const fromDist = Path_Dist2D(from->pos.x - p->pos.x, from->pos.y - p->pos.y);
-                // Jump from the proven take-off point, or when stalled below
-                // the ledge after arriving some other way (pushed, skipped).
-                bool const stalled = gameTick - bp->progressTick > 8 && dist < 384;
+                // Jump from the proven take-off point, or, for a jump up a
+                // ledge, when stalled below it after arriving some other way
+                // (pushed, skipped). A jump across a gap or down through a
+                // window is only safe from the take-off point: go back to it.
+                bool const upward  = g_nav.nodes[wp->node].pos.z < (int32_t)actor[p->i].floorz - PLAYER_STEP_HEIGHT;
+                bool const stalled = upward && gameTick - bp->progressTick > 8 && dist < 384;
                 if (p->on_ground && (fromDist < 128 || stalled) && p->jumping_counter == 0 && bp->jumpHold <= 0)
                     bp->jumpHold = 10;
+                else if (p->on_ground && !upward && fromDist >= 128 && bp->jumpHold <= 0)
+                {
+                    out->fvel = ((from->pos.x - p->pos.x) * BOTPATH_MAXINPUT) / fromDist;
+                    out->svel = ((from->pos.y - p->pos.y) * BOTPATH_MAXINPUT) / fromDist;
+                }
                 // Jumping into a vent: tuck in 4 ticks after take-off, as the
                 // link was proven (Nav_TestJump); jumping_counter grows by 180
                 // per tick. Crouching sooner kills the jump.
@@ -1947,13 +1955,22 @@ bool BotPath_LedgeGuard(int playerNum, int32_t *fvel, int32_t *svel, bool moment
     if (p->cursectnum < 0 || p->jetpack_on)
         return false;
 
-    // Following a planned drop / jump / teleport: the plan knows best.
+    // Following a planned drop / jump / teleport: the plan knows best. A
+    // jump was proven from its take-off node: only near it, or in the air on
+    // our own jump (not knocked off a ledge). Jumps also go across gaps and
+    // down through windows, so a bot pushed aside keeps the guard.
     auto const bp = &botPaths[playerNum];
     if (bp->valid && bp->cur < bp->len)
     {
         int32_t const t = bp->wp[bp->cur].linkType;
-        if (t == NL_DROP || t == NL_JUMP || t == NL_TELEPORT || t == NL_DIVE)
+        if (t == NL_DROP || t == NL_TELEPORT || t == NL_DIVE)
             return false;
+        if (t == NL_JUMP)
+        {
+            auto const from = &g_nav.nodes[bp->wp[max(bp->cur - 1, 0)].node];
+            if ((!p->on_ground && p->jumping_counter > 0) || Path_Dist2D(from->pos.x - p->pos.x, from->pos.y - p->pos.y) < 128)
+                return false;
+        }
     }
 
     bool const boots = p->inv_amount[GET_BOOTS] > 0;
