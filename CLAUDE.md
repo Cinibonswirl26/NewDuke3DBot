@@ -104,6 +104,9 @@ Things that will bite you:
   `bot_nav_show`, `bot_path_show`.
 - `bot_split_report [file]` (offline): every region outside the main graph component, its
   closest border pairs tested both ways (existing link, dry-run link test, or why not).
+- Level and downward jump links (sills, windows, gaps) are made only by the joining pass
+  (`Nav_JoinComponents`, `navJumpAnyHeight`), where they connect cut-off parts: made
+  everywhere they added stuck events where a walking route already existed.
 - Offline test helpers: `bot_seed N` (shifts every bot's random seed; set before the map
   loads), `bot_at <tick> <command>` (runs a console command mid-match), and `bot_mark
   [note]` (logs every bot's position, path and goal; the user can bind it to a key,

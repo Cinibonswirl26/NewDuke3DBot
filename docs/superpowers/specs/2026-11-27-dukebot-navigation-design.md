@@ -485,7 +485,7 @@ Feelers fire 3.75 times per bot-minute. Ledge-guard stuck events fell by a third
 **First finding.** 365 pairs that the link test would link had never been tried. They sat in 128 regions, holding 52 of the 76 cut-off spawns. Bridging skips any sector pair that already has a link somewhere, and the normal pass only tries close neighbours.
 
 **Joining pass.** `Nav_JoinComponents`, at the end of `Nav_BuildLinks`, fixes that. It computes the graph's strongly connected parts on foot. For every border between different parts, it tests the closest node pair both ways with the normal link test, up to 8 pairs per pair of parts. It runs twice.
-- It makes about 2,100 links over all maps; 11 untried pairs remain.
+- It makes about 2,100 links over all maps; 11 untried pairs remain. (Correction: most of these were copies of links that already existed. A one-way link leaves its two ends in different parts, so the pass tested the same pair again. Since 825c6cda0 it skips existing links; on its own it makes about 150 new links.)
 - In play the 4-seed sweep is neutral (every headline number within noise). Build time is up about 30%.
 - The spawns outside the main component do not change (76 of 329): most new links lead *into* cut-off regions, and the way back stays blocked.
 
@@ -501,3 +501,51 @@ Feelers fire 3.75 times per bot-minute. Ledge-guard stuck events fell by a third
 | Blocking sprites, mostly GRATE1 (595) and CRACK1 (546) | 30 | 28 |
 
 **Next.** The "platforming" share: jumps with a better take-off point (a run-up, from further back) and crouch-jumps onto ledges with little headroom. After that, lifts and puzzles (force fields, touchplates) per case.
+
+### Platforming: jumps across cut-off borders (2026-12-03)
+
+**Measured first.** For every border pair, the split report ran four jump variants: the build's jump, a later take-off (jump after 0 to 20 ticks of running), a running start (full speed at the take-off node), and a jump on first contact. The later take-off and the running start would add only 6 to 11 pairs each way, so the follower needs no run-up action.
+
+The plain jump already works on 139 border pairs leading out of cut-off regions and 101 leading in. The build had never tested them: it tried a jump only when the target was more than a step higher (16 units). It never tried one over a sill, through a window, across a gap, or down past something that blocks a walk.
+
+**Change.**
+- `Nav_TryLink` also tries the jump when the walk is blocked by a low opening (in the air, the eye only needs to clear the top of a window or vent), and for level and downward jumps.
+- The landing's fall damage, from the replica, goes into the link's damage and cost.
+- The jump test fails inside an exit sector: the engine ends the round for any player in one, even in the air. It also fails within 6144 of an SE7 room-over-room warp, the engine's own rule.
+
+**Tried everywhere first (825c6cda0), then restricted.** Allowing these jumps on every pair gave the largest graph gain (spawns in the main component 253 → 258 of 329, reachable items 2,195 → 2,274 of 3,000). But stuck events on jump links rose 225 → 354 per 4 seeds, mostly on level jumps (86 → 374) and downward jumps (20 → 207) where a walking route already existed.
+- One example: a level jump onto an SE31 floor that was tested raised and is lowered in play.
+- Another: a level jump into a window the bot hits in mid-air.
+
+Since 963705a60, level, downward and low-opening jumps are tried only in the joining pass, where they connect parts of the graph that are otherwise cut off. Everywhere else the old rule stands.
+
+**Follower.**
+- On a jump link the ledge guard stands down only within 128 of the take-off node, or in the air on the bot's own jump. Before, it stood down for the whole link; that was harmless while all jumps went up a ledge.
+- The "stalled below the ledge" jump is for upward jumps only.
+- For a level or downward jump, a bot pushed away from the take-off node walks back to it before jumping.
+
+**Results, 4 seeds, 41 maps, against 8e485f900:**
+
+| | 8e485f900 | 963705a60 |
+|---|---|---|
+| Spawns in the main component | 253 | 254 |
+| Reachable items (graph) | 2,195 | 2,242 |
+| Item reach % | 72.7 | 74.3 |
+| Secrets reachable (on foot / with jetpack) | 112 / 134 | 120 / 142 |
+| Failed goals | 7,158 | 6,107 |
+| Stranded seconds per bot-minute | 12.00 | 11.56 |
+| Stuck events per bot-minute | 3.31 | 3.36 |
+| Stuck events on jump links (4 seeds) | 225 | 276 |
+| Rooms visited | 79.9% | 79.3% |
+| Items picked | 9,119 | 9,114 |
+| Build time (41 maps) | 93.8 s | 101.4 s |
+
+- Rooms and items are within noise: the seed spread for rooms is 0.7 to 3.1 points.
+- Secret pickups (756 → 709) are within noise too: the seed spread is about 100.
+- Fall deaths 26 → 31 are not from jumps: deaths while falling on jump links are 16 before and 15 after.
+- Trips done fell from 6,198 to 5,438 because trips are longer (43 → 47 ticks planned per trip). Bots now go to spots that were cut off before.
+
+**Remaining barriers, the top three:**
+- blocking walls (railings, glass, force fields): about 280 pairs each way;
+- solid walls: about 120;
+- steps over 96 units (lifts, jetpack): about 100.
