@@ -192,6 +192,7 @@
     <ClInclude Include="..\..\source\netduke32\src\bot_debug.h" />
     <ClInclude Include="..\..\source\netduke32\src\bot_nav.h" />
     <ClInclude Include="..\..\source\netduke32\src\bot_path.h" />
+    <ClInclude Include="..\..\source\netduke32\src\bot_navcache.h" />
     <ClInclude Include="..\..\source\netduke32\src\bot_sim.h" />
     <ClInclude Include="..\..\source\netduke32\src\funct.h" />
     <ClInclude Include="..\..\source\netduke32\src\function.h" />
@@ -247,6 +248,7 @@
     <ClCompile Include="..\..\source\netduke32\src\bot_debug.cpp" />
     <ClCompile Include="..\..\source\netduke32\src\bot_nav.cpp" />
     <ClCompile Include="..\..\source\netduke32\src\bot_path.cpp" />
+    <ClCompile Include="..\..\source\netduke32\src\bot_navcache.cpp" />
     <ClCompile Include="..\..\source\netduke32\src\bot_sim.cpp" />
     <ClCompile Include="..\..\source\netduke32\src\game.cpp" />
     <ClCompile Include="..\..\source\netduke32\src\gamedef.cpp" />
