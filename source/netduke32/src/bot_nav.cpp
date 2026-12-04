@@ -22,6 +22,7 @@ as published by the Free Software Foundation.
 #include "timer.h"
 #include "bot_nav.h"
 #include "bot_sim.h"
+#include "bot_navcache.h"
 
 #include <algorithm>
 
@@ -3647,6 +3648,9 @@ void BotNav_BuildForMap(void)
 
     uint64_t const t0 = timerGetPerformanceCounter();
 
+    // Before the build changes anything in the world (doors, lifts, players).
+    uint64_t const cacheKey = BotNavCache_Key();
+
     g_nav.sectFirstNode = (int32_t *)Xcalloc(numsectors, sizeof(int32_t));
     g_nav.sectNumNodes  = (int32_t *)Xcalloc(numsectors, sizeof(int32_t));
     navHashHead         = (int32_t *)Xmalloc(NAV_HASH_SIZE * sizeof(int32_t));
@@ -3657,22 +3661,32 @@ void BotNav_BuildForMap(void)
     Nav_MarkBreakables();
     Nav_HidePlayers();
 
+    // The cache holds the nodes and links (the slow part); everything after
+    // the link build is computed from them as usual.
+    bool const cached = BotNavCache_Load(cacheKey);
+
     // Ordinary sectors are sampled with doors as they really are (shut), so
     // nodes keep a player's distance from closed doors. Door sectors are
     // then sampled open, and links are tested with doors open.
-    for (int16_t s = 0; s < numsectors; s++)
-        if (!Nav_IsDoorSector(s) && !BotNav_IsBreakable(s))
-            Nav_SampleSectorLevels(s);
+    if (!cached)
+        for (int16_t s = 0; s < numsectors; s++)
+            if (!Nav_IsDoorSector(s) && !BotNav_IsBreakable(s))
+                Nav_SampleSectorLevels(s);
 
     Nav_OpenDoors();
 
-    for (int16_t s = 0; s < numsectors; s++)
-        if (Nav_IsDoorSector(s) || BotNav_IsBreakable(s))
-            Nav_SampleSectorLevels(s);
+    if (!cached)
+        for (int16_t s = 0; s < numsectors; s++)
+            if (Nav_IsDoorSector(s) || BotNav_IsBreakable(s))
+                Nav_SampleSectorLevels(s);
 
     Nav_IndexRorTransports();
     Nav_MarkRemoteDoors();
-    Nav_BuildLinks();
+    if (!cached)
+    {
+        Nav_BuildLinks();
+        BotNavCache_Save(cacheKey);
+    }
     DO_FREE_AND_NULL(navSectRorSE);
 
     Nav_RestoreWorld();
@@ -4034,4 +4048,5 @@ void BotNav_RegisterCommands(void)
     static osdcvardata_t cvar_nav_show
     = { "bot_nav_show", "bot_nav_show: draw the bot nav graph on the 2D map (1 = nodes, 2 = nodes + links)", (void *)&bot_nav_show, CVAR_INT, 0, 2 };
     OSD_RegisterCvar(&cvar_nav_show, osdcmd_cvar_set);
+    BotNavCache_RegisterCommands();
 }

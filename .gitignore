@@ -100,3 +100,4 @@ project.xcworkspace/
 /tools/bottest/logs*/
 /tools/bottest/__pycache__/
 /botrun-par/
+/botnav/

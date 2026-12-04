@@ -102,6 +102,9 @@ Things that will bite you:
   `bot_physics`, `bot_give_jetpack` (offline test cheat), `bot_goto <sector>` (offline
   test: all bots head there, e.g. to check a breakable wall or a puzzle door),
   `bot_nav_show`, `bot_path_show`.
+- Each map's graph is cached in `botnav/<MAP>.nav` (in the run folder) and reused while the map
+  and the binary are unchanged (the key hashes the binary's bytes, so any code change misses). `bot_nav_cache 0` turns it off.
+  `determinism.sh` builds in run 1 and loads the cache in run 2, so it also checks cached = fresh.
 - `bot_split_report [file]` (offline): every region outside the main graph component, its
   closest border pairs tested both ways (existing link, dry-run link test, or why not).
 - Level and downward jump links (sills, windows, gaps) are made only by the joining pass

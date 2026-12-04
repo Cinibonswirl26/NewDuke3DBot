@@ -549,3 +549,26 @@ Since 963705a60, level, downward and low-opening jumps are tried only in the joi
 - blocking walls (railings, glass, force fields): about 280 pairs each way;
 - solid walls: about 120;
 - steps over 96 units (lifts, jetpack): about 100.
+
+## Prebuilt graphs: the nav cache (2026-12-04)
+
+**Why.** Building the graph at map load, on every machine, under the lockstep rules, limits how much work the build can do: every test must be cheap. The user chose to build each map's graph once and reuse it, automatically, with nothing for the player to do. This is the first step; it makes room for heavier link discovery later (trying a spread of moves from every node instead of testing chosen node pairs).
+
+**How it works** (`bot_navcache.cpp`).
+- The first time a map is played with bots, the build runs as before and saves the nodes, links and per-sector node index to `botnav/<MAP>.nav` (in the game folder, next to the config). Later loads read that file instead of sampling and testing links. Everything after the link build (components, frames, puzzles, traps, secrets, reach stats) still runs from the loaded graph.
+- The file is keyed by a hash of everything the build reads: sectors and walls (raw), sprites field by field with effector `t_data`, the order of the status and sector sprite lists (link order sets A*'s tie-breaks), `tilesiz` and `picanm`, gravity and player friction, the node and link struct sizes, and the bytes of the running game binary. Any difference is a miss and a fresh build, which then overwrites the file. One file per map name, so the folder never grows past one file per map.
+- Why the binary's bytes: the revision string and build time live in `rev.cpp`, which Visual Studio only recompiles when it changes, so an incremental Windows build with changed graph code would have kept the old key and loaded a stale graph (a desync against a peer without the file). If the binary can't be read (only Windows and Linux are handled), nothing is cached.
+- Player sprites are left out of the key: the build makes them non-blocking. A file made with 8 players is used with 2 or 4, and gives the same graph as a fresh build with that count (checked on E4L8).
+- The payload is deflated (miniz, level 1) and checked with an XXH3 hash; a damaged file is rebuilt. Files are written to `.tmp` and renamed.
+- `bot_nav_cache 0` always builds and never writes.
+
+**Netgame safety.** The build is deterministic, so a hit gives exactly the graph a fresh build gives: a peer with a cache stays in sync with one without. A missing key input could only cause a stale hit, so the key hashes more than the build needs. The cache changes how fast the graph is made, never what it is.
+
+**Measured** (all 41 Atomic maps, 8 bots):
+- `bot_nav_dump` output is byte-identical between the fresh build and the cached load on every map.
+- `determinism.sh` now clears the cache, builds in run 1 and loads in run 2, and also compares the two nav dumps. E1L6 and E4L8: identical graphs, traces and reports. With `NAVCACHE=0` both runs build.
+- Load time: 2–244 ms instead of 0.04–8.4 s (E4L9 8.4 s → 98 ms; E2L10 7.3 s → 244 ms, most of it in the post-passes).
+- Files: 52 MB for all 41 maps (3.3 MB for E4L9); 227 MB before compression.
+- Sweeps (`logsweep.sh`) wipe each run folder, so they still build fresh every time.
+
+**Not done yet.** Building every map's graph in the background at launch: the build changes the world arrays (doors, lifts) for a moment, so it can't run alongside a game. A map's first load with bots still takes its full build time.
