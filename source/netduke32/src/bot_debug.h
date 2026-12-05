@@ -29,6 +29,7 @@ as published by the Free Software Foundation.
 extern int32_t bot_debug;
 extern int32_t bot_turbo;
 extern int32_t bot_testGoalSect;  // bot_goto (offline tests only).
+extern int32_t bot_exp;
 extern int32_t bot_seed;          // Offline tests only: shifts the bots' random seeds.
 
 void BotDebug_RegisterCommands(void);

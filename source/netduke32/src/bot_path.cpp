@@ -20,6 +20,8 @@ as published by the Free Software Foundation.
 #include "osd.h"
 #include "bot_path.h"
 #include "bot_nav.h"
+#include "bot_sim.h"
+#include "bot_debug.h"
 
 BotPath_t botPaths[MAXPLAYERS];
 int32_t   bot_path_show;
@@ -1679,7 +1681,73 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
     // clearer side, kept for 8 ticks so the bot does not wobble.
     if (advanced || !bp->valid)
         bp->avoidUntil = 0;  // A new waypoint or plan: look again.
-    if (dist > (lastWaypoint ? 128 : 96) && p->on_ground && wp->linkType == NL_WALK && !(wp->linkFlags & (NLF_DOOR | NLF_LIFT | NLF_BREAK))
+    // BLITZ bit 4: lookahead steering. Replay the planned input for 8 ticks
+    // with the physics replica; if it makes poor progress towards the
+    // waypoint (a wall, a pillar, a corner the body clips) or drops off a
+    // ledge, try headings up to 67 degrees either side and take the best.
+    // Replaces the feelers. Kept 6 ticks to avoid wobbling.
+    if ((bot_exp & 4) && dist > (lastWaypoint ? 128 : 96) && p->on_ground && wp->linkType == NL_WALK && !(wp->linkFlags & (NLF_DOOR | NLF_LIFT | NLF_BREAK))
+        && !(g_nav.sectFrame && g_nav.sectFrame[p->cursectnum] >= 0) && sector[p->cursectnum].lotag != ST_1_ABOVE_WATER
+        && sector[p->cursectnum].lotag != ST_2_UNDERWATER)
+    {
+        int32_t const fa = out->faceAngle;
+        auto const score = [&](int32_t off) -> int32_t {
+            BotSimState st;
+            BotSim_FromPlayer(playerNum, &st);
+            auto const ownSpr = &sprite[p->i];
+            int16_t const ownCstat = ownSpr->cstat;
+            ownSpr->cstat &= ~257;  // Our own body must not block the replay (restored below).
+            int32_t const result = [&]() -> int32_t {
+            int32_t const a = (fa + off) & 2047;
+            BotSimInput in;
+            in.fvel = (sintable[(a + 512) & 2047] * BOTPATH_MAXINPUT) >> 14;
+            in.svel = (sintable[a] * BOTPATH_MAXINPUT) >> 14;
+            in.bits = 0;
+            int32_t const z0 = st.pos.z;
+            for (int32_t t = 0; t < 8; t++)
+            {
+                if (BotSim_Step(&st, &in) < 0)
+                    return INT32_MIN;
+                if (st.fallDamage > 0 || st.pos.z - z0 > (32 << 8) + max(0, target.z - p->pos.z))
+                    return INT32_MIN;  // Off a ledge we did not plan to drop from.
+                if (Path_Dist2D(target.x - st.pos.x, target.y - st.pos.y) < 64)
+                    break;
+            }
+            return dist - Path_Dist2D(target.x - st.pos.x, target.y - st.pos.y);  // Progress made.
+            }();
+            ownSpr->cstat = ownCstat;
+            return result;
+        };
+        int32_t best = (gameTick < bp->avoidUntil) ? bp->avoidSide : 0;
+        int32_t const s0 = score(best);
+        int32_t const want = min(dist - 64, 8 * 120) / 2;  // At least half the progress a clear run makes.
+        if (s0 < want)
+        {
+            int32_t bestScore = s0;
+            static int32_t const offs[] = { 0, -128, 128, -256, 256, -384, 384 };
+            for (int32_t const o : offs)
+            {
+                if (o == best)
+                    continue;
+                int32_t const sc = score(o);
+                if (sc > bestScore + 32)
+                    bestScore = sc, best = o;
+            }
+            if (best != 0)
+            {
+                bp->avoidSide  = best;
+                bp->avoidUntil = gameTick + 6;
+                bp->avoidEvents++;
+            }
+        }
+        if (best != 0)
+        {
+            int32_t const a = (fa + best) & 2047;
+            out->fvel       = (sintable[(a + 512) & 2047] * BOTPATH_MAXINPUT) >> 14;
+            out->svel       = (sintable[a] * BOTPATH_MAXINPUT) >> 14;
+        }
+    }
+    else if (!(bot_exp & 4) && dist > (lastWaypoint ? 128 : 96) && p->on_ground && wp->linkType == NL_WALK && !(wp->linkFlags & (NLF_DOOR | NLF_LIFT | NLF_BREAK))
         && !(g_nav.sectFrame && g_nav.sectFrame[p->cursectnum] >= 0) && sector[p->cursectnum].lotag != ST_1_ABOVE_WATER
         && sector[p->cursectnum].lotag != ST_2_UNDERWATER)
     {

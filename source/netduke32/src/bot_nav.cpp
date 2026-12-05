@@ -23,6 +23,7 @@ as published by the Free Software Foundation.
 #include "bot_nav.h"
 #include "bot_sim.h"
 #include "bot_navcache.h"
+#include "bot_debug.h"
 
 #include <algorithm>
 
@@ -1934,6 +1935,27 @@ static void Nav_JoinComponents(void)
                 }
             }
         }
+        // BLITZ bit 1: wide joining. Every node pair within 512 units whose
+        // nodes sit in different parts, not just across sector borders.
+        if (bot_exp & 1)
+        {
+            for (int32_t i = 0; i < n; i++)
+            {
+                if (g_nav.nodes[i].flags & (NNF_LIFTALT | NNF_DEADLY))
+                    continue;
+                Nav_HashQuery(g_nav.nodes[i].pos.x, g_nav.nodes[i].pos.y, 512, [&](int32_t j) {
+                    if (j <= i || comp[j] == comp[i] || (g_nav.nodes[j].flags & (NNF_LIFTALT | NNF_DEADLY)))
+                        return;
+                    int32_t const d = Nav_Dist2D(g_nav.nodes[i].pos.x - g_nav.nodes[j].pos.x, g_nav.nodes[i].pos.y - g_nav.nodes[j].pos.y);
+                    if (d > 512)
+                        return;
+                    if (numCand >= maxCand)
+                        maxCand *= 2, cand = (Cand *)Xrealloc(cand, maxCand * sizeof(Cand));
+                    uint64_t const a = (uint64_t)min(comp[i], comp[j]), b = (uint64_t)max(comp[i], comp[j]);
+                    cand[numCand++] = { (a << 32) | b, d, i, j };
+                });
+            }
+        }
         // Per pair of parts, the 8 closest (full key order: deterministic).
         std::sort(cand, cand + numCand, [](Cand const &x, Cand const &y) {
             return x.key != y.key ? x.key < y.key : x.d != y.d ? x.d < y.d : x.i != y.i ? x.i < y.i : x.j < y.j;
@@ -1954,7 +1976,7 @@ static void Nav_JoinComponents(void)
         for (int32_t c = 0, run = 0; c < numCand; c++)
         {
             run = (c > 0 && cand[c].key == cand[c - 1].key) ? run + 1 : 0;
-            if (run >= 8)
+            if (run >= ((bot_exp & 1) ? 32 : 8))
                 continue;
             uint64_t const pairKey = ((uint64_t)(uint32_t)cand[c].i << 32) | (uint32_t)cand[c].j;
             if (round > 0 && std::binary_search(done, done + numDone, pairKey))
@@ -1981,6 +2003,127 @@ static void Nav_JoinComponents(void)
     Xfree(comp);
     DO_FREE_AND_NULL(done);
     LOG_F(INFO, "BotNav: joining parts: %d border pairs tried, %d links made", tried, made);
+}
+
+// BLITZ bit 2: find links by simulating moves. From every node near an
+// edge (fewer than 8 links), run the physics replica in 16 directions with
+// three programs (run, jump at once, run 6 ticks then jump). Wherever it
+// comes to rest in another part of the graph, the node there is a candidate;
+// the normal link test (any-height jumps allowed) decides. Bit 8 also adds
+// the simulated move itself as a link when the link test refuses it (upper
+// bound: the follower steers straight at the node, not along the program).
+static void Nav_SimDiscover(void)
+{
+    int32_t const n = g_nav.numNodes;
+    if (n <= 0)
+        return;
+    uint64_t const t0   = timerGetPerformanceCounter();
+    int32_t       *comp = (int32_t *)Xmalloc(n * sizeof(int32_t));
+    Nav_TempComponents(comp);
+    int32_t *deg = (int32_t *)Xcalloc(n, sizeof(int32_t));
+    for (int32_t t = 0; t < navNumTemp; t++) deg[navTemp[t].from]++;
+
+    struct Cand
+    {
+        int32_t a, b, prog, ticks, dmg;
+    };
+    int32_t numCand = 0, maxCand = 4096, sims = 0, steps = 0;
+    Cand   *cand = (Cand *)Xmalloc(maxCand * sizeof(Cand));
+
+    for (int32_t ai = 0; ai < n; ai++)
+    {
+        auto const a = &g_nav.nodes[ai];
+        if (deg[ai] >= 8 || (a->flags & (NNF_LIFTALT | NNF_DEADLY | NNF_WATER | NNF_UNDERWATER | NNF_CROUCH)) || BotNav_IsLift(a->sect))
+            continue;
+        for (int32_t h = 0; h < 16; h++)
+        {
+            int32_t const ang = h * 128;
+            int32_t const cx = sintable[(ang + 512) & 2047], cy = sintable[ang & 2047];
+            for (int32_t prog = 0; prog < 3; prog++)
+            {
+                BotSimState st;
+                Bmemset(&st, 0, sizeof(st));
+                st.pos       = { a->pos.x, a->pos.y, a->pos.z - Nav_EyeOffset(a->sect, false) };
+                st.sect      = a->sect;
+                st.runspeed  = g_playerFriction;
+                st.on_ground = 1;
+                sims++;
+                bool    air = false;
+                int32_t lastB = -1, blocked = 0;
+                int32_t const maxT = prog == 0 ? 14 : 34;
+                for (int32_t t = 0; t < maxT; t++)
+                {
+                    BotSimInput in;
+                    in.fvel = (cx * 2880) >> 14;
+                    in.svel = (cy * 2880) >> 14;
+                    in.bits = (prog == 1 && t == 0) || (prog == 2 && t >= 6 && t < 8) ? BIT(SK_JUMP) : 0;
+                    vec3_t const before = st.pos;
+                    int32_t const r = BotSim_Step(&st, &in);
+                    steps++;
+                    if (r < 0 || Nav_IsExitSector(st.sect) || st.fallDamage >= BOTSIM_DEATH_DAMAGE
+                        || (navSectRorSE && navSectRorSE[st.sect] >= 0 && klabs(sprite[navSectRorSE[st.sect]].z - st.pos.z) < 6144))
+                        break;
+                    if (Nav_SectLotag(st.sect) == ST_1_ABOVE_WATER || Nav_SectLotag(st.sect) == ST_2_UNDERWATER)
+                        break;
+                    if (!st.on_ground)
+                        air = true;
+                    blocked = (Nav_Dist2D(st.pos.x - before.x, st.pos.y - before.y) < 16) ? blocked + 1 : 0;
+                    if (blocked >= 4 && st.on_ground)
+                        break;
+                    if (!st.on_ground || st.jumping_counter)
+                        continue;
+                    int32_t const feet = st.pos.z + NAV_EYE_STAND;
+                    int32_t const b    = Nav_NearestInSector(st.pos.x, st.pos.y, feet, st.sect, 96);
+                    if (b >= 0 && b != lastB && b != ai && comp[b] != comp[ai] && klabs(g_nav.nodes[b].pos.z - feet) < (8 << 8)
+                        && !(g_nav.nodes[b].flags & (NNF_LIFTALT | NNF_DEADLY)))
+                    {
+                        if (numCand >= maxCand)
+                            maxCand *= 2, cand = (Cand *)Xrealloc(cand, maxCand * sizeof(Cand));
+                        cand[numCand++] = { ai, b, prog, t + 1, st.fallDamage };
+                        lastB = b;
+                    }
+                    if (air)
+                        break;  // Landed.
+                }
+            }
+        }
+    }
+
+    // Validate each (a, b) once, in a fixed order.
+    std::sort(cand, cand + numCand, [](Cand const &x, Cand const &y) {
+        return x.a != y.a ? x.a < y.a : x.b != y.b ? x.b < y.b : x.prog < y.prog;
+    });
+    uint64_t *have = (uint64_t *)Xmalloc(max(navNumTemp, 1) * sizeof(uint64_t));
+    for (int32_t t = 0; t < navNumTemp; t++) have[t] = ((uint64_t)(uint32_t)navTemp[t].from << 32) | (uint32_t)navTemp[t].link.to;
+    std::sort(have, have + navNumTemp);
+    int32_t const numHave = navNumTemp;
+    int32_t pairs = 0, linked = 0, raw = 0;
+    for (int32_t c = 0; c < numCand; c++)
+    {
+        if (c > 0 && cand[c].a == cand[c - 1].a && cand[c].b == cand[c - 1].b)
+            continue;
+        if (std::binary_search(have, have + numHave, ((uint64_t)(uint32_t)cand[c].a << 32) | (uint32_t)cand[c].b))
+            continue;
+        pairs++;
+        NavMoveInfo_t info;
+        navJumpAnyHeight = true;
+        int32_t const before = navNumTemp;
+        Nav_TryLink(cand[c].a, cand[c].b, &info);
+        navJumpAnyHeight = false;
+        if (navNumTemp > before)
+            linked++;
+        else if (bot_exp & 8)
+        {
+            Bmemset(&info, 0, sizeof(info));
+            info.doorSect = info.breakSect = info.liftSect = -1;
+            navCurFrom = cand[c].a;
+            Nav_EmitLink(cand[c].b, cand[c].prog ? NL_JUMP : NL_DROP, cand[c].ticks * NAV_COST_SCALE + cand[c].dmg, &info, cand[c].dmg);
+            raw++;
+        }
+    }
+    Xfree(have), Xfree(cand), Xfree(deg), Xfree(comp);
+    LOG_F(INFO, "BLITZ sim-discover: %d sims, %d steps, %d candidate pairs, %d linked by the link test, %d raw sim links, %.0f ms", sims, steps, pairs,
+          linked, raw, (double)(timerGetPerformanceCounter() - t0) * 1000.0 / (double)timerGetPerformanceFrequency());
 }
 
 static void Nav_BuildLinks(void)
@@ -2097,6 +2240,11 @@ static void Nav_BuildLinks(void)
     Nav_BuildTransportLinks();
     Nav_BuildJetpackLinks();
     Nav_JoinComponents();
+    if (bot_exp & 2)
+    {
+        Nav_SimDiscover();
+        Nav_JoinComponents();
+    }
 
     // Group by source node (stable counting sort keeps the order deterministic).
     g_nav.numLinks = g_nav.maxLinks = navNumTemp;

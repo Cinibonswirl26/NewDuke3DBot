@@ -51,6 +51,7 @@ run_map() {
         echo "bot_turbo 16"
         echo "bot_debug ${BOT_DEBUG:-1}"
         echo "bot_seed ${SEED:-0}"
+        echo "bot_exp ${EXP:-0}"
         if [[ -n "${DUMP:-}" ]]; then echo "bot_nav_dump"; fi
         if [[ -n "${SPLITS:-}" ]]; then echo "bot_split_report"; fi
         echo "bot_navtest $ticks $name.json"

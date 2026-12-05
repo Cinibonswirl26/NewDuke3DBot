@@ -1079,7 +1079,8 @@ static int osdcmd_bot_goto(osdcmdptr_t parm)
     return OSDCMD_OK;
 }
 
-int32_t bot_seed = 0;  // Offline tests: shifts every bot's random seed (sweeps over several seeds).
+int32_t bot_seed = 0;
+int32_t bot_exp  = 0;  // BLITZ experiment switches (offline only).  // Offline tests: shifts every bot's random seed (sweeps over several seeds).
 
 // Observation only: one log line per bot, to tie a moment in a video (or a
 // playtest note) to the bots' state. Bind it to a key: bind "F12" "bot_mark".
@@ -1132,6 +1133,8 @@ void BotDebug_RegisterCommands(void)
     static osdcvardata_t cvar_bot_seed
     = { "bot_seed", "bot_seed: offline tests only, shifts every bot's random seed (set before the map loads)", (void *)&bot_seed, CVAR_INT | CVAR_NOSAVE, 0, 65535 };
     OSD_RegisterCvar(&cvar_bot_seed, osdcmd_cvar_set);
+    static osdcvardata_t cvar_bot_exp = { "bot_exp", "bot_exp: blitz experiment bits (offline only)", (void *)&bot_exp, CVAR_INT | CVAR_NOSAVE, 0, 65535 };
+    OSD_RegisterCvar(&cvar_bot_exp, osdcmd_cvar_set);
     static osdcvardata_t cvar_bot_turbo
     = { "bot_turbo", "bot_turbo: offline only, extra game ticks per frame for fast headless tests", (void *)&bot_turbo, CVAR_INT, 0, 64 };
     OSD_RegisterCvar(&cvar_bot_turbo, osdcmd_cvar_set);
