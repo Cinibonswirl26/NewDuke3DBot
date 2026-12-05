@@ -76,10 +76,18 @@ bool BotNav_SEDoorMoving(int16_t sect)
 
 static bool Nav_IsDoorLotag(int32_t lotag);
 
+// ST27 stretch sectors you can stand in are doors or bridges: stretched out
+// (SE20 "opening") they let you through. A flat one (no headroom) is a wall
+// that closes in when stretched, never a way through.
+static bool Nav_IsStretchDoor(int sect)
+{
+    return Nav_SectLotag(sect) == ST_27_STRETCH_BRIDGE && sector[sect].floorz - sector[sect].ceilingz >= NAV_HEADROOM_CROUCH;
+}
+
 // Door lotags, plus SE31/SE32 movers that close a sector.
 static bool Nav_IsDoorSector(int sect)
 {
-    return Nav_IsDoorLotag(Nav_SectLotag(sect)) || BotNav_IsSEDoor(sect);
+    return Nav_IsDoorLotag(Nav_SectLotag(sect)) || BotNav_IsSEDoor(sect) || Nav_IsStretchDoor(sect);
 }
 
 static bool Nav_IsDoorLotag(int32_t lotag)
@@ -176,6 +184,16 @@ void BotNav_FallModel(int32_t dropZ, int32_t *ticks, int32_t *damage)
         *damage = 0;
 }
 
+// Force fields (see Nav_IndexForceFields).
+struct NavField_t
+{
+    int16_t  wall, sect;
+    uint16_t cstat, cstatNext;  // As they were before the build turned the field off.
+};
+static NavField_t *navFields;
+static int32_t     navNumFields;
+static bool        navFieldsOpen;
+
 // ---- Graph storage --------------------------------------------------------
 
 void BotNav_Free(void)
@@ -184,6 +202,9 @@ void BotNav_Free(void)
     DO_FREE_AND_NULL(g_nav.sectUnlockSwitch);
     DO_FREE_AND_NULL(g_nav.sectRemote);
     DO_FREE_AND_NULL(g_nav.sectRemoteLotag);
+    DO_FREE_AND_NULL(g_nav.sectField);
+    DO_FREE_AND_NULL(navFields);
+    navNumFields = 0;
     DO_FREE_AND_NULL(g_nav.sectSEDoor);
     DO_FREE_AND_NULL(g_nav.sectSecretArea);
     DO_FREE_AND_NULL(g_nav.sectBreakTag);
@@ -193,6 +214,7 @@ void BotNav_Free(void)
     DO_FREE_AND_NULL(g_nav.secretNodes);
     DO_FREE_AND_NULL(g_nav.secretNeedsJet);
     DO_FREE_AND_NULL(g_nav.nodeTrap);
+    DO_FREE_AND_NULL(g_nav.linkLockFar);
     DO_FREE_AND_NULL(g_nav.trapRegion);
     DO_FREE_AND_NULL(g_nav.trapRegionSize);
     DO_FREE_AND_NULL(g_nav.trapExitFuel);
@@ -302,6 +324,25 @@ typedef struct
 static NavSavedSector_t *navSavedSectors;
 static int32_t           navNumSavedSectors;
 static uint16_t          navSavedPlayerCstat[MAXPLAYERS];
+static vec2_t           *navSavedWalls;  // Every wall's position, once a wall-moving door moved.
+
+// Wall-moving doors the build opened: the walls each one moved, shut and open,
+// and the box they sweep, so links near one can be tested with it shut.
+typedef struct
+{
+    int16_t wall;
+    vec2_t  shut, open;
+} NavMovedWall_t;
+typedef struct
+{
+    int16_t sect;
+    int32_t first, num;  // Into navMovedWalls.
+    int32_t x0, y0, x1, y1;
+} NavWallDoor_t;
+static NavMovedWall_t *navMovedWalls;
+static int32_t         navNumMovedWalls;
+static NavWallDoor_t  *navWallDoors;
+static int32_t         navNumWallDoors;
 
 static void Nav_SaveSector(int sect)
 {
@@ -324,8 +365,167 @@ static int32_t Nav_NeighborFloorBelow(int sect, int32_t refz)
     return (n >= 0) ? sector[n].floorz : sector[sect].floorz;
 }
 
+// Record the walls a door just moved (against `before`) as one wall door.
+static void Nav_RecordWallDoor(int16_t sect, vec2_t const *before)
+{
+    int32_t const first = navNumMovedWalls;
+    NavWallDoor_t d     = { sect, first, 0, INT32_MAX, INT32_MAX, INT32_MIN, INT32_MIN };
+    for (int w = 0; w < numwalls; w++)
+    {
+        int32_t const x = wall[w].x, y = wall[w].y;
+        if (x == before[w].x && y == before[w].y)
+            continue;
+        navMovedWalls = (NavMovedWall_t *)Xrealloc(navMovedWalls, (navNumMovedWalls + 1) * sizeof(NavMovedWall_t));
+        navMovedWalls[navNumMovedWalls++] = { (int16_t)w, before[w], { x, y } };
+        d.x0 = min(d.x0, min(before[w].x, x)), d.x1 = max(d.x1, max(before[w].x, x));
+        d.y0 = min(d.y0, min(before[w].y, y)), d.y1 = max(d.y1, max(before[w].y, y));
+    }
+    d.num = navNumMovedWalls - first;
+    if (!d.num)
+        return;
+    navWallDoors = (NavWallDoor_t *)Xrealloc(navWallDoors, (navNumWallDoors + 1) * sizeof(NavWallDoor_t));
+    navWallDoors[navNumWallDoors++] = d;
+}
+
+// Doors that move walls instead of heights, opened the rest of the way, in
+// effector-list order as the game moves them (shared corners end up where the
+// game leaves them):
+// - ST25 subway doors: an SE15 slides its whole sector (the door panel) by
+//   yvel/8 steps of 16 units (ms() in actors.cpp);
+// - ST27 stretch doors and bridges: an SE20 drags the sector's two corners
+//   nearest to it by 8 units a tick along its angle while t_data[3] (+8 a
+//   tick) stays below yvel rounded down to 64.
+static void Nav_OpenWallDoors(void)
+{
+    vec2_t *before = NULL;
+    for (int32_t i = headspritestat[STAT_EFFECTOR]; i >= 0; i = nextspritestat[i])
+    {
+        auto const spr = &sprite[i];
+        if ((unsigned)spr->sectnum >= (unsigned)numsectors)
+            continue;
+        int16_t const sect  = spr->sectnum;
+        int32_t const slotag = Nav_SectLotag(sect);
+        bool const    slide = spr->lotag == SE_15_SLIDING_DOOR && slotag == ST_25_SLIDING_DOOR;
+        bool const    stretch = (spr->lotag & 0xff) == SE_20_STRETCH_BRIDGE && Nav_IsStretchDoor(sect);
+        if (!slide && !stretch)
+            continue;
+
+        int32_t dx, dy;
+        if (slide)
+        {
+            int32_t const steps = (spr->yvel >> 3) - actor[i].t_data[3];
+            if (steps <= 0)
+                continue;
+            // ang points the way it moves now: open while lotag bit 0x8000 is
+            // set, otherwise the closing way, so open is the opposite.
+            int32_t const ang = (sector[sect].lotag & 0x8000) ? spr->ang : spr->ang + 1024;
+            dx                = steps * ((16 * sintable[(ang + 512) & 2047]) >> 14);
+            dy                = steps * ((16 * sintable[ang & 2047]) >> 14);
+        }
+        else
+        {
+            int32_t const full = (spr->yvel >> 6) << 6, t3 = actor[i].t_data[3];
+            int32_t const steps = (full > t3) ? (full - t3 - 1) / 8 : 0;
+            if (steps <= 0)
+                continue;
+            dx = steps * ((8 * sintable[(spr->ang + 512) & 2047]) >> 14);
+            dy = steps * ((8 * sintable[spr->ang & 2047]) >> 14);
+        }
+
+        if (!navSavedWalls)
+        {
+            navSavedWalls = (vec2_t *)Xmalloc(numwalls * sizeof(vec2_t));
+            for (int w = 0; w < numwalls; w++) navSavedWalls[w] = { wall[w].x, wall[w].y };
+        }
+        if (!before)
+            before = (vec2_t *)Xmalloc(numwalls * sizeof(vec2_t));
+        for (int w = 0; w < numwalls; w++) before[w] = { wall[w].x, wall[w].y };
+
+        if (slide)
+        {
+            // Targets first: dragging one corner moves the walls that share it.
+            int const startWall = sector[sect].wallptr, numWalls = sector[sect].wallnum;
+            for (int w = 0; w < numWalls; w++)
+                dragpoint(startWall + w, before[startWall + w].x + dx, before[startWall + w].y + dy, 0);
+        }
+        else
+        {
+            int32_t const w1 = actor[i].t_data[1], w2 = actor[i].t_data[2];
+            if ((unsigned)w1 >= (unsigned)numwalls || (unsigned)w2 >= (unsigned)numwalls)
+                continue;
+            dragpoint(w1, wall[w1].x + dx, wall[w1].y + dy, 0);
+            dragpoint(w2, wall[w2].x + dx, wall[w2].y + dy, 0);
+        }
+        Nav_RecordWallDoor(sect, before);
+    }
+    Xfree(before);
+}
+
+// ---- Force fields -----------------------------------------------------------
+// W_FORCEFIELD walls with a lotag block until a switch with that lotag turns
+// them off (G_OperateForceFields toggles them; shooting the switch counts
+// too). The build turns them off; links that need one off are given its
+// sector as a remote door with that lotag.
+
+static bool Nav_IsFieldWall(int32_t w)
+{
+    auto const wal = &wall[w];
+    return wal->overpicnum >= W_FORCEFIELD && wal->overpicnum <= W_FORCEFIELD + 2 && wal->lotag != 0 && wal->nextwall >= 0
+           && (wal->cstat & CSTAT_WALL_BLOCK);
+}
+
+static void Nav_IndexForceFields(void)
+{
+    g_nav.sectField = (int16_t *)Xmalloc(numsectors * sizeof(int16_t));
+    for (int32_t i = 0; i < numsectors; i++) g_nav.sectField[i] = -1;
+    DO_FREE_AND_NULL(navFields);
+    navNumFields = 0;
+    navFields    = (NavField_t *)Xmalloc(max((int32_t)numwalls, 1) * sizeof(NavField_t));
+
+    for (int32_t w = 0; w < numwalls; w++)
+    {
+        // One entry per two-sided field: the lower wall index of the pair.
+        if (!Nav_IsFieldWall(w) || (wall[w].nextwall < w && Nav_IsFieldWall(wall[w].nextwall)))
+            continue;
+        // A field inside a door sector would hide the door's own lock: leave
+        // those as they are (blocking).
+        int32_t const sect = sectorofwall(w);
+        if ((unsigned)sect >= (unsigned)numsectors || g_nav.sectField[sect] >= 0 || Nav_IsDoorSector(sect) || (sector[sect].lotag & 16384))
+            continue;
+        g_nav.sectField[sect]        = (int16_t)w;
+        navFields[navNumFields].wall = (int16_t)w;
+        navFields[navNumFields].sect = (int16_t)sect;
+        navNumFields++;
+    }
+}
+
+static void Nav_SetFields(bool open)
+{
+    for (int32_t f = 0; f < navNumFields; f++)
+    {
+        auto const    fd = &navFields[f];
+        int32_t const nw = wall[fd->wall].nextwall;
+        if (open)
+        {
+            fd->cstat = wall[fd->wall].cstat, fd->cstatNext = wall[nw].cstat;
+            wall[fd->wall].cstat = wall[nw].cstat = 0;
+        }
+        else
+            wall[fd->wall].cstat = fd->cstat, wall[nw].cstat = fd->cstatNext;
+    }
+    navFieldsOpen = open;
+}
+
+int16_t BotNav_FieldWall(int16_t sect)
+{
+    return (g_nav.sectField && (unsigned)sect < (unsigned)numsectors) ? g_nav.sectField[sect] : -1;
+}
+
 static void Nav_OpenDoors(void)
 {
+    Nav_OpenWallDoors();
+    Nav_SetFields(true);
+
     navNumSavedSectors = 0;
 
     for (int s = 0; s < numsectors; s++)
@@ -347,7 +547,9 @@ static void Nav_OpenDoors(void)
             continue;
         }
 
-        if (sec->floorz - sec->ceilingz >= NAV_HEADROOM_STAND + (8 << 8))
+        // A swing door's panel is a raised block whatever its height says
+        // (E1L6's double door south of sector 323).
+        if (sec->floorz - sec->ceilingz >= NAV_HEADROOM_STAND + (8 << 8) && lotag != ST_23_SWINGING_DOOR)
             continue;  // Already open.
 
         if (BotNav_IsSEDoor(s))
@@ -438,6 +640,18 @@ static void Nav_RestoreWorld(void)
 
     DO_FREE_AND_NULL(navSavedSectors);
     navNumSavedSectors = 0;
+
+    if (navSavedWalls)
+    {
+        for (int w = 0; w < numwalls; w++) wall[w].x = navSavedWalls[w].x, wall[w].y = navSavedWalls[w].y;
+        DO_FREE_AND_NULL(navSavedWalls);
+    }
+    DO_FREE_AND_NULL(navMovedWalls);
+    DO_FREE_AND_NULL(navWallDoors);
+    navNumMovedWalls = navNumWallDoors = 0;
+
+    if (navFieldsOpen)
+        Nav_SetFields(false);
 
     for (int ALL_PLAYERS(i))
     {
@@ -558,6 +772,10 @@ static void Nav_TryAddNode(int32_t x, int32_t y, int16_t sect, uint16_t flags)
 {
     vec3_t  pos  = { x, y, getflorzofslope(sect, x, y) - Nav_EyeOffset(sect, false) };
     int16_t psec = sect;
+
+    // A crawlspace lower than standing eye height: probe from just under its
+    // ceiling, or the ceiling reads as a floor.
+    pos.z = max(pos.z, getceilzofslope(sect, x, y) + (4 << 8));
 
     // Same clearances as the pushmove in P_ProcessInput.
     if (pushmove(&pos, &psec, PLAYER_WALLDIST, (4L << 8), PLAYER_STEP_HEIGHT, CLIPMASK0) < 0 || psec != sect)
@@ -805,6 +1023,7 @@ static int64_t  navStatMoves, navStatJumps;
 static uint64_t navStatMoveTime, navStatJumpTime;
 
 static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouch, NavMoveInfo_t *info);
+static int32_t navSwimHigh;  // Swim sweeps hug the ceiling (second try).
 // Index of a door sector's saved (shut) heights, or -1.
 static int32_t Nav_SavedIndex(int16_t sect)
 {
@@ -818,6 +1037,15 @@ static bool Nav_TestMove(NavNode_t const *a, NavNode_t const *b, bool crouch, Na
 {
     uint64_t const t0 = timerGetPerformanceCounter();
     bool           r  = Nav_TestMoveInner(a, b, crouch, info);
+    if (!r && !crouch && (a->flags & NNF_UNDERWATER) && (b->flags & NNF_UNDERWATER))
+    {
+        // Keep the high depth set for the door re-tests below, so they sweep
+        // the same way as the pass that succeeded.
+        navSwimHigh = 1;
+        r           = Nav_TestMoveInner(a, b, crouch, info);
+        if (!r)
+            navSwimHigh = 0;
+    }
 
     // The sweep brushed an open door's edge without crossing it. A player's
     // radius overlaps the door sector there, so a shut door may still block
@@ -848,6 +1076,64 @@ static bool Nav_TestMove(NavNode_t const *a, NavNode_t const *b, bool crouch, Na
         }
     }
 
+    // Wall-moving doors: the doorway they clear can lie in another sector,
+    // so the sweep never enters the door sector. Near one, test again with it
+    // shut; if that fails, the link needs the door.
+    if (r && info->doorSect < 0 && info->breakSect < 0 && navNumWallDoors)
+    {
+        int32_t const pad = 256;
+        int32_t const x0 = min(a->pos.x, b->pos.x) - pad, x1 = max(a->pos.x, b->pos.x) + pad;
+        int32_t const y0 = min(a->pos.y, b->pos.y) - pad, y1 = max(a->pos.y, b->pos.y) + pad;
+        for (int32_t d = 0; d < navNumWallDoors && info->doorSect < 0; d++)
+        {
+            auto const door = &navWallDoors[d];
+            if (door->x1 < x0 || door->x0 > x1 || door->y1 < y0 || door->y0 > y1)
+                continue;
+            // Put back where they are now, not this door's open position: a
+            // later door may have moved a shared corner again.
+            int32_t const num = door->num;
+            vec2_t       *now = (vec2_t *)Xmalloc(num * sizeof(vec2_t));
+            for (int32_t k = 0; k < num; k++)
+            {
+                auto const mw = &navMovedWalls[door->first + k];
+                now[k]        = { wall[mw->wall].x, wall[mw->wall].y };
+                wall[mw->wall].x = mw->shut.x, wall[mw->wall].y = mw->shut.y;
+            }
+            NavMoveInfo_t shutInfo;
+            bool const    shutOk = Nav_TestMoveInner(a, b, crouch, &shutInfo);
+            for (int32_t k = 0; k < num; k++)
+                wall[navMovedWalls[door->first + k].wall].x = now[k].x, wall[navMovedWalls[door->first + k].wall].y = now[k].y;
+            Xfree(now);
+            if (!shutOk)
+                info->doorSect = door->sect;
+        }
+    }
+
+    // Force fields: near one, test again with it on; if that fails, the link
+    // needs it off.
+    if (r && info->doorSect < 0 && info->breakSect < 0 && navFieldsOpen)
+    {
+        int32_t const pad = 256;
+        int32_t const x0 = min(a->pos.x, b->pos.x) - pad, x1 = max(a->pos.x, b->pos.x) + pad;
+        int32_t const y0 = min(a->pos.y, b->pos.y) - pad, y1 = max(a->pos.y, b->pos.y) + pad;
+        for (int32_t f = 0; f < navNumFields && info->doorSect < 0; f++)
+        {
+            auto const    fd = &navFields[f];
+            auto const    w1 = &wall[fd->wall], w2 = &wall[w1->point2];
+            int32_t const wx0 = min(w1->x, w2->x), wx1 = max(w1->x, w2->x), wy0 = min(w1->y, w2->y), wy1 = max(w1->y, w2->y);
+            if (wx1 < x0 || wx0 > x1 || wy1 < y0 || wy0 > y1)
+                continue;
+            int32_t const nw = w1->nextwall;
+            wall[fd->wall].cstat = fd->cstat, wall[nw].cstat = fd->cstatNext;
+            NavMoveInfo_t shutInfo;
+            bool const    shutOk = Nav_TestMoveInner(a, b, crouch, &shutInfo);
+            wall[fd->wall].cstat = wall[nw].cstat = 0;
+            if (!shutOk)
+                info->doorSect = fd->sect;
+        }
+    }
+
+    navSwimHigh = 0;
     navStatMoveTime += timerGetPerformanceCounter() - t0;
     navStatMoves++;
     return r;
@@ -874,6 +1160,11 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
         // Swimmers can move vertically freely; sweep at the shallower floor.
         pos.z = min(a->pos.z, b->pos.z) - NAV_EYE_SWIM;
         pos.z = max(pos.z, max(a->ceilz, b->ceilz) + (8 << 8));
+        // Retry for low gaps: clipmove only lets us into a sector whose floor
+        // is a step (20 units) below our eye, so in a slot 32 units tall we
+        // must swim right under its ceiling.
+        if (navSwimHigh)
+            pos.z = max(a->ceilz, b->ceilz) + PMINHEIGHT + (2 << 8);
     }
 
     int32_t const dx = b->pos.x - a->pos.x, dy = b->pos.y - a->pos.y;
@@ -1711,7 +2002,14 @@ static void Nav_BridgeGaps(int32_t level)
                 continue;
             bool opening = (ns == t);
             if (!opening && !g_nav.sectNumNodes[ns])
-                for (int32_t v = sector[ns].wallptr, ve = v + sector[ns].wallnum; v < ve && !opening; v++) opening = (wall[v].nextsector == t);
+                for (int32_t v = sector[ns].wallptr, ve = v + sector[ns].wallnum; v < ve && !opening; v++)
+                {
+                    int32_t const vs = wall[v].nextsector;
+                    opening          = (vs == t);
+                    // Or through a second node-less strip (a door frame split in two).
+                    if (!opening && vs >= 0 && vs != s && !g_nav.sectNumNodes[vs])
+                        for (int32_t u = sector[vs].wallptr, ue = u + sector[vs].wallnum; u < ue && !opening; u++) opening = (wall[u].nextsector == t);
+                }
             if (!opening)
                 continue;
             auto const    w1 = &wall[w], w2 = &wall[w1->point2];
@@ -1746,7 +2044,7 @@ static void Nav_BridgeGaps(int32_t level)
     };
 
     // Each sector with nodes against its neighbours with nodes, directly or
-    // through one node-less sector (a narrow strip, a door frame). Candidate
+    // through one or two node-less sectors (a narrow strip, a door frame). Candidate
     // pairs are collected, sorted and deduplicated first so each is tried once.
     int32_t   nc = 0, maxc = 1024;
     uint32_t *cand = (uint32_t *)Xmalloc(maxc * sizeof(uint32_t));
@@ -1776,6 +2074,13 @@ static void Nav_BridgeGaps(int32_t level)
                 int32_t const t = wall[v].nextsector;
                 if (t > s && g_nav.sectNumNodes[t])
                     addCand(s, t);
+                else if (t >= 0 && t != s && !g_nav.sectNumNodes[t])
+                    for (int32_t u = sector[t].wallptr, ue = u + sector[t].wallnum; u < ue; u++)
+                    {
+                        int32_t const t2 = wall[u].nextsector;
+                        if (t2 > s && g_nav.sectNumNodes[t2])
+                            addCand(s, t2);
+                    }
             }
         }
     }
@@ -2584,6 +2889,138 @@ static void Nav_IndexPuzzles(void)
         }
         g_nav.sectUnlockSwitch[sect] = (int16_t)best;
     }
+
+    // Force fields: the closest switch with the field's lotag.
+    for (int32_t f = 0; f < navNumFields; f++)
+    {
+        auto const    w1 = &wall[navFields[f].wall], w2 = &wall[w1->point2];
+        int32_t const mx = (w1->x + w2->x) >> 1, my = (w1->y + w2->y) >> 1;
+        int32_t       best = -1, bestD = INT32_MAX;
+        for (int32_t i = 0; i < g_nav.numSwitches; i++)
+        {
+            if (g_nav.switches[i].lotag != w1->lotag || g_nav.switches[i].keyBit)
+                continue;
+            int32_t const d = Nav_Dist2D(g_nav.switches[i].pos.x - mx, g_nav.switches[i].pos.y - my);
+            if (d < bestD)
+                bestD = d, best = i;
+        }
+        g_nav.sectUnlockSwitch[navFields[f].sect] = (int16_t)best;
+    }
+}
+
+// A locked link is only worth planning through from where a switch that
+// opens it can be reached on foot without going through locked links (the
+// detour rule in bot_path.cpp). A subway door whose switches are all on one
+// side opens only from that side. For each switch that opens a locked sector,
+// flood backwards from its stand node; links with no such switch reachable
+// from their start are marked far.
+static void Nav_IndexLockReach(void)
+{
+    int32_t const n = g_nav.numNodes, numLinks = g_nav.numLinks;
+    g_nav.linkLockFar = (uint8_t *)Xcalloc((numLinks >> 3) + 1, 1);
+    if (n <= 0 || g_nav.numSwitches <= 0)
+        return;
+
+    // Which switches open some locked link's sector (the candidates the
+    // follower may pick: the recorded one, plus any remote-door switch with
+    // the door's lotag).
+    auto opens = [](int32_t i, int16_t sect) {
+        if (BotNav_UnlockSwitch(sect) == i)
+            return true;
+        int32_t const lotag = BotNav_RemoteLotag(sect);
+        auto const    sw    = &g_nav.switches[i];
+        return lotag && sw->lotag == lotag && !sw->keyBit && sw->standNode >= 0;
+    };
+    uint8_t *used = (uint8_t *)Xcalloc(g_nav.numSwitches, 1);
+    bool     any  = false;
+    for (int32_t l = 0; l < numLinks; l++)
+    {
+        auto const link = &g_nav.links[l];
+        if (!(link->flags & NLF_LOCKED) || BotNav_UnlockSwitch(link->sect) < 0)
+            continue;
+        for (int32_t i = 0; i < g_nav.numSwitches; i++)
+            if (!used[i] && g_nav.switches[i].standNode >= 0 && opens(i, link->sect))
+                used[i] = 1, any = true;
+    }
+    if (!any)
+    {
+        Xfree(used);
+        return;
+    }
+
+    // Reverse links (CSR) over what a detour may use: no flights, no locks.
+    int32_t *start = (int32_t *)Xcalloc(n + 1, sizeof(int32_t));
+    int32_t *from  = (int32_t *)Xmalloc(max(numLinks, 1) * sizeof(int32_t));
+    auto     ok    = [](NavLink_t const *l) { return l->type != NL_JETPACK && !(l->flags & NLF_LOCKED); };
+    for (int32_t l = 0; l < numLinks; l++)
+        if (ok(&g_nav.links[l]))
+            start[g_nav.links[l].to + 1]++;
+    for (int32_t i = 0; i < n; i++) start[i + 1] += start[i];
+    int32_t *fill = (int32_t *)Xmalloc((n + 1) * sizeof(int32_t));
+    Bmemcpy(fill, start, (n + 1) * sizeof(int32_t));
+    for (int32_t i = 0; i < n; i++)
+    {
+        auto const nd = &g_nav.nodes[i];
+        for (int32_t l = nd->firstLink, le = l + nd->numLinks; l < le; l++)
+            if (ok(&g_nav.links[l]))
+                from[fill[g_nav.links[l].to]++] = i;
+    }
+    Xfree(fill);
+
+    // Per switch: the nodes that can walk to it. Links that no candidate
+    // switch reaches end up far.
+    uint8_t *reach = (uint8_t *)Xmalloc(n);
+    uint8_t *okLink = (uint8_t *)Xcalloc((numLinks >> 3) + 1, 1);
+    int32_t *queue = (int32_t *)Xmalloc(n * sizeof(int32_t));
+    for (int32_t i = 0; i < g_nav.numSwitches; i++)
+    {
+        if (!used[i])
+            continue;
+        Bmemset(reach, 0, n);
+        int32_t head = 0, tail = 0;
+        reach[g_nav.switches[i].standNode] = 1, queue[tail++] = g_nav.switches[i].standNode;
+        while (head < tail)
+        {
+            int32_t const v = queue[head++];
+            for (int32_t k = start[v]; k < start[v + 1]; k++)
+                if (!reach[from[k]])
+                    reach[from[k]] = 1, queue[tail++] = from[k];
+        }
+        for (int32_t a = 0; a < n; a++)
+        {
+            if (!reach[a])
+                continue;
+            auto const nd = &g_nav.nodes[a];
+            for (int32_t l = nd->firstLink, le = l + nd->numLinks; l < le; l++)
+                if ((g_nav.links[l].flags & NLF_LOCKED) && opens(i, g_nav.links[l].sect))
+                    okLink[l >> 3] |= 1 << (l & 7);
+        }
+    }
+
+    // Links that start inside the locked sector itself are only taken once
+    // through its way in, so they never count as far.
+    int32_t numFar = 0, locked = 0;
+    for (int32_t a = 0; a < n; a++)
+    {
+        auto const nd = &g_nav.nodes[a];
+        for (int32_t l = nd->firstLink, le = l + nd->numLinks; l < le; l++)
+        {
+            auto const link = &g_nav.links[l];
+            if (!(link->flags & NLF_LOCKED) || BotNav_UnlockSwitch(link->sect) < 0 || nd->sect == link->sect)
+                continue;
+            locked++;
+            if (!(okLink[l >> 3] & (1 << (l & 7))))
+                g_nav.linkLockFar[l >> 3] |= 1 << (l & 7), numFar++;
+        }
+    }
+    LOG_F(INFO, "BotNav: %d of %d locked links have no reachable switch from their start", numFar, locked);
+
+    Xfree(queue);
+    Xfree(okLink);
+    Xfree(reach);
+    Xfree(from);
+    Xfree(start);
+    Xfree(used);
 }
 
 // Before links are built: which door sectors ignore Use.
@@ -2607,6 +3044,12 @@ static void Nav_MarkRemoteDoors(void)
                 g_nav.sectRemoteLotag[sect] = sprite[i].lotag;
                 break;
             }
+    }
+
+    for (int32_t f = 0; f < navNumFields; f++)
+    {
+        g_nav.sectRemote[navFields[f].sect]      = 1;
+        g_nav.sectRemoteLotag[navFields[f].sect] = wall[navFields[f].wall].lotag;
     }
 }
 
@@ -3281,6 +3724,16 @@ static void Nav_DebugPuzzles(void)
                    g_nav.switches[i].keyBit, g_nav.switches[i].touch, g_nav.switches[i].standNode);
 }
 
+bool BotNav_LockedLinkOk(int32_t link)
+{
+    auto const l = &g_nav.links[link];
+    if (!(l->flags & NLF_LOCKED))
+        return true;
+    if (BotNav_UnlockSwitch(l->sect) < 0)
+        return false;
+    return !g_nav.linkLockFar || !(g_nav.linkLockFar[link >> 3] & (1 << (link & 7)));
+}
+
 int32_t BotNav_UnlockSwitch(int16_t sect)
 {
     if (!g_nav.sectUnlockSwitch || (unsigned)sect >= (unsigned)numsectors)
@@ -3654,6 +4107,7 @@ void BotNav_BuildForMap(void)
 
     Nav_ComputeLifts();
     Nav_MarkSEDoors();
+    Nav_IndexForceFields();
     Nav_MarkBreakables();
     Nav_HidePlayers();
 
@@ -3684,6 +4138,7 @@ void BotNav_BuildForMap(void)
     Nav_ComputeComponents();
     Nav_IndexFrames();
     Nav_IndexPuzzles();
+    Nav_IndexLockReach();
     Nav_ComputeTraps();  // After the puzzles: locks without a known switch are no way out.
     Nav_IndexSecrets();
     Nav_IndexBreakTriggers();

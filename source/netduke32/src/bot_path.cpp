@@ -205,6 +205,9 @@ static inline bool Path_SectorLockedShut(int16_t sect)
 {
     if ((unsigned)sect >= (unsigned)numsectors)
         return false;
+    int16_t const field = BotNav_FieldWall(sect);
+    if (field >= 0)
+        return (wall[field].cstat & CSTAT_WALL_BLOCK) != 0;
     bool const    locked     = (sector[sect].lotag & 16384) != 0;
     int32_t const lotag      = sector[sect].lotag & 0x3fff;
     bool const    heightDoor = (lotag == ST_20_CEILING_DOOR || lotag == ST_21_FLOOR_DOOR || lotag == ST_22_SPLITTING_DOOR || lotag == ST_29_TEETH_DOOR)
@@ -478,7 +481,7 @@ static bool Path_LinkUsable(NavLink_t const *l, int32_t from)
     {
         if (astarBot && (astarBot->detourSwitch >= 0 || (astarBot->giveUpSect == l->sect && gameTick < astarBot->giveUpUntil)))
             return false;
-        return BotNav_UnlockSwitch(l->sect) >= 0;
+        return BotNav_LockedLinkOk((int32_t)(l - g_nav.links));
     }
     return true;
 }
@@ -1813,7 +1816,7 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
 
     // Doors: press Use when the door in our way is shut. Use only triggers on
     // a fresh key press, so we never hold it on consecutive ticks.
-    if ((wp->linkFlags & NLF_DOOR) && Path_DoorClosed(wp->linkSect) && dist < 768)
+    if ((wp->linkFlags & NLF_DOOR) && Path_DoorClosed(wp->linkSect) && dist < 768 && BotNav_FieldWall(wp->linkSect) < 0)
     {
         if (Path_DoorOpening(wp->linkSect))
             bp->progressTick = gameTick;  // Waiting for it to open is not being stuck.
@@ -1823,12 +1826,13 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
             bp->useCooldown = 8;
         }
     }
-    else if ((wp->linkFlags & NLF_DOOR) && dist < 512 && gameTick - bp->progressTick > 10 && bp->useCooldown <= 0
+    else if ((wp->linkFlags & NLF_DOOR) && dist < 512 && gameTick - bp->progressTick > 10 && bp->useCooldown <= 0 && BotNav_FieldWall(wp->linkSect) < 0
              && (!(sector[wp->linkSect].lotag & 0x8000) || gameTick - bp->progressTick > 2 * REALGAMETICSPERSEC))
     {
         // Wall-moving doors (swinging / sliding) do not change height: try Use
         // when stalled, but not while one is already opening (bit 0x8000),
-        // which would reverse it.
+        // which would reverse it. Never at a force field: Use there hits its
+        // switch, which turns the field back on.
         out->bits |= BIT(SK_OPEN);
         bp->useCooldown = 15;
     }
@@ -1905,10 +1909,18 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
     // Underwater, swim towards the waypoint's height.
     if (sector[p->cursectnum].lotag == ST_2_UNDERWATER)
     {
-        int32_t const wantZ = target.z - (24 << 8);
-        if (p->pos.z > wantZ + (16 << 8))
+        int32_t wantZ = target.z - (24 << 8), band = 16 << 8;
+        // A low slot (graph swims those right under the ceiling): hold just
+        // under it, or clipmove keeps us out.
+        if (wp->node >= 0 && !(lastWaypoint && !bp->partial))
+        {
+            auto const n = &g_nav.nodes[wp->node];
+            if (n->pos.z - n->ceilz < (48 << 8))
+                wantZ = n->ceilz + PMINHEIGHT + (2 << 8), band = 2 << 8;
+        }
+        if (p->pos.z > wantZ + band)
             out->bits |= BIT(SK_JUMP);
-        else if (p->pos.z < wantZ - (16 << 8))
+        else if (p->pos.z < wantZ - band)
             out->bits |= BIT(SK_CROUCH);
     }
 }
