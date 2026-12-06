@@ -62,9 +62,12 @@ For gdb with symbols, build in a separate worktree with `make netduke32 RELEASE=
 
 ## Game data (copyrighted, never commit)
 
-The user's Atomic `DUKE3D.GRP` is **not** in the repo and does not survive between
-cloud sessions. Each session, ask the user to upload it (it may arrive as a `.rar`;
-extract it with `unar`) into `/root/gamedata/`, outside the repo. `.gitignore` covers
+The user's Atomic `DUKE3D.GRP` is **not** in this repo. It is kept in the user's private
+repo `Cinibonswirl26/duke3d-gamedata`; when that repo is in the session, the cloud
+environment's setup script copies it to `/root/gamedata/extract/duke3d.grp`. If it is
+missing, attach that repo with `add_repo` and copy it there yourself, or ask the user to
+upload it (it may arrive as a `.rar` or `.zip`; extract it with `unar`) into
+`/root/gamedata/`, outside the repo. `.gitignore` covers
 `*.grp`, `*.GRP` and `*.rar`. A PreToolUse hook blocks writing game data into the repo,
 `git add -f`, and committing staged game data.
 
