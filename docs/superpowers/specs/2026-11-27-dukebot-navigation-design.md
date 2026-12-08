@@ -344,7 +344,7 @@ Tests now run with monsters off (as in normal deathmatch; `MONSTERS=1` in `tools
 Secrets found moves between about 64 and 75 from run to run with the same graph. A small change to the graph changes the whole match, so compare reachability (which is exact) rather than a single run's found count.
 
 **Known gaps.**
-- **E2L4** loses about 85 bots per 5 minutes to deaths that are not frags (19 of them falls). This predates this session and is not investigated yet.
+- **E2L4** loses about 85 bots per 5 minutes to deaths that are not frags (19 of them falls). This predates this session and is not investigated yet. *Correction (2026-12-08): that count took suicides twice; world deaths are 53 and 37 in two seeds. Most happen in a region with three spawns and no way out (see "Bug fixes", session 5).*
 - **Stranded bots and split maps** (session 4, 2026-11-30; see below).
 - **Sprite-top nodes.** A bot on the floor can count as having reached a node on a crate top (E4L8 sector 306) and then try a link it can only take from up there.
 - **Stuck events by cause.** The largest remaining categories are "moving-no-progress" (20%), doors (11%), strafe drift (10%), pushing a wall (7%), and jump and swim links (7% each).
@@ -367,7 +367,7 @@ Secrets found moves between about 64 and 75 from run to run with the same graph.
 **Finding.** Many maps' graphs fall apart into several big regions. Only 253 of 329 spawn points are in the main component. On E3L3, 79% of the nodes are outside it; on E1L6, 70%; on E4L8, 65%. Bots spent about 11 s per bot-minute stranded. The causes differ from map to map:
 - E1L2 has a spawn on a lift (sector 201) that had no links at either height. Bridging now also runs at each lift height.
 - E2L2's island around sectors 181/245 has one spawn. Its exits are low trenches (sectors 176/182, a slit about 14 units high) and a rising floor (SE31) with floating rotating platforms (SE0+SE29). It looks like a puzzle.
-- E2L2's main regions are joined by a train (SE30). The stored graph can't see this, but A* makes up the links at run time.
+- E2L2's main regions are joined by a train (SE30). The stored graph can't see this, but A* makes up the links at run time. *Unconfirmed (2026-12-08): with the train placed at each of its two locators, its nodes meet only the floor of its own shaft (sector 184), never a station; see "Bug fixes", session 5.*
 
 **Changes.**
 1. **Bridging improvements.** Bridging now also runs with lifts at their activated height. As well as the three closest node pairs, it tries nodes on either side of points spread along each opening, every 512 units. A long strip's closest pairs all sit in a corner, where the end wall blocks the way.
@@ -420,7 +420,7 @@ Stranded time barely drops: bots now stay out of traps, but many spawn in region
 
 **Moving sectors in the trap rule.** Every moving-sector node used to count as connected, so a region with a rotating platform was never a trap. E2L2's island was one: 753 failed plans in one seed.
 - A rotating sector (SE0) only ever links at run time to its "outer" nodes, the fixed nodes it was linked to at build time. The trap pass now gets edges both ways between its boundary nodes and those outer nodes.
-- Only trains stay as seeds, because they can stop next to any doorway.
+- Only trains stay as seeds, because they can stop next to any doorway. *Since 2026-12-08, SE30 trains outside the main component are not seeds; their locator stops are edges instead (see "Bug fixes", session 5).*
 
 Sweep (2 seeds) against the previous commit:
 - stranded plan failures 1,270 → 475;
@@ -549,3 +549,57 @@ Since 963705a60, level, downward and low-opening jumps are tried only in the joi
 - blocking walls (railings, glass, force fields): about 280 pairs each way;
 - solid walls: about 120;
 - steps over 96 units (lifts, jetpack): about 100.
+
+## Bug fixes (session 5, 2026-12-08)
+
+The fixes come from the Tier 0 list in `docs/research/navigation-roadmap.md`, each found in sweep logs or the source first. Baseline: 70f2898 (PR #1 merged).
+
+**Fixed.**
+- **Nuke button ended the round (E4L8, seed 1, tick 794).** The Use backstop only scanned STAT_ACTOR within 1400, but nuke buttons are STAT_MISC. The engine also probes Use after the tick's move, from the sprite's sector, so the bot's own probe can miss what the engine finds. The backstop now scans every stat list, and every wall, for level-enders (nuke buttons, lotag 65535) within the 1280 Use reach plus a tick of movement. E4L8 seed 1 now plays all 9000 ticks.
+- **False STUCK after a skip-ahead.** A skip moves the waypoint, usually further away, but the best distance so far was still measured to the old one. A bot running down a long straight path tripped STUCK and charged links it never tried. A skip now resets the progress baseline; the stall timer keeps running.
+- **Bot idle for minutes with PLANFAIL (E4L7 seed 1, 1,666 plan failures).** The bot was under water next to the warp sector. It steered at the far end of the surfacing link, about 10,000 units away across the warp, and pressed jump everywhere, so it pinned itself to the wrong ceiling. STUCK then blocked every surfacing link through the shared failure memory, and every plan failed.
+  - Dive, surface and teleport links now steer to the link's start node until the warp fires. Jump (swim up) is pressed only inside the warp sector. Rising or sinking towards the warp line counts as progress.
+  - When the only thing between two nodes of one component is failure blocks, A* plans again ignoring them.
+  - E4L7 seed 1: 1,666 → 76 plan failures.
+- **Surfacing links that can't surface.** P_ProcessInput holds a swimmer PMINHEIGHT under the lowest ceiling within its clip radius unless that is the warp sector's own ceiling, and P_Emerge needs the swimmer within 1080 of that ceiling. Next to a wall under a lower ceiling a bot rises to 20 units below the warp line and stays there (E4L4 sector 376). Surfacing links are now made only from nodes where a probe at the swimmer's height finds the sector's own ceiling. getzrange counts a neighbour's ceiling only from below it, so the probe starts at swim height, not near the ceiling.
+  - 36,746 → 31,905 surfacing links over the 41 maps, with items and spawns reachable unchanged (2,371 and 295).
+- **Lift ride cost was 4× too high.** Lifts move `extra * TICSPERFRAME` a tick (G_DoSectorAnimations), and the cost divided by `extra`. The cost is now one ride, half a ride of waiting, and 20 ticks for stepping on and Use.
+- **Lift waits never ended.** Waiting for or riding a lift reset the stall timer every tick. After 10 s it now counts as stuck, which charges the link (`LIFTWAIT` in the log).
+- **Wide force fields.** Only the first wall segment of a field in a sector was indexed, so the others stayed shut during the build and no links went through them. Every segment now opens; the first still stands for the sector.
+- **Jump links: "upward".** The follower decided "up a ledge" from the floor it stood on, while the builder decided it from the two nodes. It now uses the builder's rule. A bot walks back to the take-off only while it is at the take-off's height and not already at the landing.
+- **Two bots reversed each other's door.** Every bot's input for a tick is made before any of it runs, so two bots at one shut door both pressed Use and the second press closed it again. The first bot to think claims the door for 8 ticks. A claim whose Use the safety check vetoes is released.
+- **Switch detours that time out** now count as failed goals and log `DETOUR-GIVEUP`.
+- **Trains in the trap rule.** Every train node was a seed, so any region holding a train was never a trap. E2L4's pit region (component 61: 3,794 nodes, 3 of the map's 8 spawns, 2 SE30 trains at the bottom of a 2,152-unit plasma pit) had links in from the main part and none out, yet counted as connected.
+  - An SE30 train moves between two locators (A_FindLocator: lotag 0 and 1 in the track sector, `t_data[0]`). The trap pass places each train at both locators and adds edges to the fixed nodes it meets there.
+  - A train is still a seed when it is in the main component.
+  - A locked link on a moving sector (an ST31 car with a MASTERSWITCH) counts as walkable, as A* treats it.
+
+**Results, 4 seeds, 40 maps (E4L8 left out of seed 1: its baseline log holds E4L9), against 70f2898:**
+
+| | 70f2898 | 3c267aa |
+|---|---|---|
+| Stuck events per bot-minute | 3.55 | 2.50 |
+| Stuck seconds per bot-minute | 8.82 | 8.71 |
+| Repaths per bot-minute | 4.75 | 4.10 |
+| Stranded seconds per bot-minute | 4.11 | 5.15 |
+| Rooms visited | 76.3% | 76.9% |
+| Items picked | 9,335 | 9,415 |
+| Secrets found | 71 | 76 |
+| Failed goals | 5,784 | 3,482 |
+| Failed plans, same component | 3,548 | 1,264 |
+| Fall deaths | 27 | 22 |
+| Max think time | 664 µs | 153 µs |
+
+Stuck events by cause, the biggest moves: moving-no-progress 639 → 29, strafe drift 362 → 38 and resumed-after-gap 211 → 25 (the skip-ahead fix), swim links 298 → 152, surfacing links 89 → 16. Doors (450 → 478), crouch links (293 → 326) and pushing a wall (261 → 308) are now the largest causes.
+
+Stranded time rose where it had been hidden: E2L4 +28 s per bot-minute (the pit region is now a trap), E2L2 +5 (its train and shaft, below). On E4L7 (+5.6) and E1L5 (+2.8) the trap nodes are the same as before; the bots spent more time in trap regions that already existed.
+
+Determinism: `determinism.sh` identical on E1L1, E4L7, E2L4, E4L4 and E2L2 (seed 1 where named), and the determinism reviewer found no hazards in any change.
+
+**Open questions and next steps.**
+- **E2L2's train (sector 157).** Placed at either locator, its nodes meet only the floor of its shaft (sector 184), never a station. Its region (component 38, which also holds stations 70 and 255) is cut off from the main area in the graph. Either the train really is a dead end, or it docks somewhere the locator model misses. A clip of a ride would settle it.
+- **E1L1 sector 229:** stranded plan failures 109 → 229 over 4 seeds. Not looked at yet.
+- **Savegames.** Loading a game restarts `gameTick` at 0 without resetting bot state, so stored "until tick" values (link blocks, give-ups, door claims) can come back into force. Peers that played the same session hold the same values, so this desyncs only if they had different histories. `G_LoadPlayer` should reset the bots and rebuild the graph.
+- **The surfacing probe runs with doors forced open,** like the rest of the build. A door sector next to a warp sector shows its open ceiling.
+- **Formatting.** The PostToolUse clang-format hook uses the container's clang-format 18, which reformats whole bot files that were never formatted with it. This session kept its commits to the real changes; the files should be formatted once in a commit of their own.
+- **Windows CI** now runs on every `ccr-*` branch; it only ran on the first session's branch before. It passed on 2bfd12b, a288e19 and 3c267aa.
