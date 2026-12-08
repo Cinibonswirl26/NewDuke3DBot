@@ -1759,6 +1759,21 @@ static void Nav_BuildTransportLinks(void)
             }
             else if (onFloorZ && lotag == ST_2_UNDERWATER)
             {
+                // P_ProcessInput holds a swimmer PMINHEIGHT under the lowest
+                // ceiling within its clip radius (unless that is this
+                // sector's own ceiling), and P_Emerge needs it within 1080
+                // of this sector's ceiling. Next to a wall under a lower
+                // ceiling it can never surface (E4L4 sector 376): no link
+                // from there. getzrange counts a neighbour's ceiling only
+                // from below it, so probe from the swimmer's height at the
+                // node, where it starts to rise. The radius has room for a
+                // bot a little off the node.
+                int32_t const trueCeil = getceilzofslope(srcSect, a->pos.x, a->pos.y);
+                vec3_t        probe    = { a->pos.x, a->pos.y, max(a->pos.z - NAV_EYE_SWIM, trueCeil + (8 << 8)) };
+                int32_t       cz, ch, fz, fh;
+                getzrange(&probe, srcSect, &cz, &ch, &fz, &fh, 163L + 32, CLIPMASK0);
+                if (cz != trueCeil && cz + PMINHEIGHT >= trueCeil + 1080)
+                    continue;
                 type = NL_SURFACE, flags = NLF_PRESSJUMP;
                 to = Nav_NearestInSector(a->pos.x + offX, a->pos.y + offY, sector[dstSect].floorz, dstSect, 512);
             }
@@ -3397,7 +3412,13 @@ static void Nav_ComputeTraps(void)
     // locks we know no switch for), plus, for rotating sectors (SE0), every
     // pairing of their boundary nodes with the fixed nodes they meet as they
     // turn (the links A* makes up at run time join exactly these).
-    auto walkable = [](NavLink_t const *l) { return l->type != NL_JETPACK && !((l->flags & NLF_LOCKED) && BotNav_UnlockSwitch(l->sect) < 0); };
+    // A "locked" moving sector (an ST31 train car with a MASTERSWITCH) is no
+    // door: it never shuts, and A* walks on and off it (E2L2 sector 157).
+    auto walkable = [](NavLink_t const *l) {
+        return l->type != NL_JETPACK
+               && !((l->flags & NLF_LOCKED) && BotNav_UnlockSwitch(l->sect) < 0
+                    && !(g_nav.sectFrame && (unsigned)l->sect < (unsigned)numsectors && g_nav.sectFrame[l->sect] >= 0));
+    };
     // A pair counts only if the run-time links could join it: heights within
     // 20 units (as BotNav_ForEachFramePartnerIn checks), and distances from
     // the pivot within the link reach of each other (turning keeps them).
@@ -3527,11 +3548,12 @@ static void Nav_ComputeTraps(void)
     int32_t  head = 0, tail = 0;
     // Seeds: the spawn points in the main component (a pit whose only way out
     // is a jetpack flight is in the main component, but cannot walk back to
-    // a spawn), and the nodes of subways (SE6/SE14), which may stop next to
-    // any doorway. SE30 trains are not seeds: their stops are edges (above),
-    // so a region whose only train never stops anywhere better is a trap
-    // (E2L4: a plasma pit with three spawns counted as a way out). With no
-    // spawn there, the whole main component.
+    // a spawn), and the nodes of trains, which may stop next to any doorway.
+    // An SE30 train outside the main component is no seed: its locator stops
+    // are edges (above), so a region whose trains go nowhere better is a trap
+    // (E2L4: two trains at the bottom of a plasma pit kept a region with
+    // three spawns and no way out from counting as one). With no spawn
+    // there, the whole main component.
     for (int32_t i = 0; i < g_numPlayerSprites; i++)
     {
         vec3_t        pos  = g_playerSpawnPoints[i].pos;
@@ -3544,7 +3566,7 @@ static void Nav_ComputeTraps(void)
     {
         int32_t const fi    = BotNav_NodeFrame(i);
         bool const    train = fi >= 0 && sprite[g_nav.frames[fi].sprite].lotag != SE_0_ROTATING_SECTOR
-                           && sprite[g_nav.frames[fi].sprite].lotag != SE_30_TWO_WAY_TRAIN;
+                           && (sprite[g_nav.frames[fi].sprite].lotag != SE_30_TWO_WAY_TRAIN || g_nav.nodes[i].component == g_nav.mainComponent);
         if (((noSpawn && g_nav.nodes[i].component == g_nav.mainComponent) || train) && !reach[i])
             reach[i] = 1, queue[tail++] = i;
     }
