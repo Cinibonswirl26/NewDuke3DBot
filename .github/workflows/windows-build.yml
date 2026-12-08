@@ -1,12 +1,13 @@
 # Builds netduke32 for Windows (Visual Studio 2022, Release x64) on every push
-# to the bot branch, so MSVC-only compile errors show up before anyone builds
-# on their PC. The SDL2/FLAC/Ogg/VPX headers and libraries are bundled in
+# to a bot work branch (each Claude Code session works on its own ccr-* branch),
+# so MSVC-only compile errors show up before anyone builds on their PC. The
+# SDL2/FLAC/Ogg/VPX headers and libraries are bundled in
 # platform/Windows/include and platform/Windows/lib.
 name: Windows build
 
 on:
   push:
-    branches: [ccr-86567447-6r9gz7]
+    branches: ['ccr-*']
     paths:
       - "source/**"
       - "platform/Windows/**"
