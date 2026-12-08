@@ -25,6 +25,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "duke3d.h"
 #include "dukebot.h"
+#include "bot_combat.h"
 #include "dnames.h"
 
 DukeBotAI_t botAI[MAXPLAYERS];
@@ -243,6 +244,7 @@ static void DukeBot_Init(int32_t playerNum)
     bot->moveCount = bot->cycleCount = 0;
 
     bot->seekSpriteCooldown = bot->seekSpriteFailCount = 0;
+    bot->statSeeTicks = bot->statFireTicks = 0;
     bot->waterSubmergeTime                             = 0;
 
     // bot_seed is a per-client cvar: offline tests only, never in a netgame.
@@ -262,6 +264,7 @@ static void DukeBot_Init(int32_t playerNum)
     Bmemset(botVisit[playerNum], 0, sizeof(botVisit[playerNum]));
 
     BotPath_Reset(playerNum);
+    BotCombat_Reset(playerNum);
 }
 
 void DukeBot_Activate(int32_t playerNum)
@@ -280,6 +283,7 @@ void DukeBot_Activate(int32_t playerNum)
 void DukeBot_ResetAll()
 {
     BotPath_ResetAll();
+    BotCombat_ResetAll();
 
     for (int32_t ALL_PLAYERS(playerNum))
     {
@@ -518,42 +522,22 @@ static int32_t DukeBot_ChoosePatrol(int snum)
     return best;
 }
 
-void DukeBot_GetInput(int snum, input_t *syn)
+// ---- Baseline combat ----------------------------------------------------------
+// The original Dukebot combat code, unchanged, in the steps DukeBot_GetInput
+// runs. Kept as the yardstick for A/B strength tests: with bot_ab 1 (offline
+// tests only) odd-numbered bots fight with it, with bot_ab 2 all of them do.
+
+static inline bool DukeBot_UseBaseline(int snum)
 {
-    BotNav_UpdateFrames();  // Moving sectors: once per tick, before any bot thinks.
+    return numplayers < 2 && (bot_ab == 2 || (bot_ab == 1 && (snum & 1)));
+}
 
-    auto const bot   = &botAI[snum];
-    auto const p     = g_player[snum].ps;
-    auto const pSpr  = &sprite[p->i];
-    auto       goalp = g_player[bot->goalPlayer].ps;
-
-    syn->fvel    = 0;
-    syn->svel    = 0;
-    syn->q16avel = 0;
-    syn->q16horz = 0;
-    syn->bits    = 0;
-    syn->extbits = 0;
-
-    if (!bot->active || ud.limit_hit || ud.pause_on)
-        return;
-
-    if (p->dead_flag)
-    {
-        bot->respawnTime++;
-        botPaths[snum].valid = 0;
-
-        if ((bot->respawnTime >= BOT_MAX_RESPAWN_TIME) || (bot->respawnTime >= BOT_MIN_RESPAWN_TIME && !(seed_krand(&bot->rand) % 64)))
-            syn->bits |= BIT(SK_OPEN);
-
-        return;
-    }
-
-    bot->respawnTime = 0;
-
-    if (pSpr->sectnum == -1)  // If we're in void, there's nothing else we can do. Bail.
-        return;
-
-    botVisit[snum][pSpr->sectnum] = max(gameTick, 1);
+// Who we can see, and who to fight.
+static void Baseline_Perceive(int snum, BotTick_t *t)
+{
+    auto const bot  = &botAI[snum];
+    auto const p    = g_player[snum].ps;
+    auto const pSpr = &sprite[p->i];
 
     // Who can we see? (A few times a second, staggered between bots.)
     if (((bot->cycleCount + snum) & 7) == 0)
@@ -568,15 +552,15 @@ void DukeBot_GetInput(int snum, input_t *syn)
     // If we can't see our target, or, given a small random chance, find someone else.
     if ((bot->cycleCount % 8) == 0)
     {
-        vec3_t testPos = sprite[goalp->i].xyz;
-        if (!DukeBot_CanSee(&pSpr->xyz, pSpr->sectnum, &testPos, sprite[goalp->i].sectnum) || !(seed_krand(&bot->rand) % 512))
+        vec3_t testPos = sprite[t->goalp->i].xyz;
+        if (!DukeBot_CanSee(&pSpr->xyz, pSpr->sectnum, &testPos, sprite[t->goalp->i].sectnum) || !(seed_krand(&bot->rand) % 512))
         {
             bot->goalPlayer = snum;
-            goalp           = g_player[snum].ps;
+            t->goalp        = g_player[snum].ps;
         }
     }
 
-    if ((bot->goalPlayer == snum) || goalp->dead_flag)
+    if ((bot->goalPlayer == snum) || t->goalp->dead_flag)
     {
         int32_t lastDist = INT32_MAX;
 
@@ -611,11 +595,275 @@ void DukeBot_GetInput(int snum, input_t *syn)
                 {
                     lastDist        = curDist;
                     bot->goalPlayer = otherPlayer;
-                    goalp           = g_player[otherPlayer].ps;
+                    t->goalp        = g_player[otherPlayer].ps;
                 }
             }
         }
     }
+}
+
+// Aim, fire, and where to stand while fighting.
+static void Baseline_Fight(int snum, BotTick_t *t, input_t *syn)
+{
+    auto const bot   = &botAI[snum];
+    auto const p     = g_player[snum].ps;
+    auto const pSpr  = &sprite[p->i];
+    auto const goalp = t->goalp;
+    auto const gpSpr = t->gpSpr;
+
+    if (!t->seePlayer && !bot->reactionTime)
+        bot->reactionTime = BOT_MIN_REACTION_TIME + (seed_krand(&bot->rand) % ((BOT_MAX_REACTION_TIME + 1) - BOT_MIN_REACTION_TIME));
+
+    if (!t->seePlayer)
+        return;
+
+    int32_t const gpDist     = t->gpDist;
+    int32_t       fightDist  = max(fdmatrix[p->curr_weapon][goalp->curr_weapon], 128);
+    int32_t       zAngle     = 100 - ((gpSpr->z - pSpr->z) * 8) / gpDist;
+    int32_t       angleDelta = G_GetAngleDelta(pSpr->ang, getangle(gpSpr->x - pSpr->x, gpSpr->y - pSpr->y));
+
+    hitdata_t hit;
+    hitscan(&p->pos, p->cursectnum, sintable[(pSpr->ang + 512) & 2047], sintable[pSpr->ang & 2047], fix16_to_int(F16(100) - p->q16horiz - p->q16horizoff) * 32,
+            &hit, CLIPMASK1);
+
+    t->faceAngle = getangle(gpSpr->x - pSpr->x, gpSpr->y - pSpr->y);
+    DukeBot_SawPlayer(bot, bot->goalPlayer);
+
+    if (bot->reactionTime > 0)  // We haven't had time to react yet.
+        bot->reactionTime--;
+    else if (klabs(angleDelta) < 1024)  // Shoot when we're roughly facing our target.
+        syn->bits |= BIT(SK_FIRE);
+
+    // Handle special weapon cases.
+    if (p->curr_weapon == RPG_WEAPON || p->curr_weapon == DEVISTATOR_WEAPON)
+    {
+        if (ldist(&pSpr->xyz, &hit.xyz) < (g_rpgBlastRadius + 512))
+            syn->bits &= ~BIT(SK_FIRE);
+    }
+
+    if ((p->curr_weapon == HANDBOMB_WEAPON) && (!(seed_krand(&bot->rand) & 7)))
+        syn->bits &= ~BIT(SK_FIRE);
+
+    if ((gpSpr->yrepeat < 32) || (gpSpr->pal == 1))  // Target shrunk or frozen?
+    {
+        t->combatFlags |= BOT_COMBAT_STOMP;
+        syn->bits &= ~BIT(SK_FIRE);
+        fightDist = 0;
+    }
+
+    if (fightDist > 0)
+        t->moveFlags |= BOT_MOVE_STRAFE;
+
+    if (fightDist <= 128)
+        t->combatFlags |= BOT_COMBAT_MELEE;
+
+    // Back up for targets too far above us.
+    if (!(t->combatFlags & (BOT_COMBAT_MELEE | BOT_COMBAT_STOMP)))
+        fightDist = max(fightDist, (klabs(gpSpr->z - pSpr->z) >> 4));
+
+    if (!t->prioritizeItems || (t->combatFlags & (BOT_COMBAT_MELEE | BOT_COMBAT_STOMP)))
+    {
+        vec2_t fightPos = { (gpSpr->x + ((pSpr->x - gpSpr->x) * fightDist / gpDist)), (gpSpr->y + ((pSpr->y - gpSpr->y) * fightDist / gpDist)) };
+
+        syn->fvel += (fightPos.x - pSpr->x) * 2047 / gpDist;
+        syn->svel += (fightPos.y - pSpr->y) * 2047 / gpDist;
+    }
+
+    if (gpDist > 980 && p->curr_weapon == KNEE_WEAPON)  // Don't kick if target is too far. Prevents boot slowdown.
+        syn->bits &= ~BIT(SK_FIRE);
+    else if (gpDist < 980 && p->curr_weapon != KNEE_WEAPON)  // We're close, give 'em the boot.
+        syn->bits |= BIT(SK_QUICK_KICK);
+
+    if (!bot->reactionTime)  // If we've had time to react, start turning.
+    {
+        syn->q16horz = min(max(fix16_from_int(zAngle) - p->q16horiz, F16(-MAXHORIZ)), F16(MAXHORIZ));
+        syn->bits |= BIT(SK_AIMMODE);
+    }
+}
+
+// Dodge projectiles and strafe; after navigation has set the movement.
+static void Baseline_Evade(int snum, BotTick_t *t, input_t *syn)
+{
+    auto const bot   = &botAI[snum];
+    auto const p     = g_player[snum].ps;
+    auto const pSpr  = &sprite[p->i];
+    auto const pSect = &sector[pSpr->sectnum];
+    auto const goalp = t->goalp;
+    auto const gpSpr = t->gpSpr;
+
+    // Dodge incoming projectiles.
+    for (int spr = headspritestat[STAT_PROJECTILE]; spr >= 0; spr = nextspritestat[spr])
+    {
+        int32_t dodgeSpeed = 0;
+        switch (tileGetMapping(sprite[spr].picnum))
+        {
+            case TONGUE__: dodgeSpeed = 4; break;
+            case FREEZEBLAST__: dodgeSpeed = 4; break;
+            case SHRINKSPARK__: dodgeSpeed = 16; break;
+            case RPG__: dodgeSpeed = 16; break;
+            default: dodgeSpeed = 0; break;
+        }
+
+        if (dodgeSpeed)
+        {
+            vec3_t  projPos    = sprite[spr].xyz;
+            int32_t angleDelta = G_GetAngleDelta(pSpr->ang, getangle(projPos.x - pSpr->x, projPos.y - pSpr->y));
+
+            if (klabs(angleDelta) > 1024)  // Don't dodge projectiles we can't see.
+                continue;
+
+            for (int32_t dodgeCnt = 0; dodgeCnt <= 8; dodgeCnt++)
+            {
+                if (tmulscale11(projPos.x - pSpr->x, projPos.x - pSpr->x, projPos.y - pSpr->y, projPos.y - pSpr->y, (projPos.z - pSpr->z) >> 4,
+                                (projPos.z - pSpr->z) >> 4)
+                    < 3072)
+                {
+                    vec2_t d = { sintable[(sprite[spr].ang + 512) & 2047], sintable[sprite[spr].ang & 2047] };
+
+                    int32_t dodgeDir;
+                    if ((pSpr->x - projPos.x) * d.y > (pSpr->y - projPos.y) * d.x)
+                        dodgeDir = -dodgeSpeed * 512;
+                    else
+                        dodgeDir = dodgeSpeed * 512;
+
+                    syn->fvel -= mulscale17(d.y, dodgeDir);
+                    syn->svel += mulscale17(d.x, dodgeDir);
+                    t->dodging = true;
+                }
+
+                if (dodgeCnt < 7)
+                {
+                    projPos.x += (mulscale14(sprite[spr].xvel, sintable[(sprite[spr].ang + 512) & 2047]) << 2);
+                    projPos.y += (mulscale14(sprite[spr].xvel, sintable[sprite[spr].ang & 2047]) << 2);
+                    projPos.z += (sprite[spr].zvel << 2);
+                }
+            }
+        }
+    }
+
+    // Combat strafing.
+    if (t->moveFlags & BOT_MOVE_STRAFE)
+    {
+        int32_t strafeClock = (int32_t)(bot->cycleCount * TICSPERFRAME) + snum * 13468;
+        int32_t strafeVal   = sintable[(strafeClock << 6) & 2047];
+
+        strafeVal += sintable[((strafeClock + 4245) << 5) & 2047];
+        strafeVal += sintable[((strafeClock + 6745) << 4) & 2047];
+        strafeVal += sintable[((strafeClock + 15685) << 3) & 2047];
+
+        if (t->seePlayer && !t->prioritizeItems && !(t->combatFlags & BOT_COMBAT_MELEE))
+        {
+            int32_t dx = sintable[(sprite[goalp->i].ang + 512) & 2047];
+            int32_t dy = sintable[sprite[goalp->i].ang & 2047];
+
+            if ((pSpr->x - gpSpr->x) * dy > (pSpr->y - gpSpr->y) * dx)
+                strafeVal += 8192;
+            else
+                strafeVal -= 8192;
+
+            if ((t->gpDist > 256) && !(seed_krand(&bot->rand) % 200) && pSect->lotag != ST_2_UNDERWATER)  // Randomly jump around a bit in battle.
+            {
+                // ...but only where a hop in any direction lands on safe ground.
+                bool safe = true;
+                for (int32_t a = 0; a < 2048 && safe; a += 512)
+                {
+                    int32_t fv = sintable[(a + 512) & 2047] >> 3, sv = sintable[a & 2047] >> 3;
+                    safe = !BotPath_LedgeGuard(snum, &fv, &sv);
+                }
+                if (safe)
+                    syn->bits |= BIT(SK_JUMP);
+            }
+        }
+
+        // A wall close on the side we strafe to, and clearly more room on the
+        // other side: strafe the other way.
+        {
+            int32_t const here  = BotPath_FeelerDist(snum, (strafeVal >= 0 ? t->faceAngle + 512 : t->faceAngle + 1536) & 2047, 512);
+            int32_t const there = (here < 256) ? BotPath_FeelerDist(snum, (strafeVal >= 0 ? t->faceAngle + 1536 : t->faceAngle + 512) & 2047, 512) : 0;
+            if (here < 256 && there >= here + 128)
+                strafeVal = -strafeVal;
+        }
+
+        syn->fvel += ((sintable[(t->faceAngle + 1024) & 2047] * strafeVal) >> 17);
+        syn->svel += ((sintable[(t->faceAngle + 512) & 2047] * strafeVal) >> 17);
+    }
+}
+
+// Weapon switching and inventory.
+static void Baseline_Inventory(int snum, BotTick_t *t, input_t *syn)
+{
+    auto const bot = &botAI[snum];
+    auto const p   = g_player[snum].ps;
+
+    if (((p->curr_weapon <= PISTOL_WEAPON) || (p->curr_weapon == TRIPBOMB_WEAPON)) && !(bot->cycleCount % 30) && !t->blastWeaponSwitch)
+    {
+        for (int32_t i = MAX_WEAPONS - 1; i > 0; i--)
+        {
+            if (i == TRIPBOMB_WEAPON)
+                continue;
+
+            if (p->gotweapon[i] && p->ammo_amount[i])
+            {
+                syn->bits |= (i + 1) << SK_WEAPON_BITS;
+                break;
+            }
+        }
+    }
+
+    if ((p->inv_amount[GET_FIRSTAID] > 0) && (p->last_extra < 100) && ((seed_krand(&bot->rand) % 25) == 0))
+        syn->bits |= BIT(SK_MEDKIT);
+
+    if (t->seePlayer && (p->inv_amount[GET_STEROIDS] >= 400) && (!(seed_krand(&bot->rand) % 100) || p->curr_weapon == KNEE_WEAPON))
+        syn->bits |= BIT(SK_STEROIDS);
+}
+
+void DukeBot_GetInput(int snum, input_t *syn)
+{
+    BotNav_UpdateFrames();  // Moving sectors: once per tick, before any bot thinks.
+    BotCombat_Tick();       // How every player moved: once per tick, likewise.
+
+    auto const bot  = &botAI[snum];
+    auto const p    = g_player[snum].ps;
+    auto const pSpr = &sprite[p->i];
+
+    syn->fvel    = 0;
+    syn->svel    = 0;
+    syn->q16avel = 0;
+    syn->q16horz = 0;
+    syn->bits    = 0;
+    syn->extbits = 0;
+
+    if (!bot->active || ud.limit_hit || ud.pause_on)
+        return;
+
+    if (p->dead_flag)
+    {
+        bot->respawnTime++;
+        botPaths[snum].valid = 0;
+
+        if ((bot->respawnTime >= BOT_MAX_RESPAWN_TIME) || (bot->respawnTime >= BOT_MIN_RESPAWN_TIME && !(seed_krand(&bot->rand) % 64)))
+            syn->bits |= BIT(SK_OPEN);
+
+        return;
+    }
+
+    bot->respawnTime = 0;
+
+    if (pSpr->sectnum == -1)  // If we're in void, there's nothing else we can do. Bail.
+        return;
+
+    botVisit[snum][pSpr->sectnum] = max(gameTick, 1);
+
+    bool const baseline = DukeBot_UseBaseline(snum);
+    BotTick_t  t        = {};
+    t.goalp             = g_player[bot->goalPlayer].ps;
+    t.navWeapon         = -1;
+
+    // ---- Who to fight ------------------------------------------------------
+    if (baseline)
+        Baseline_Perceive(snum, &t);
+    else
+        BotCombat_Perceive(snum, &t);
 
     // ---- Item goal ----------------------------------------------------------
     if (bot->seekSpriteCooldown > 0)
@@ -660,97 +908,35 @@ void DukeBot_GetInput(int snum, input_t *syn)
         DukeBot_ChooseItem(snum);
 
     // ---- Situation ----------------------------------------------------------
-    auto const pSect    = &sector[pSpr->sectnum];
+    auto const goalp    = t.goalp;
     auto const gpSpr    = &sprite[goalp->i];
     auto const gItemSpr = (bot->goalSprite != -1) ? &sprite[bot->goalSprite] : NULL;
 
-    bool const seePlayer       = ((bot->goalPlayer != snum) && !goalp->dead_flag && DukeBot_CanSee(&pSpr->xyz, pSpr->sectnum, &gpSpr->xyz, gpSpr->sectnum));
-    bool const prioritizeItems = ((pSpr->extra <= 50) || (p->curr_weapon == KNEE_WEAPON && p->inv_amount[GET_STEROIDS] == 0)
-                                  || (p->ammo_amount[p->curr_weapon] <= (p->max_ammo_amount[p->curr_weapon] >> 3)));
+    t.gpSpr           = gpSpr;
+    if (baseline)  // (The current code decides in BotCombat_Perceive: it notices less than it could see.)
+        t.seePlayer = ((bot->goalPlayer != snum) && !goalp->dead_flag && DukeBot_CanSee(&pSpr->xyz, pSpr->sectnum, &gpSpr->xyz, gpSpr->sectnum));
+    t.prioritizeItems = ((pSpr->extra <= 50) || (p->curr_weapon == KNEE_WEAPON && p->inv_amount[GET_STEROIDS] == 0)
+                         || (p->ammo_amount[p->curr_weapon] <= (p->max_ammo_amount[p->curr_weapon] >> 3)));
+    t.gpDist          = max(ldist(&pSpr->xyz, &gpSpr->xyz), 1);
+    t.faceAngle       = fix16_to_int(p->q16ang);
 
-    int32_t const gpDist = max(ldist(&pSpr->xyz, &gpSpr->xyz), 1);
+    bool const seePlayer = t.seePlayer;
 
-    int32_t moveFlags         = 0;
-    int32_t combatFlags       = 0;
-    bool    blastWeaponSwitch = false;  // Switching weapon to blow open a wall.
-    int32_t faceAngle   = fix16_to_int(p->q16ang);
-
-    if (!seePlayer && !bot->reactionTime)
-        bot->reactionTime = BOT_MIN_REACTION_TIME + (seed_krand(&bot->rand) % ((BOT_MAX_REACTION_TIME + 1) - BOT_MIN_REACTION_TIME));
-
-    // ---- Combat (unchanged behaviour; improved in the combat phase) ---------
-    if (seePlayer)
-    {
-        int32_t fightDist  = max(fdmatrix[p->curr_weapon][goalp->curr_weapon], 128);
-        int32_t zAngle     = 100 - ((gpSpr->z - pSpr->z) * 8) / gpDist;
-        int32_t angleDelta = G_GetAngleDelta(pSpr->ang, getangle(gpSpr->x - pSpr->x, gpSpr->y - pSpr->y));
-
-        hitdata_t hit;
-        hitscan(&p->pos, p->cursectnum, sintable[(pSpr->ang + 512) & 2047], sintable[pSpr->ang & 2047], fix16_to_int(F16(100) - p->q16horiz - p->q16horizoff) * 32,
-                &hit, CLIPMASK1);
-
-        faceAngle = getangle(gpSpr->x - pSpr->x, gpSpr->y - pSpr->y);
-        DukeBot_SawPlayer(bot, bot->goalPlayer);
-
-        if (bot->reactionTime > 0)  // We haven't had time to react yet.
-            bot->reactionTime--;
-        else if (klabs(angleDelta) < 1024)  // Shoot when we're roughly facing our target.
-            syn->bits |= BIT(SK_FIRE);
-
-        // Handle special weapon cases.
-        if (p->curr_weapon == RPG_WEAPON || p->curr_weapon == DEVISTATOR_WEAPON)
-        {
-            if (ldist(&pSpr->xyz, &hit.xyz) < (g_rpgBlastRadius + 512))
-                syn->bits &= ~BIT(SK_FIRE);
-        }
-
-        if ((p->curr_weapon == HANDBOMB_WEAPON) && (!(seed_krand(&bot->rand) & 7)))
-            syn->bits &= ~BIT(SK_FIRE);
-
-        if ((gpSpr->yrepeat < 32) || (gpSpr->pal == 1))  // Target shrunk or frozen?
-        {
-            combatFlags |= BOT_COMBAT_STOMP;
-            syn->bits &= ~BIT(SK_FIRE);
-            fightDist = 0;
-        }
-
-        if (fightDist > 0)
-            moveFlags |= BOT_MOVE_STRAFE;
-
-        if (fightDist <= 128)
-            combatFlags |= BOT_COMBAT_MELEE;
-
-        // Back up for targets too far above us.
-        if (!(combatFlags & (BOT_COMBAT_MELEE | BOT_COMBAT_STOMP)))
-            fightDist = max(fightDist, (klabs(gpSpr->z - pSpr->z) >> 4));
-
-        if (!prioritizeItems || (combatFlags & (BOT_COMBAT_MELEE | BOT_COMBAT_STOMP)))
-        {
-            vec2_t fightPos = { (gpSpr->x + ((pSpr->x - gpSpr->x) * fightDist / gpDist)), (gpSpr->y + ((pSpr->y - gpSpr->y) * fightDist / gpDist)) };
-
-            syn->fvel += (fightPos.x - pSpr->x) * 2047 / gpDist;
-            syn->svel += (fightPos.y - pSpr->y) * 2047 / gpDist;
-        }
-
-        if (gpDist > 980 && p->curr_weapon == KNEE_WEAPON)  // Don't kick if target is too far. Prevents boot slowdown.
-            syn->bits &= ~BIT(SK_FIRE);
-        else if (gpDist < 980 && p->curr_weapon != KNEE_WEAPON)  // We're close, give 'em the boot.
-            syn->bits |= BIT(SK_QUICK_KICK);
-
-        if (!bot->reactionTime)  // If we've had time to react, start turning.
-        {
-            syn->q16horz = min(max(fix16_from_int(zAngle) - p->q16horiz, F16(-MAXHORIZ)), F16(MAXHORIZ));
-            syn->bits |= BIT(SK_AIMMODE);
-        }
-    }
+    // ---- Combat -------------------------------------------------------------
+    if (baseline)
+        Baseline_Fight(snum, &t, syn);
+    else
+        BotCombat_Fight(snum, &t, syn);
 
     // ---- Navigation ---------------------------------------------------------
-    // While fighting at range the combat block positions us directly. Otherwise
+    // While fighting at range the combat code positions us directly. Otherwise
     // walk the nav graph to: the chosen item, else the enemy, else a roam node.
-    bool const combatMove       = seePlayer && (!prioritizeItems || (combatFlags & (BOT_COMBAT_MELEE | BOT_COMBAT_STOMP)));
-    bool const fightingNearItem = combatMove && gItemSpr && ldist(&pSpr->xyz, &gItemSpr->xyz) < 1024;
+    if (baseline)  // (The current code decides in BotCombat_Fight.)
+        t.combatMove = seePlayer && (!t.prioritizeItems || (t.combatFlags & (BOT_COMBAT_MELEE | BOT_COMBAT_STOMP)));
+    bool const fightingNearItem = t.combatMove && gItemSpr && ldist(&pSpr->xyz, &gItemSpr->xyz) < 1024;
 
-    if (g_nav.built && (!combatMove || fightingNearItem))
+    int32_t navFvel = 0, navSvel = 0;  // What navigation alone asked for.
+    if (g_nav.built && (!t.combatMove || fightingNearItem))
     {
         vec3_t  goal;
         int16_t goalSect;
@@ -798,7 +984,7 @@ void DukeBot_GetInput(int snum, input_t *syn)
         }
 
         botPaths[snum].dbgCtx = (fightingNearItem ? BOTPATH_CTX_COMBAT : 0) | (seePlayer ? BOTPATH_CTX_SEE : 0) | (gItemSpr ? BOTPATH_CTX_ITEM : 0)
-                                | (roaming ? BOTPATH_CTX_ROAM : 0) | ((moveFlags & BOT_MOVE_STRAFE) ? BOTPATH_CTX_STRAFE : 0);
+                                | (roaming ? BOTPATH_CTX_ROAM : 0) | ((t.moveFlags & BOT_MOVE_STRAFE) ? BOTPATH_CTX_STRAFE : 0);
 
         BotPath_SetGoalId(snum, gItemSpr ? bot->goalSprite : roaming ? BOTPATH_GOAL_ROAM + max(bot->roamNode, 0) : BOTPATH_GOAL_PLAYER + bot->goalPlayer);
 
@@ -807,10 +993,12 @@ void DukeBot_GetInput(int snum, input_t *syn)
 
         syn->fvel += mv.fvel;
         syn->svel += mv.svel;
+        navFvel = mv.fvel, navSvel = mv.svel;
         syn->bits |= mv.bits;
+        t.navWeapon = mv.wantWeapon;
 
         if (!seePlayer && mv.faceAngle >= 0)
-            faceAngle = mv.faceAngle;
+            t.faceAngle = mv.faceAngle;
 
         // Blowing open a breakable wall: right weapon, aim (pitch as in
         // combat), fire once lined up. A visible enemy comes first.
@@ -822,7 +1010,7 @@ void DukeBot_GetInput(int snum, input_t *syn)
                 // keeps restarting the switch).
                 if ((bot->cycleCount & 7) == 0)
                     syn->bits |= (mv.wantWeapon + 1) << SK_WEAPON_BITS;
-                blastWeaponSwitch = true;
+                t.blastWeaponSwitch = true;
             }
             if (mv.fire && mv.aimSprite >= 0)
             {
@@ -864,145 +1052,43 @@ void DukeBot_GetInput(int snum, input_t *syn)
             bot->roamUntil = gameTick + 3 * REALGAMETICSPERSEC;  // Can't reach the enemy: patrol for a bit.
     }
 
-    // Dodge incoming projectiles.
-    bool dodging = false;
-    for (int spr = headspritestat[STAT_PROJECTILE]; spr >= 0; spr = nextspritestat[spr])
-    {
-        int32_t dodgeSpeed = 0;
-        switch (tileGetMapping(sprite[spr].picnum))
-        {
-            case TONGUE__: dodgeSpeed = 4; break;
-            case FREEZEBLAST__: dodgeSpeed = 4; break;
-            case SHRINKSPARK__: dodgeSpeed = 16; break;
-            case RPG__: dodgeSpeed = 16; break;
-            default: dodgeSpeed = 0; break;
-        }
-
-        if (dodgeSpeed)
-        {
-            vec3_t  projPos    = sprite[spr].xyz;
-            int32_t angleDelta = G_GetAngleDelta(pSpr->ang, getangle(projPos.x - pSpr->x, projPos.y - pSpr->y));
-
-            if (klabs(angleDelta) > 1024)  // Don't dodge projectiles we can't see.
-                continue;
-
-            for (int32_t dodgeCnt = 0; dodgeCnt <= 8; dodgeCnt++)
-            {
-                if (tmulscale11(projPos.x - pSpr->x, projPos.x - pSpr->x, projPos.y - pSpr->y, projPos.y - pSpr->y, (projPos.z - pSpr->z) >> 4,
-                                (projPos.z - pSpr->z) >> 4)
-                    < 3072)
-                {
-                    vec2_t d = { sintable[(sprite[spr].ang + 512) & 2047], sintable[sprite[spr].ang & 2047] };
-
-                    int32_t dodgeDir;
-                    if ((pSpr->x - projPos.x) * d.y > (pSpr->y - projPos.y) * d.x)
-                        dodgeDir = -dodgeSpeed * 512;
-                    else
-                        dodgeDir = dodgeSpeed * 512;
-
-                    syn->fvel -= mulscale17(d.y, dodgeDir);
-                    syn->svel += mulscale17(d.x, dodgeDir);
-                    dodging = true;
-                }
-
-                if (dodgeCnt < 7)
-                {
-                    projPos.x += (mulscale14(sprite[spr].xvel, sintable[(sprite[spr].ang + 512) & 2047]) << 2);
-                    projPos.y += (mulscale14(sprite[spr].xvel, sintable[sprite[spr].ang & 2047]) << 2);
-                    projPos.z += (sprite[spr].zvel << 2);
-                }
-            }
-        }
-    }
-
-    // Combat strafing.
-    if (moveFlags & BOT_MOVE_STRAFE)
-    {
-        int32_t strafeClock = (int32_t)(bot->cycleCount * TICSPERFRAME) + snum * 13468;
-        int32_t strafeVal   = sintable[(strafeClock << 6) & 2047];
-
-        strafeVal += sintable[((strafeClock + 4245) << 5) & 2047];
-        strafeVal += sintable[((strafeClock + 6745) << 4) & 2047];
-        strafeVal += sintable[((strafeClock + 15685) << 3) & 2047];
-
-        if (seePlayer && !prioritizeItems && !(combatFlags & BOT_COMBAT_MELEE))
-        {
-            int32_t dx = sintable[(sprite[goalp->i].ang + 512) & 2047];
-            int32_t dy = sintable[sprite[goalp->i].ang & 2047];
-
-            if ((pSpr->x - gpSpr->x) * dy > (pSpr->y - gpSpr->y) * dx)
-                strafeVal += 8192;
-            else
-                strafeVal -= 8192;
-
-            if ((gpDist > 256) && !(seed_krand(&bot->rand) % 200) && pSect->lotag != ST_2_UNDERWATER)  // Randomly jump around a bit in battle.
-            {
-                // ...but only where a hop in any direction lands on safe ground.
-                bool safe = true;
-                for (int32_t a = 0; a < 2048 && safe; a += 512)
-                {
-                    int32_t fv = sintable[(a + 512) & 2047] >> 3, sv = sintable[a & 2047] >> 3;
-                    safe = !BotPath_LedgeGuard(snum, &fv, &sv);
-                }
-                if (safe)
-                    syn->bits |= BIT(SK_JUMP);
-            }
-        }
-
-        // A wall close on the side we strafe to, and clearly more room on the
-        // other side: strafe the other way.
-        {
-            int32_t const here  = BotPath_FeelerDist(snum, (strafeVal >= 0 ? faceAngle + 512 : faceAngle + 1536) & 2047, 512);
-            int32_t const there = (here < 256) ? BotPath_FeelerDist(snum, (strafeVal >= 0 ? faceAngle + 1536 : faceAngle + 512) & 2047, 512) : 0;
-            if (here < 256 && there >= here + 128)
-                strafeVal = -strafeVal;
-        }
-
-        syn->fvel += ((sintable[(faceAngle + 1024) & 2047] * strafeVal) >> 17);
-        syn->svel += ((sintable[(faceAngle + 512) & 2047] * strafeVal) >> 17);
-    }
+    // ---- Dodging and strafing -----------------------------------------------
+    if (baseline)
+        Baseline_Evade(snum, &t, syn);
+    else
+        BotCombat_Evade(snum, &t, syn);
 
     // Jetpack only for planned flights: switch it off otherwise (edge-triggered key).
     if (p->jetpack_on && !BotPath_UsingJetpack(snum) && !(syn->bits & BIT(SK_JETPACK)) && !(bot->cycleCount & 1))
         syn->bits |= BIT(SK_JETPACK);
 
-    // Handle weapons and inventory.
-    if (((p->curr_weapon <= PISTOL_WEAPON) || (p->curr_weapon == TRIPBOMB_WEAPON)) && !(bot->cycleCount % 30) && !blastWeaponSwitch)
-    {
-        for (int32_t i = MAX_WEAPONS - 1; i > 0; i--)
-        {
-            if (i == TRIPBOMB_WEAPON)
-                continue;
-
-            if (p->gotweapon[i] && p->ammo_amount[i])
-            {
-                syn->bits |= (i + 1) << SK_WEAPON_BITS;
-                break;
-            }
-        }
-    }
-
-    if ((p->inv_amount[GET_FIRSTAID] > 0) && (p->last_extra < 100) && ((seed_krand(&bot->rand) % 25) == 0))
-        syn->bits |= BIT(SK_MEDKIT);
-
-    if (seePlayer && (p->inv_amount[GET_STEROIDS] >= 400) && (!(seed_krand(&bot->rand) % 100) || p->curr_weapon == KNEE_WEAPON))
-        syn->bits |= BIT(SK_STEROIDS);
+    // ---- Weapons and inventory ----------------------------------------------
+    if (baseline)
+        Baseline_Inventory(snum, &t, syn);
+    else
+        BotCombat_Inventory(snum, &t, syn);
 
     // Don't strafe or dodge off a deadly ledge or into lava. Planned nav
     // movement is safe by construction and is left alone.
     // Planned movement only gets the momentum check (brake before a corner
     // if the slide would carry us over a deadly edge).
     {
-        bool const unplanned = combatMove || dodging || (moveFlags & BOT_MOVE_STRAFE) || !p->on_ground;
+        bool const unplanned = t.combatMove || t.dodging || (t.moveFlags & BOT_MOVE_STRAFE) || !p->on_ground;
         int32_t    fvel = syn->fvel, svel = syn->svel;
-        bool const guarded = BotPath_LedgeGuard(snum, &fvel, &svel, !unplanned);
+        bool       guarded = BotPath_LedgeGuard(snum, &fvel, &svel, !unplanned);
+        if (guarded && !baseline && (t.moveFlags & BOT_MOVE_STRAFE) && !t.combatMove && !t.dodging && p->on_ground)
+        {
+            // Strafing on top of the path would take us over: just follow the path.
+            fvel = navFvel, svel = navSvel;
+            BotPath_LedgeGuard(snum, &fvel, &svel, true);
+        }
         if (guarded)
             syn->fvel = fvel, syn->svel = svel;
 
         // Debug context for the next STUCK line (observation only).
         auto const bp  = &botPaths[snum];
-        bp->dbgPrevCtx = (dodging ? BOTPATH_CTX_DODGE : 0) | (guarded ? BOTPATH_CTX_LEDGE : 0) | ((moveFlags & BOT_MOVE_STRAFE) ? BOTPATH_CTX_STRAFE : 0)
-                         | (combatMove ? BOTPATH_CTX_COMBAT : 0);
+        bp->dbgPrevCtx = (t.dodging ? BOTPATH_CTX_DODGE : 0) | (guarded ? BOTPATH_CTX_LEDGE : 0) | ((t.moveFlags & BOT_MOVE_STRAFE) ? BOTPATH_CTX_STRAFE : 0)
+                         | (t.combatMove ? BOTPATH_CTX_COMBAT : 0);
         bp->dbgPrevFvel = syn->fvel, bp->dbgPrevSvel = syn->svel;
     }
 
@@ -1017,12 +1103,20 @@ void DukeBot_GetInput(int snum, input_t *syn)
     // Turning: proportional, eased in, with a cap. Combat can snap like a
     // player flicking the mouse; walking around turns more smoothly.
     {
-        int32_t const delta   = (((faceAngle + 1024 - pSpr->ang) & 2047) - 1024);
-        int32_t const maxTurn = seePlayer ? 127 : 64;
-        int32_t       turn    = seePlayer ? (delta >> 1) : (delta * 3) / 8;
+        int32_t const delta   = (((t.faceAngle + 1024 - pSpr->ang) & 2047) - 1024);
+        int32_t const maxTurn = t.aimSnap ? 160 : seePlayer ? 127 : 64;
+        int32_t       turn    = t.aimSnap ? delta : seePlayer ? (delta >> 1) : (delta * 3) / 8;
         if (turn == 0 && delta != 0)
             turn = ksgn(delta);
         syn->q16avel = fix16_from_int(clamp(turn, -maxTurn, maxTurn));
+    }
+
+    // Test report counters (never read by decisions).
+    if (seePlayer)
+    {
+        bot->statSeeTicks++;
+        if (syn->bits & BIT(SK_FIRE))
+            bot->statFireTicks++;
     }
 
     bot->cycleCount++;

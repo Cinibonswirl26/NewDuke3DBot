@@ -58,7 +58,23 @@ def map_row(rep):
         "items": sum(b.get("itemsPicked", 0) for b in bots),
         "goals_ok": sum(b.get("goalsReached", 0) for b in bots),
         "goals_fail": sum(b.get("goalsFailed", 0) for b in bots),
+        "kills": sum(b.get("kills", 0) for b in bots),
+        "suicides": sum(b.get("suicides", 0) for b in bots),
+        "dmg_dealt": sum(b.get("dmgDealt", 0) for b in bots),
+        "dmg_self": sum(b.get("dmgSelf", 0) for b in bots),
+        "see_ticks": sum(b.get("seeTicks", 0) for b in bots),
+        "fire_ticks": sum(b.get("fireTicks", 0) for b in bots),
+        "alive_ticks": alive,
+        "dmg_w": [sum(b.get("dmgW", [0] * 12)[w] for b in bots) for w in range(12)],
+        "ammo_w": [sum(b.get("ammoW", [0] * 12)[w] for b in bots) for w in range(12)],
     }
+    # A/B strength test (bot_ab 1): group 0 = current combat code, group 1 = baseline.
+    for g in (0, 1):
+        grp = [b for b in bots if b.get("ab", -1) == g]
+        row["ab%d_kills" % g] = sum(b.get("kills", 0) for b in grp)
+        row["ab%d_deaths" % g] = sum(b.get("deaths", 0) for b in grp)
+        row["ab%d_dmg" % g] = sum(b.get("dmgDealt", 0) for b in grp)
+        row["ab%d_bots" % g] = len(grp)
     sim = rep.get("simtest", {})
     row["sim_ok"] = (100.0 * sim["within16"] / sim["samples"]) if sim.get("samples") else None
     sec = rep.get("secrets")
@@ -107,7 +123,30 @@ def totals(rows):
         "items": sum(r["items"] for r in ok), "think_us": max(r["us_think"] for r in ok),
         "falls": sum(r["fall_deaths"] for r in ok), "deaths": sum(r["deaths"] for r in ok),
         "goals_fail": sum(r["goals_fail"] for r in ok),
+        "kills": sum(r["kills"] for r in ok), "suicides": sum(r["suicides"] for r in ok),
     })
+    alive_min = sum(r["alive_ticks"] for r in ok) / (TICKS_PER_SEC * 60.0)
+    if alive_min > 0:
+        t["dmg_min"] = sum(r["dmg_dealt"] for r in ok) / alive_min
+        t["self_dmg_min"] = sum(r["dmg_self"] for r in ok) / alive_min
+        t["kills_min"] = t["kills"] / alive_min
+    see = sum(r["see_ticks"] for r in ok)
+    if see:
+        t["fire_pct"] = 100.0 * sum(r["fire_ticks"] for r in ok) / see
+        t["see_pct"] = 100.0 * see / sum(r["alive_ticks"] for r in ok)
+    # Damage per unit of ammo, by weapon class (accuracy).
+    dw = [sum(r["dmg_w"][w] for r in ok) for w in range(12)]
+    aw = [sum(r["ammo_w"][w] for r in ok) for w in range(12)]
+    for w, name in ((1, "pistol"), (2, "shotgun"), (3, "chaingun"), (4, "rpg"), (5, "pipe"), (7, "devast"), (9, "freeze")):
+        if aw[w]:
+            t["dpa_" + name] = dw[w] / aw[w]
+        t["dmg_" + name] = dw[w]
+    if any(r.get("ab0_bots") for r in ok):
+        k0, k1 = sum(r["ab0_kills"] for r in ok), sum(r["ab1_kills"] for r in ok)
+        d0, d1 = sum(r["ab0_dmg"] for r in ok), sum(r["ab1_dmg"] for r in ok)
+        t["ab_kills"] = "%d:%d" % (k0, k1)
+        t["ab_kill_share"] = 100.0 * k0 / max(k0 + k1, 1)
+        t["ab_dmg_share"] = 100.0 * d0 / max(d0 + d1, 1)
     sc = [r for r in ok if r.get("secrets") is not None]
     if sc:
         for k in ("sec_found", "secrets", "sec_reach", "sec_jet", "sec_taken"):
@@ -131,6 +170,13 @@ HEADLINE = [("stuck_ev", "stuck events /bot-min", ".2f"), ("stuck_s", "stuck s /
             ("sec_found", "secrets found", ".0f"), ("sec_reach", "secrets reachable", ".0f"),
             ("sec_jet", "secrets w/ jetpack", ".0f"), ("sec_taken", "secret pickups", ".0f"),
             ("falls", "fall deaths", ".0f"), ("deaths", "deaths", ".0f"), ("goals_fail", "goals failed", ".0f"),
+            ("kills", "kills", ".0f"), ("suicides", "suicides", ".0f"), ("kills_min", "kills /bot-min", ".3f"),
+            ("dmg_min", "dmg dealt /bot-min", ".1f"), ("self_dmg_min", "self dmg /bot-min", ".2f"),
+            ("see_pct", "enemy in sight %", ".1f"), ("fire_pct", "firing when in sight %", ".1f"),
+            ("dpa_pistol", "dmg/ammo pistol", ".2f"), ("dpa_shotgun", "dmg/ammo shotgun", ".2f"), ("dpa_chaingun", "dmg/ammo chaingun", ".2f"),
+            ("dpa_rpg", "dmg/ammo rpg", ".1f"), ("dpa_pipe", "dmg/ammo pipebomb", ".1f"), ("dpa_devast", "dmg/ammo devastator", ".2f"),
+            ("dpa_freeze", "dmg/ammo freezer", ".2f"),
+            ("ab_kill_share", "A/B: new code's kill share %", ".1f"), ("ab_dmg_share", "A/B: new code's dmg share %", ".1f"),
             ("trips", "trips done", ".0f"), ("speed", "speed u/s", ".0f"), ("think_us", "max think us", ".0f"),
             ("errors", "errors", ".0f")]
 

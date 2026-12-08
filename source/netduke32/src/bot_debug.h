@@ -30,6 +30,7 @@ extern int32_t bot_debug;
 extern int32_t bot_turbo;
 extern int32_t bot_testGoalSect;  // bot_goto (offline tests only).
 extern int32_t bot_seed;          // Offline tests only: shifts the bots' random seeds.
+extern int32_t bot_ab;            // Offline tests only: 1 = odd-numbered bots use the baseline combat code, 2 = all do.
 
 void BotDebug_RegisterCommands(void);
 void BotDebug_MapLoaded(void);
@@ -37,5 +38,6 @@ void BotDebug_PrePlayerInput(int playerNum);
 void BotDebug_PostPlayerInput(int playerNum);
 void BotDebug_EndTick(void);
 void BotDebug_AddThinkTime(int playerNum, uint64_t perfTicks);
+void BotDebug_PlayerHit(int victim, int attackerSprite, int picnum, int damage);
 
 #endif

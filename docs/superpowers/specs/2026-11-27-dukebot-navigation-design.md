@@ -603,3 +603,101 @@ Determinism: `determinism.sh` identical on E1L1, E4L7, E2L4, E4L4 and E2L2 (seed
 - **The surfacing probe runs with doors forced open,** like the rest of the build. A door sector next to a warp sector shows its open ceiling.
 - **Formatting.** The PostToolUse clang-format hook uses the container's clang-format 18, which reformats whole bot files that were never formatted with it. This session kept its commits to the real changes; the files should be formatted once in a commit of their own.
 - **Windows CI** now runs on every `ccr-*` branch; it only ran on the first session's branch before. It passed on 2bfd12b, a288e19 and 3c267aa.
+
+## Combat (phase 2, session 6, 2026-12-08)
+
+The facts behind these choices (weapon numbers, splash bands, hitscan spread, projectile speeds), with source references, are in `docs/research/duke3d-engine-gameplay-weapons.md`.
+
+**Layout.** The combat code is in `bot_combat.cpp`. `DukeBot_GetInput` calls it in five steps, which pass what they decide in a `BotTick_t`:
+1. `BotCombat_Perceive`;
+2. the item goal;
+3. `BotCombat_Fight`;
+4. navigation;
+5. `BotCombat_Evade` and `BotCombat_Inventory`.
+
+The original combat code stays in `dukebot.cpp` as `Baseline_*`, word for word, for A/B tests.
+
+**What a bot notices.** A bot notices enemies in front of it (a cone of about 135°), any enemy within 768, and any it already knows about.
+- **Line of sight:** from its eye to the enemy's head, middle or knees. Walls that block hitscan block it too.
+- **Hearing:** gunfire within 6,144, through walls too. It gives a position, not a target to shoot.
+- **Being hit:** the bot knows who hit it (`actor[].htowner`) and where they stood.
+- **Target choice:** the closest, with a bonus for the current target and for whoever just hit it.
+- **Out of sight:** it hunts its last target's last known position for 5 s, then anyone it has heard.
+
+**Aiming.**
+- **When it sees a new target,** the bot waits 4–10 ticks before firing. Its starting error is 24–55 angle units and 4–11 of pitch, from its own seed.
+- **The error shrinks to 3/4 each tick.** Jitter keeps it from settling while the target crosses the bot's view (in proportion to the angle swept per tick).
+- **Turning:** the bot snaps up to 160 angle units a tick, like a mouse flick.
+- **Lead for projectiles:** two rounds of time-of-flight, capped at 24 ticks.
+- **Movement in the same tick:** players act in index order, so the aim adds one tick of the target's movement if the target moves first. It also allows for the bot's own movement.
+- **RPG rockets go into the floor by the target's feet** where that spot is in the line of fire. The target's eye is then inside the blast's inner third, so this does what a direct hit does, and a near miss still hurts. Aimed at the body, a miss flew on.
+- **Everything else** is aimed at the target's middle (splash is measured from the eye).
+
+**Firing.** A bot fires only when the shot, at the angle it will have after this tick's turn, is within the target's hit width:
+- **Hitscan:** about 112 units at the target's distance, plus the weapon's spread.
+- **Projectiles:** 200 units; RPG floor shots 400 units with pitch within 6.
+- **Rockets:** a hitscan along the shot finds the first impact. A target the rocket meets sooner (where it was led) counts as the impact. That point must be outside the blast radius plus 256 from the bot, less the distance the bot closes on it during the flight at its current velocity (a bot running at its target ran into its own blast). An RPG impact must also be within 1,024 of the target.
+- **Quick kick** within 704 on top of any gun.
+- **Frozen or shrunk targets:** the bot runs at them, to kick or stomp them.
+
+**Weapon choice** scores each weapon by distance and target state, with +15 for the gun in hand:
+- shrunk, frozen or on steroids: no shrinker;
+- shrunk or frozen: no freezer;
+- too close for its own splash: no RPG or devastator.
+
+A switch only starts between shots (`kickback_pic` 0), so a bot that wants a different gun stops firing until it has it.
+
+**Movement in a fight.** Each weapon has a preferred range. Too far: navigation moves the bot (to the target or to an item it needs), with strafing on top only on plain walk links away from walls. In range: the combat code strafes and backs off when too close. The ledge guard then checks the whole move. If strafing on top of navigation trips the guard, the bot just follows the path.
+
+**Dodging.** RPG rockets, freezer and shrinker shots that will pass within 400 in the next 12 ticks make the bot step off their line.
+
+**Inventory.** A medkit under 60 health (under 90 out of sight). Steroids when weak or down to the boot.
+
+**A/B test.** `bot_ab 1` (offline only) gives odd-numbered bots the original code. Player 0 is the idle local player, so 9 players gives 4 against 4. Free-for-all, so each group also fights itself.
+
+**Results, all 41 maps, 4 against 4, 5 minutes each, seed 1 (the committed code):**
+
+| | Original code | New code |
+|---|---|---|
+| Kills | 2,416 | 3,861 |
+| Deaths | 3,813 | 2,779 |
+| Suicides | 198 | 158 |
+| Damage dealt | 291,288 | 429,614 |
+| Damage to self | 8,007 | 7,039 |
+| Enemy in sight (share of time alive) | 46.4% | 37.8% |
+| Damage per pistol round | 3.5 | 6.4 |
+| Damage per shotgun shell | 21.7 | 52.7 |
+| Damage per chaingun round | 3.5 | 5.6 |
+| Damage per RPG rocket | 24.2 | 25.5 |
+
+That is a 61.5% kill share and a 59.6% damage share. Over the session the kill share went 39% → 51% → 55% → 60.5% → 60.7% → 60.6% → 61.5%:
+- snap aim, a one-tick lead, tolerances from the hit width, quick kick;
+- holding fire to let a weapon switch happen;
+- centre aim for splash weapons;
+- the 4-against-4 setup (8 players had given the original code 4 bots to 3);
+- RPG floor shots, which took damage per rocket from 19.5 to 23.8;
+- the closing-distance rocket check, which cut damage to self by a quarter (8,972 → 6,651) but not the number of rocket suicides (77 → 73);
+- a fresh reaction time and aim error for a target that was out of sight for over a second. The check had compared against a "last seen" tick it had just set, so it never fired. The determinism reviewer found this.
+
+The new code spends less time with an enemy in sight because it notices only what is in front of it. The original saw through the back of its head.
+
+**The RPG is still the weak spot.** Damage per rocket swings between runs: the original code's went 25.6, 22.0, 28.1 and 24.2 over four runs, the new code's 19.5, 23.8, 20.4 and 25.5. About one rocket in eight kills the bot that fired it, in both codes (last run: new 67 of 521 rockets, original 58 of 315). The rest of the self-kill mechanism is not understood yet. Candidates:
+- the target, or a third player, stepping into the rocket's path close by;
+- the rocket's clip width meeting a corner that the thin hitscan line passed;
+- low health from the fight, so even an outer-band blast kills.
+
+A `DEATH` line with the rocket's impact point would settle it.
+
+**Stuck events.** The new code's bots log more stuck events per minute alive than the original's (2.89 against 2.03). This is not worse navigation:
+- They reach about 30% more goals (8.84 against 6.83 a minute).
+- Per goal reached they get stuck as often as the nav-only build did (0.33; 0.35 in the final nav sweep).
+- The original code stands and fights wherever it meets an enemy and dies more, so it travels less.
+
+One real fault was found and fixed. Fight set the strafe flag even where Evade then did not strafe (on a damage walk, a jump or a door link). The ledge guard then ran in full mode and stopped planned walks off ledges. Ledge-guard stalls went from 53 to 7, most of them on E2L4.
+
+**Open questions and next steps.**
+- The pipebomb is scored as a last resort and thrown at random between 1,024 and 3,072. Bots never detonate it on purpose; the original code doesn't either.
+- Tripbombs, the jetpack in a fight, and fighting under water are not handled.
+- Item control (timing armour and big weapons by their 768-tick respawn) is not done; the item choice is still the navigation phase's.
+- **Netgame check.** The combat code reads only synchronised state (sprites, `actor[]`, players' `ps`, `gameTick`) and its own seed. `determinism.sh` gave identical traces and reports on E1L1, E2L4, E4L2, E1L5 and E3L8 (seed 1, 4,000 ticks, 8 bots), but a real netgame still has to be tried on the user's PC.
+- Combat now waits behind navigation, which is the user's first priority.

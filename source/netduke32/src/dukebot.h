@@ -43,6 +43,7 @@ typedef struct
     int32_t lastSeenTick[MAXPLAYERS];  // When we last saw each player (we only hunt players we have seen).
     int16_t lastSeenSect[MAXPLAYERS];
     int32_t itemsPicked;
+    int32_t statSeeTicks, statFireTicks;  // Test report only: ticks with an enemy in sight, and firing at one. Never read by decisions.
     uint8_t active;
 } DukeBotAI_t;
 

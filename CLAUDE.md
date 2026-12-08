@@ -9,7 +9,8 @@ A deathmatch bot for Duke Nukem 3D: Atomic Edition, built on a fork of **NetDuke
 `netduke32_main`). Phase 1 (navigation) is done; phase 2 is combat. The design doc,
 measured physics constants, status and next steps are in
 `docs/superpowers/specs/2026-11-27-dukebot-navigation-design.md`. Read it before
-changing bot behaviour.
+changing bot behaviour. Game facts (weapon numbers, splash, hitscan spread, projectile
+speeds, damage) with source references are in `docs/research/duke3d-engine-gameplay-weapons.md`.
 
 ## Determinism: the rule that matters most
 
@@ -43,7 +44,8 @@ subagent and `tools/bottest/determinism.sh`.
 | `source/netduke32/src/bot_nav.*` | Nav graph: sampling, typed links, lifts, transports, switches and keys, jetpack links, reachability |
 | `source/netduke32/src/bot_path.*` | A*, cost fields, path following, link actions, lift and door use, switch detours, ledge guard, Use safety |
 | `source/netduke32/src/bot_debug.*` | Test harness and console commands (`bot_navtest`, `bot_trace`, `bot_physics`, `bot_turbo`, ...) |
-| `source/netduke32/src/dukebot.*` | The bot brain: targets, item choice, navigation goals, and combat (combat is still the original code) |
+| `source/netduke32/src/dukebot.*` | The bot brain: item choice, navigation goals, the per-tick flow; also the original combat code, kept verbatim as the A/B baseline (`Baseline_*`) |
+| `source/netduke32/src/bot_combat.*` | Combat: noticing enemies (sight, hearing, being hit), aiming (lead, aim error, fire when lined up), weapon choice by range, splash safety, strafing and dodging, inventory |
 
 How a tick flows: at map load, `premap.cpp` calls `BotNav_BuildForMap`, which builds
 `g_nav` once (sampling nodes and testing each candidate link with the `bot_sim` physics
@@ -57,6 +59,7 @@ Hook points into upstream code (keep these minimal so the fork stays mergeable):
 - `game.cpp`: the per-tick bot input with think timing, the Pre/PostPlayerInput hooks, `BotDebug_EndTick`, the overhead-map overlay, and `bot_turbo` in the main loop.
 - `premap.cpp`: `BotNav_BuildForMap` and `BotDebug_MapLoaded`.
 - `osdcmds.cpp`: `BotDebug_RegisterCommands`.
+- `actors.cpp`: `BotDebug_PlayerHit` in `A_IncurDamage` (combat metrics; observation only).
 - `baselayer.cpp`: the 0 Hz frame limiter fix.
 
 A new bot source file must be added to `GNUmakefile` (`netduke32_game_objs`) **and**
@@ -129,6 +132,12 @@ Things that will bite you:
   loads), `bot_at <tick> <command>` (runs a console command mid-match), and `bot_mark
   [note]` (logs every bot's position, path and goal; the user can bind it to a key,
   `bind "F12" "bot_mark"`, to tie a video moment to the log).
+- Combat A/B test: `bot_ab 1` (offline) makes odd-numbered bots fight with the original
+  combat code. Player 0 is the idle local player, not a bot, so use 9 players for 4 against
+  4: `AB=1 SEEDS="1 2" LOGOUT=/tmp/ab JOBS=4 tools/bottest/logsweep.sh 9000 9`, then
+  `summarize.py /tmp/ab-s1 /tmp/ab-s2` (the headline table needs two or more folders) gives
+  the current code's share of kills and damage, and damage per round fired by weapon (both
+  groups together). The kill share moves by about 2 points between seeds.
 - `bot_debug 1` log lines worth grepping: `STUCK*`, `REPATH`, `STUCK-LOOP`, `PLANFAIL`,
   `BLAST` (breakable-wall detours), `AIM`, `BREAKABLE`, `DEATH`, `AVOID` (feelers).
 - Bots must never end the round: no exit sectors, exit switches or nuke buttons

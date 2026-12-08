@@ -1714,6 +1714,7 @@ int A_IncurDamage(int spriteNum)
                     }
                 }
 
+                BotDebug_PlayerHit(playerNum, pActor->htowner, pActor->htpicnum, pActor->htextra); // Bot test metrics (observation only).
                 pSprite->extra -= pActor->htextra;
 
                 if (pActor->htowner >= 0)

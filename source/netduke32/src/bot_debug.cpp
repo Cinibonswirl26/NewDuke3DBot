@@ -35,6 +35,11 @@ typedef struct
     vec3_t   windowPos;
     int32_t  windowTicks;
     int32_t  strandedTicks;  // Alive with no way on foot back to the main graph component.
+    // Combat (A_IncurDamage hook and ammo deltas).
+    int32_t  dmgDealt, dmgTaken, dmgSelf, hitsDealt;
+    int32_t  dmgByWeapon[MAX_WEAPONS];  // Dealt to other players, by the weapon that did it.
+    int32_t  ammoSpent[MAX_WEAPONS];
+    int16_t  prevAmmo[MAX_WEAPONS];
     uint8_t  wasDead;
 } BotMetrics_t;
 
@@ -618,6 +623,36 @@ void BotDebug_AddThinkTime(int playerNum, uint64_t perfTicks)
     botMetrics[playerNum].thinkCalls++;
 }
 
+// Damage to a player, as A_IncurDamage applies it (observation only). The
+// weapon is the attacker's current one, except for delayed explosives.
+void BotDebug_PlayerHit(int victim, int attackerSprite, int picnum, int damage)
+{
+    if ((unsigned)victim >= MAXPLAYERS || damage <= 0 || g_player[victim].ps == NULL || g_player[victim].ps->dead_flag)
+        return;
+    damage = min(damage, max<int>(sprite[g_player[victim].ps->i].extra, 0));
+    int const attacker = ((unsigned)attackerSprite < MAXSPRITES && sprite[attackerSprite].picnum == APLAYER) ? sprite[attackerSprite].yvel : -1;
+    if (attacker == victim)
+    {
+        botMetrics[victim].dmgSelf += damage;
+        return;
+    }
+    if ((unsigned)attacker >= MAXPLAYERS || g_player[attacker].ps == NULL)
+        return;
+    botMetrics[victim].dmgTaken += damage;
+    auto const m = &botMetrics[attacker];
+    m->dmgDealt += damage;
+    m->hitsDealt++;
+    int weapon = g_player[attacker].ps->curr_weapon;
+    switch (tileGetMapping(picnum))
+    {
+        case HEAVYHBOMB__: weapon = HANDBOMB_WEAPON; break;
+        case TRIPBOMB__: weapon = TRIPBOMB_WEAPON; break;
+        case KNEE__: weapon = KNEE_WEAPON; break;
+    }
+    if ((unsigned)weapon < MAX_WEAPONS)
+        m->dmgByWeapon[weapon] += damage;
+}
+
 static void BotDebug_UpdateMetrics(void)
 {
     for (int ALL_PLAYERS(i))
@@ -642,17 +677,27 @@ static void BotDebug_UpdateMetrics(void)
                 {
                     auto const bp = &botPaths[i];
                     auto const wp = (bp->valid && bp->cur < bp->len) ? &bp->wp[bp->cur] : NULL;
-                    OSD_Printf("DEATH p%d pos %d %d %d sect %d (lotag %d floorpic %d) falling %d frag_ps %d wp link %d flags %d\n", i, p->pos.x, p->pos.y, p->pos.z,
-                               p->cursectnum, p->cursectnum >= 0 ? (int)sector[p->cursectnum].lotag : -1,
+                    int const killer = ((unsigned)p->wackedbyactor < MAXSPRITES && sprite[p->wackedbyactor].picnum == APLAYER) ? sprite[p->wackedbyactor].yvel : -1;
+                    OSD_Printf("DEATH p%d pos %d %d %d sect %d (lotag %d floorpic %d) falling %d frag_ps %d wp link %d flags %d by p%d pic %d weapon %d\n", i, p->pos.x,
+                               p->pos.y, p->pos.z, p->cursectnum, p->cursectnum >= 0 ? (int)sector[p->cursectnum].lotag : -1,
                                p->cursectnum >= 0 ? (int)sector[p->cursectnum].floorpicnum : -1, p->falling_counter, p->frag_ps, wp ? wp->linkType : -1,
-                               wp ? wp->linkFlags : -1);
+                               wp ? wp->linkFlags : -1, killer, (int)actor[p->i].htpicnum, killer >= 0 ? (int)g_player[killer].ps->curr_weapon : -1);
                 }
             }
             m->wasDead     = 1;
+            for (int w = 0; w < MAX_WEAPONS; w++) m->prevAmmo[w] = p->ammo_amount[w];
             m->lastPos     = p->pos;
             m->windowPos   = p->pos;
             m->windowTicks = 0;
             continue;
+        }
+
+        // Ammo spent: drops while alive (respawn resets are skipped above).
+        for (int w = 0; w < MAX_WEAPONS; w++)
+        {
+            if (!m->wasDead && p->ammo_amount[w] < m->prevAmmo[w])
+                m->ammoSpent[w] += m->prevAmmo[w] - p->ammo_amount[w];
+            m->prevAmmo[w] = p->ammo_amount[w];
         }
 
         if (m->wasDead)
@@ -742,6 +787,16 @@ static void BotDebug_WriteReport(char const *fileName)
         BotNav_WriteBotJSON(f, i);
         BotPath_WriteJSON(f, i);
         fprintf(f, ", \"itemsPicked\": %d, \"strandedTicks\": %d", botAI[i].itemsPicked, m->strandedTicks);
+        fprintf(f, ", \"kills\": %d, \"suicides\": %d, \"dmgDealt\": %d, \"dmgTaken\": %d, \"dmgSelf\": %d, \"hits\": %d, \"seeTicks\": %d, \"fireTicks\": %d, \"ab\": %d",
+                p->frag, p->fraggedself, m->dmgDealt, m->dmgTaken, m->dmgSelf, m->hitsDealt, botAI[i].statSeeTicks, botAI[i].statFireTicks,
+                (bot_ab && numplayers < 2) ? (bot_ab == 2 || (i & 1)) : -1);
+        fprintf(f, ", \"dmgW\": [");
+        for (int w = 0; w < MAX_WEAPONS; w++) fprintf(f, "%s%d", w ? ", " : "", m->dmgByWeapon[w]);
+        fprintf(f, "], \"victims\": [");
+        for (int j = 0; j < ud.multimode; j++) fprintf(f, "%s%d", j ? ", " : "", (int)g_player[i].frags[j]);
+        fprintf(f, "], \"ammoW\": [");
+        for (int w = 0; w < MAX_WEAPONS; w++) fprintf(f, "%s%d", w ? ", " : "", m->ammoSpent[w]);
+        fprintf(f, "]");
         fprintf(f, "}");
         first = false;
     }
@@ -1080,6 +1135,7 @@ static int osdcmd_bot_goto(osdcmdptr_t parm)
 }
 
 int32_t bot_seed = 0;  // Offline tests: shifts every bot's random seed (sweeps over several seeds).
+int32_t bot_ab   = 0;  // Offline tests: 1 = odd-numbered bots fight with the baseline combat code (A/B strength test), 2 = all do.
 
 // Observation only: one log line per bot, to tie a moment in a video (or a
 // playtest note) to the bots' state. Bind it to a key: bind "F12" "bot_mark".
@@ -1132,6 +1188,9 @@ void BotDebug_RegisterCommands(void)
     static osdcvardata_t cvar_bot_seed
     = { "bot_seed", "bot_seed: offline tests only, shifts every bot's random seed (set before the map loads)", (void *)&bot_seed, CVAR_INT | CVAR_NOSAVE, 0, 65535 };
     OSD_RegisterCvar(&cvar_bot_seed, osdcmd_cvar_set);
+    static osdcvardata_t cvar_bot_ab
+    = { "bot_ab", "bot_ab: offline tests only, 1 = odd-numbered bots use the baseline combat code (A/B strength test), 2 = all do", (void *)&bot_ab, CVAR_INT | CVAR_NOSAVE, 0, 2 };
+    OSD_RegisterCvar(&cvar_bot_ab, osdcmd_cvar_set);
     static osdcvardata_t cvar_bot_turbo
     = { "bot_turbo", "bot_turbo: offline only, extra game ticks per frame for fast headless tests", (void *)&bot_turbo, CVAR_INT, 0, 64 };
     OSD_RegisterCvar(&cvar_bot_turbo, osdcmd_cvar_set);

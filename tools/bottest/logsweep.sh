@@ -10,7 +10,9 @@
 #      with summarize.py or compare.py, which take several folders),
 #      DUMP=1 (also keep each map's bot_nav_dump as $LOGOUT/<map>.nav, for
 #      splits.py and navquery.py), SPLITS=1 (keep each map's
-#      bot_split_report as $LOGOUT/<map>.split, for borders.py).
+#      bot_split_report as $LOGOUT/<map>.split, for borders.py), AB=1 or 2 (bot_ab: 1 =
+#      odd-numbered bots fight with the baseline combat code, 2 = all do; summarize.py
+#      reports the current code's share of kills and damage).
 # Output: $LOGOUT/<map>.log and $LOGOUT/<map>.json.
 set -euo pipefail
 
@@ -51,6 +53,7 @@ run_map() {
         echo "bot_turbo 16"
         echo "bot_debug ${BOT_DEBUG:-1}"
         echo "bot_seed ${SEED:-0}"
+        if [[ -n "${AB:-}" ]]; then echo "bot_ab $AB"; fi
         if [[ -n "${DUMP:-}" ]]; then echo "bot_nav_dump"; fi
         if [[ -n "${SPLITS:-}" ]]; then echo "bot_split_report"; fi
         echo "bot_navtest $ticks $name.json"
