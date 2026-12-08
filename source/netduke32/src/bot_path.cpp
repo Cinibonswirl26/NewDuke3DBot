@@ -116,6 +116,7 @@ void BotPath_Reset(int playerNum)
 // on every peer, so the claim is the same everywhere.
 #define BOTPATH_DOORCLAIM_TICKS 8
 static int32_t doorUseClaim[MAXSECTORS];
+static int16_t doorClaimedNow = -1;  // Claimed by the bot thinking now (-1: none), released if its Use is vetoed.
 
 static bool Path_ClaimDoorUse(int16_t sect)
 {
@@ -124,6 +125,7 @@ static bool Path_ClaimDoorUse(int16_t sect)
     if (doorUseClaim[sect] && (uint32_t)(gameTick + 1 - doorUseClaim[sect]) < BOTPATH_DOORCLAIM_TICKS)
         return false;
     doorUseClaim[sect] = gameTick + 1;
+    doorClaimedNow     = sect;
     return true;
 }
 
@@ -1171,6 +1173,7 @@ void BotPath_MoveTo(int playerNum, vec3_t const *goal, int16_t goalSect, BotMove
             bp->posRing[(gameTick >> 3) & 7] = { p->pos.x, p->pos.y };
     }
 
+    doorClaimedNow = -1;
     BotPath_MoveToChecked(playerNum, goal, goalSect, out);
 
     if (out->bits & BIT(SK_OPEN))
@@ -1182,8 +1185,12 @@ void BotPath_MoveTo(int playerNum, vec3_t const *goal, int16_t goalSect, BotMove
         {
             out->bits &= ~BIT(SK_OPEN);
             botPaths[playerNum].dbgUseVetoes++;
+            // No press, so no claim: let the next bot use the door.
+            if (doorClaimedNow >= 0)
+                doorUseClaim[doorClaimedNow] = 0;
         }
     }
+    doorClaimedNow = -1;
 }
 
 // The switch to press for a locked / remote sector. For remote doors, any

@@ -3059,8 +3059,9 @@ static void Nav_MarkRemoteDoors(void)
 
     for (int32_t f = 0; f < navNumFields; f++)
     {
-        g_nav.sectRemote[navFields[f].sect]      = 1;
-        g_nav.sectRemoteLotag[navFields[f].sect] = wall[navFields[f].wall].lotag;
+        g_nav.sectRemote[navFields[f].sect] = 1;
+        if (g_nav.sectField[navFields[f].sect] == navFields[f].wall)  // The segment that stands for the sector.
+            g_nav.sectRemoteLotag[navFields[f].sect] = wall[navFields[f].wall].lotag;
     }
 }
 
