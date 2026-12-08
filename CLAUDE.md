@@ -1,3 +1,7 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
 # NewDuke3DBot
 
 A deathmatch bot for Duke Nukem 3D: Atomic Edition, built on a fork of **NetDuke32**
@@ -41,6 +45,14 @@ subagent and `tools/bottest/determinism.sh`.
 | `source/netduke32/src/bot_debug.*` | Test harness and console commands (`bot_navtest`, `bot_trace`, `bot_physics`, `bot_turbo`, ...) |
 | `source/netduke32/src/dukebot.*` | The bot brain: targets, item choice, navigation goals, and combat (combat is still the original code) |
 
+How a tick flows: at map load, `premap.cpp` calls `BotNav_BuildForMap`, which builds
+`g_nav` once (sampling nodes and testing each candidate link with the `bot_sim` physics
+replica). Every tick, `G_DoMoveThings` calls `DukeBot_GetInput` for each bot.
+`dukebot.cpp` picks a target or item goal, using `BotPath_CostField` to price goals.
+`BotPath_MoveTo` plans with A* over `g_nav`, follows the path, performs link actions
+(jumps, lifts, doors, switches) and applies the ledge guard. The result is an `input_t`
+that `P_ProcessInput` runs like a human player's.
+
 Hook points into upstream code (keep these minimal so the fork stays mergeable):
 - `game.cpp`: the per-tick bot input with think timing, the Pre/PostPlayerInput hooks, `BotDebug_EndTick`, the overhead-map overlay, and `bot_turbo` in the main loop.
 - `premap.cpp`: `BotNav_BuildForMap` and `BotDebug_MapLoaded`.
@@ -48,7 +60,9 @@ Hook points into upstream code (keep these minimal so the fork stays mergeable):
 - `baselayer.cpp`: the 0 Hz frame limiter fix.
 
 A new bot source file must be added to `GNUmakefile` (`netduke32_game_objs`) **and**
-to both `platform/Windows/netduke32.vcxproj` and `.vcxproj.filters`.
+to both `platform/Windows/netduke32.vcxproj` and `.vcxproj.filters`. The Windows build
+runs in GitHub Actions (`.github/workflows/windows-build.yml`) on push; check it with
+`gh api repos/Cinibonswirl26/NewDuke3DBot/commits/<sha>/check-runs`.
 
 ## Build
 
@@ -67,7 +81,8 @@ repo `Cinibonswirl26/duke3d-gamedata`; when that repo is in the session, the clo
 environment's setup script copies it to `/root/gamedata/extract/duke3d.grp`. If it is
 missing, attach that repo with `add_repo` and copy it there yourself, or ask the user to
 upload it (it may arrive as a `.rar` or `.zip`; extract it with `unar`) into
-`/root/gamedata/`, outside the repo. `.gitignore` covers
+`/root/gamedata/`, outside the repo. When starting a cloud session, select both
+repositories. `.gitignore` covers
 `*.grp`, `*.GRP` and `*.rar`. A PreToolUse hook blocks writing game data into the repo,
 `git add -f`, and committing staged game data.
 
