@@ -106,6 +106,8 @@ typedef struct
     int32_t repathStreak;   // Repaths without getting closer to the goal...
     int32_t repathBestDist; // ...since we were this close.
     uint8_t progressSoft;   // progressDist is unset: next distance is a baseline, not progress.
+    int32_t liftWaitStart;  // Tick we began waiting for (or riding) a lift...
+    int32_t liftWaitLast;   // ...and the last tick we were still at it.
 
     int32_t lastCallTick;  // Last tick MoveTo ran (combat skips it).
 

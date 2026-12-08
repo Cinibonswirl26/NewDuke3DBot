@@ -490,9 +490,13 @@ static void Nav_IndexForceFields(void)
         // A field inside a door sector would hide the door's own lock: leave
         // those as they are (blocking).
         int32_t const sect = sectorofwall(w);
-        if ((unsigned)sect >= (unsigned)numsectors || g_nav.sectField[sect] >= 0 || Nav_IsDoorSector(sect) || (sector[sect].lotag & 16384))
+        if ((unsigned)sect >= (unsigned)numsectors || Nav_IsDoorSector(sect) || (sector[sect].lotag & 16384))
             continue;
-        g_nav.sectField[sect]        = (int16_t)w;
+        // A wide field is several wall segments: all of them open during the
+        // build (only the first did, so links through the others were never
+        // made), and the first stands for the sector.
+        if (g_nav.sectField[sect] < 0)
+            g_nav.sectField[sect] = (int16_t)w;
         navFields[navNumFields].wall = (int16_t)w;
         navFields[navNumFields].sect = (int16_t)sect;
         navNumFields++;
@@ -2380,9 +2384,13 @@ static void Nav_BuildLinks(void)
         if (best < 0)
             continue;
 
+        // Lifts move extra * TICSPERFRAME a tick (G_DoSectorAnimations). The
+        // cost is one ride plus, on average, half a ride waiting for the lift
+        // to come back for us, plus stepping on and pressing Use.
         int32_t const s     = x->sect;
-        int32_t const speed = max<int32_t>(sector[s].extra, 64);
-        int32_t const cost  = (klabs(g_nav.liftZ[1][s] - g_nav.liftZ[0][s]) / speed + 20) * NAV_COST_SCALE;
+        int32_t const speed = max<int32_t>(sector[s].extra, 64) * TICSPERFRAME;
+        int32_t const move  = klabs(g_nav.liftZ[1][s] - g_nav.liftZ[0][s]) / speed;
+        int32_t const cost  = ((move * 3) / 2 + 20) * NAV_COST_SCALE;
 
         NavMoveInfo_t info;
         Bmemset(&info, 0, sizeof(info));
@@ -2890,9 +2898,12 @@ static void Nav_IndexPuzzles(void)
         g_nav.sectUnlockSwitch[sect] = (int16_t)best;
     }
 
-    // Force fields: the closest switch with the field's lotag.
+    // Force fields: the closest switch with the field's lotag (measured from
+    // the segment that stands for the sector).
     for (int32_t f = 0; f < navNumFields; f++)
     {
+        if (g_nav.sectField[navFields[f].sect] != navFields[f].wall)
+            continue;
         auto const    w1 = &wall[navFields[f].wall], w2 = &wall[w1->point2];
         int32_t const mx = (w1->x + w2->x) >> 1, my = (w1->y + w2->y) >> 1;
         int32_t       best = -1, bestD = INT32_MAX;
@@ -3405,6 +3416,52 @@ static void Nav_ComputeTraps(void)
         int32_t const ra = Nav_Dist2D(a->pos.x - px, a->pos.y - py), rb = Nav_Dist2D(b->pos.x - px, b->pos.y - py);
         return klabs(ra - rb) <= 224;  // BOTPATH_FRAME_LINK
     };
+    // SE30 trains shuttle between two locators in their track sector
+    // (A_FindLocator in actors.cpp: lotag 0 and 1, in the sector in t_data[0])
+    // and stop next to them. A train translates without turning, so at a stop
+    // each of its nodes sits at its position now plus (locator - effector).
+    // There it pairs with the fixed nodes the run-time links would join it to.
+    auto trainStops = [&](auto fn) {
+        for (int32_t fi = 0; fi < g_nav.numFrames; fi++)
+        {
+            auto const f  = &g_nav.frames[fi];
+            auto const se = &sprite[f->sprite];
+            if (se->lotag != SE_30_TWO_WAY_TRAIN)
+                continue;
+            int32_t const track = actor[f->sprite].t_data[0];
+            for (int32_t stop = 0; stop < 2; stop++)
+            {
+                int32_t loc = -1;
+                for (int32_t j = headspritestat[STAT_LOCATOR]; j >= 0 && loc < 0; j = nextspritestat[j])
+                    if (sprite[j].sectnum == track && sprite[j].lotag == stop)
+                        loc = j;
+                if (loc < 0)
+                    continue;
+                int32_t const offX = sprite[loc].x - se->x, offY = sprite[loc].y - se->y;
+                for (int32_t a = 0; a < f->numInner; a++)
+                {
+                    int32_t const i = f->inner[a];
+                    auto const    ni = &g_nav.nodes[i];
+                    if (g_nav.sectFrame[ni->sect] != fi)
+                        continue;
+                    int32_t const qx = ni->pos.x + offX, qy = ni->pos.y + offY;
+                    for (int32_t cy = -1; cy <= 1; cy++)
+                        for (int32_t cx = -1; cx <= 1; cx++)
+                            for (int32_t e = f->outerHead[BotNav_FrameHashKey(qx + cx * 256, qy + cy * 256)]; e >= 0; e = f->outerNext[e])
+                            {
+                                int32_t const o = f->outer[e];
+                                auto const    m = &g_nav.nodes[o];
+                                if (g_nav.sectFrame[m->sect] >= 0 || klabs(m->pos.z - ni->pos.z) > (20 << 8))
+                                    continue;
+                                int32_t const dx = m->pos.x - qx, dy = m->pos.y - qy;
+                                if (klabs(dx) <= 224 && klabs(dy) <= 224 && Nav_Dist2D(dx, dy) <= 224)  // BOTPATH_FRAME_LINK
+                                    fn(i, o);
+                            }
+                }
+            }
+        }
+    };
+
     int32_t numExtra = 0;
     for (int32_t fi = 0; fi < g_nav.numFrames; fi++)
     {
@@ -3417,6 +3474,7 @@ static void Nav_ComputeTraps(void)
                     if (g_nav.sectFrame[g_nav.nodes[f->outer[b]].sect] != fi && framePair(f, f->inner[a], f->outer[b]))
                         numExtra += 2;
     }
+    trainStops([&](int32_t, int32_t) { numExtra += 2; });
     int32_t const maxEdges = g_nav.numLinks + numExtra;
     int32_t      *eFrom = (int32_t *)Xmalloc(max(maxEdges, 1) * sizeof(int32_t));
     int32_t      *eTo   = (int32_t *)Xmalloc(max(maxEdges, 1) * sizeof(int32_t));
@@ -3448,6 +3506,10 @@ static void Nav_ComputeTraps(void)
             }
         }
     }
+    trainStops([&](int32_t i, int32_t o) {
+        eFrom[ne] = i, eTo[ne] = o, ne++;
+        eFrom[ne] = o, eTo[ne] = i, ne++;
+    });
     int32_t *fstart = (int32_t *)Xcalloc(n + 1, sizeof(int32_t)), *fto = (int32_t *)Xmalloc(max(ne, 1) * sizeof(int32_t));
     int32_t *start  = (int32_t *)Xcalloc(n + 1, sizeof(int32_t)), *from = (int32_t *)Xmalloc(max(ne, 1) * sizeof(int32_t));
     for (int32_t e = 0; e < ne; e++) fstart[eFrom[e] + 1]++, start[eTo[e] + 1]++;
@@ -3464,8 +3526,11 @@ static void Nav_ComputeTraps(void)
     int32_t  head = 0, tail = 0;
     // Seeds: the spawn points in the main component (a pit whose only way out
     // is a jetpack flight is in the main component, but cannot walk back to
-    // a spawn), and the nodes of trains, which may stop next to any doorway.
-    // With no spawn there, the whole main component.
+    // a spawn), and the nodes of subways (SE6/SE14), which may stop next to
+    // any doorway. SE30 trains are not seeds: their stops are edges (above),
+    // so a region whose only train never stops anywhere better is a trap
+    // (E2L4: a plasma pit with three spawns counted as a way out). With no
+    // spawn there, the whole main component.
     for (int32_t i = 0; i < g_numPlayerSprites; i++)
     {
         vec3_t        pos  = g_playerSpawnPoints[i].pos;
@@ -3477,7 +3542,8 @@ static void Nav_ComputeTraps(void)
     for (int32_t i = 0; i < n; i++)
     {
         int32_t const fi    = BotNav_NodeFrame(i);
-        bool const    train = fi >= 0 && sprite[g_nav.frames[fi].sprite].lotag != SE_0_ROTATING_SECTOR;
+        bool const    train = fi >= 0 && sprite[g_nav.frames[fi].sprite].lotag != SE_0_ROTATING_SECTOR
+                           && sprite[g_nav.frames[fi].sprite].lotag != SE_30_TWO_WAY_TRAIN;
         if (((noSpawn && g_nav.nodes[i].component == g_nav.mainComponent) || train) && !reach[i])
             reach[i] = 1, queue[tail++] = i;
     }

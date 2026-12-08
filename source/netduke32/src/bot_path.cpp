@@ -29,6 +29,8 @@ int32_t   bot_path_show;
 #define BOTPATH_STUCK_TICKS  (REALGAMETICSPERSEC + REALGAMETICSPERSEC / 2)
 #define BOTPATH_REPLAN_TICKS (3 * REALGAMETICSPERSEC)
 #define BOTPATH_MAXINPUT     2880
+#define BOTPATH_LIFTWAIT_TICKS (10 * REALGAMETICSPERSEC)  // Longest lift wait or ride before it counts as stuck.
+#define USE_BACKSTOP_DIST    (1280 + 512)  // Use reach plus more than a tick of movement.
 
 // A move that does nothing: no weapon wish, nothing to aim at.
 static inline void Path_ClearMove(BotMove_t *out)
@@ -69,10 +71,22 @@ static bool Path_SafeToUse(DukePlayer_t const *p, int32_t angle)
             break;  // The engine stops at the first height that finds something.
     }
 
-    // Nuke buttons nearby in other sectors.
-    for (int32_t i = headspritestat[STAT_ACTOR]; i >= 0; i = nextspritestat[i])
-        if (tileGetMapping(sprite[i].picnum) >= NUKEBUTTON__ && tileGetMapping(sprite[i].picnum) <= NUKEBUTTON__ + 3 && klabs(sprite[i].x - p->pos.x) < 1400
-            && klabs(sprite[i].y - p->pos.y) < 1400)
+    // Backstop: anything that ends the level within reach, in any sector. The
+    // engine's own probe (P_CheckSectors) runs after this tick's move, from
+    // sprite[p->i].sectnum, so the probe above can miss what it will find:
+    // E4L8 seed 1 ended at tick 794 that way. Nuke buttons are STAT_MISC, so
+    // scan every stat list; the radius covers the 1280 Use reach plus a tick
+    // of movement.
+    int32_t const reach = USE_BACKSTOP_DIST;
+    for (int32_t stat = 0; stat < MAXSTATUS; stat++)
+        for (int32_t i = headspritestat[stat]; i >= 0; i = nextspritestat[i])
+        {
+            bool const nuke = tileGetMapping(sprite[i].picnum) >= NUKEBUTTON__ && tileGetMapping(sprite[i].picnum) <= NUKEBUTTON__ + 3;
+            if ((nuke || (uint16_t)sprite[i].lotag == 65535) && klabs(sprite[i].x - p->pos.x) < reach && klabs(sprite[i].y - p->pos.y) < reach)
+                return false;
+        }
+    for (int32_t w = 0; w < numwalls; w++)
+        if ((uint16_t)wall[w].lotag == 65535 && klabs(wall[w].x - p->pos.x) < reach && klabs(wall[w].y - p->pos.y) < reach)
             return false;
 
     return true;
@@ -95,9 +109,28 @@ void BotPath_Reset(int playerNum)
     bp->stats = stats;
 }
 
+// Doors a bot pressed Use on lately (gameTick + 1; 0: none). Every bot's
+// input for a tick is made before any of it runs, so two bots at one door
+// both saw it shut and both pressed: the second press reversed the first.
+// The first bot to think claims the door; bots think in player index order
+// on every peer, so the claim is the same everywhere.
+#define BOTPATH_DOORCLAIM_TICKS 8
+static int32_t doorUseClaim[MAXSECTORS];
+
+static bool Path_ClaimDoorUse(int16_t sect)
+{
+    if ((unsigned)sect >= (unsigned)numsectors)
+        return true;
+    if (doorUseClaim[sect] && (uint32_t)(gameTick + 1 - doorUseClaim[sect]) < BOTPATH_DOORCLAIM_TICKS)
+        return false;
+    doorUseClaim[sect] = gameTick + 1;
+    return true;
+}
+
 void BotPath_ResetAll(void)
 {
     Bmemset(botPaths, 0, sizeof(botPaths));
+    Bmemset(doorUseClaim, 0, sizeof(doorUseClaim));
     for (int i = 0; i < MAXPLAYERS; i++) botPaths[i].goalNode = -1, botPaths[i].detourSwitch = -1, botPaths[i].startNode = -1, botPaths[i].blastSect = -1;
 }
 
@@ -240,7 +273,8 @@ static inline int32_t Path_LockedPenalty(NavLink_t const *l)
 
 static int32_t astarFuel;  // Jetpack fuel of the bot we are planning for.
 
-static BotPath_t const *astarBot;  // Bot we are planning for (NULL: no per-bot state).
+static BotPath_t const *astarBot;           // Bot we are planning for (NULL: no per-bot state).
+static bool             astarIgnoreBlocks;  // Fallback search: shared failure blocks don't apply.
 
 static inline bool Path_LinkBlocked(NavLink_t const *l, int32_t from);
 
@@ -581,6 +615,8 @@ static PathTransFail_t *Path_TransFind(int16_t a, int16_t b, bool create)
 
 static inline bool Path_LinkBlocked(NavLink_t const *l, int32_t from)
 {
+    if (astarIgnoreBlocks)
+        return false;
     if (linkFailGen == g_nav.generation && linkBlockedUntil && linkBlockedUntil[l - g_nav.links] > gameTick)
         return true;
     if (transFailGen != g_nav.generation)
@@ -864,8 +900,19 @@ bool BotPath_Plan(int playerNum, vec3_t const *goal, int16_t goalSect)
         return false;
     }
 
-    int32_t       cost = 0;
-    int32_t const end  = (start == goalNode) ? goalNode : AStar_Search(bp, start, goalNode, BOTPATH_MAXEXPAND, &cost);
+    int32_t cost = 0;
+    int32_t end  = (start == goalNode) ? goalNode : AStar_Search(bp, start, goalNode, BOTPATH_MAXEXPAND, &cost);
+
+    // Failure blocks are a preference, not a wall. If they are all that
+    // stands between two nodes of the same walkable component (every way
+    // out of an underwater pool blocked after failed surfacings, E4L7), plan
+    // through them rather than stand still and fail every plan for minutes.
+    if (end < 0 && start != goalNode && g_nav.nodes[start].component == g_nav.nodes[goalNode].component)
+    {
+        astarIgnoreBlocks = true;
+        end               = AStar_Search(bp, start, goalNode, BOTPATH_MAXEXPAND, &cost);
+        astarIgnoreBlocks = false;
+    }
 
     if (end < 0)
     {
@@ -1048,7 +1095,8 @@ static bool Path_IsPlainWalk(BotWaypoint_t const *wp)
 }
 
 // Skip ahead to the farthest waypoint we can walk to in a straight line.
-static void Path_SkipAhead(int playerNum, BotPath_t *bp)
+// Returns true if the current waypoint changed.
+static bool Path_SkipAhead(int playerNum, BotPath_t *bp)
 {
     auto const    p    = g_player[playerNum].ps;
     int32_t const last = min(bp->cur + 8, bp->len - 1);
@@ -1065,9 +1113,10 @@ static void Path_SkipAhead(int playerNum, BotPath_t *bp)
         {
             bp->cur        = j;
             bp->avoidUntil = 0;  // Feelers look again on the new leg.
-            return;
+            return true;
         }
     }
+    return false;
 }
 
 static void Path_MarkBad(BotPath_t *bp, int32_t from, int32_t to)
@@ -1236,6 +1285,10 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
                 // Gave up: treat that sector as impassable for a while.
                 bp->giveUpSect  = bp->detourSect;
                 bp->giveUpUntil = gameTick + 60 * REALGAMETICSPERSEC;
+                bp->goalsFailed++;
+                if (bot_debug)
+                    OSD_Printf("DETOUR-GIVEUP p%d pos %d %d %d sect %d switch %d (stand node %d) for locked sect %d\n", playerNum, p->pos.x, p->pos.y,
+                               p->pos.z, p->cursectnum, bp->detourSwitch, sw->standNode, bp->detourSect);
             }
             else
             {
@@ -1480,7 +1533,17 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
 
     if (advanced || (gameTick & 7) == (playerNum & 7))
     {
-        Path_SkipAhead(playerNum, bp);
+        // A skip moves the waypoint (usually further away): the best distance
+        // so far was measured to the old one, so the next distance is only a
+        // baseline. The stall timer keeps running, so a skip onto a leg the
+        // bot can't follow is still caught. Without this, a bot running at
+        // full speed down a long straight path tripped STUCK (about a quarter
+        // of all STUCK events) and charged links it never tried.
+        if (Path_SkipAhead(playerNum, bp) && !advanced)
+        {
+            bp->progressDist = INT32_MAX;
+            bp->progressSoft = 1;
+        }
         wp     = &bp->wp[bp->cur];
         target = g_nav.nodes[wp->node].pos;
         dist   = Path_Dist2D(target.x - p->pos.x, target.y - p->pos.y);
@@ -1500,15 +1563,44 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
         dist   = goalDist;
     }
 
+    // Warp links (dive, surface, teleport): until the warp fires, the place
+    // to be is the link's start node, in the warp sector. The far-side node
+    // can be thousands of units away: steering at it took a bot in the pool
+    // sector next to the warp sector up against the wrong ceiling (E4L7),
+    // where it never surfaced. Rising or sinking towards the warp line counts
+    // as progress: surfacing from a pool floor takes longer than the stuck
+    // timer allows.
+    int32_t steerNode = wp->node, warpGap = 0;
+    if (bp->cur > 0 && (wp->linkType == NL_DIVE || wp->linkType == NL_SURFACE || wp->linkType == NL_TELEPORT))
+    {
+        int32_t const from     = bp->wp[bp->cur - 1].node;
+        auto const    fn       = &g_nav.nodes[from];
+        auto const    tn       = &g_nav.nodes[wp->node];
+        int32_t const fromDist = Path_Dist2D(fn->pos.x - p->pos.x, fn->pos.y - p->pos.y);
+        if (p->cursectnum != tn->sect && fromDist < Path_Dist2D(tn->pos.x - p->pos.x, tn->pos.y - p->pos.y))
+        {
+            steerNode = from;
+            target    = fn->pos;
+            dist      = fromDist;
+            if ((unsigned)wp->linkSect < (unsigned)numsectors)
+            {
+                if (wp->linkType == NL_SURFACE)
+                    warpGap = max(p->pos.z - sector[wp->linkSect].ceilingz, 0) >> 8;
+                else if (wp->linkType == NL_DIVE)
+                    warpGap = max(sector[wp->linkSect].floorz - floorZ, 0) >> 8;
+            }
+        }
+    }
+
     out->waypointDist = dist;
 
     // Progress / stuck detection.
-    if (dist + 16 < bp->progressDist)
+    if (dist + warpGap + 16 < bp->progressDist)
     {
         if (!bp->progressSoft)
             bp->progressTick = gameTick;
         bp->progressSoft = 0;
-        bp->progressDist = dist;
+        bp->progressDist = dist + warpGap;
     }
     else if (lastWaypoint && gameTick - bp->progressTick > REALGAMETICSPERSEC / 2
              && Path_Dist2D(g_nav.nodes[wp->node].pos.x - p->pos.x, g_nav.nodes[wp->node].pos.y - p->pos.y) < 96)
@@ -1733,12 +1825,19 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
                 // Jump from the proven take-off point, or, for a jump up a
                 // ledge, when stalled below it after arriving some other way
                 // (pushed, skipped). A jump across a gap or down through a
-                // window is only safe from the take-off point: go back to it.
-                bool const upward  = g_nav.nodes[wp->node].pos.z < (int32_t)actor[p->i].floorz - PLAYER_STEP_HEIGHT;
-                bool const stalled = upward && gameTick - bp->progressTick > 8 && dist < 384;
+                // window is only safe from the take-off point: go back to it,
+                // if we are still at its height and not already at the landing
+                // (below it, in the gap, going back only presses us into a
+                // wall: let the stuck check replan from where we are).
+                // "Up a ledge" is decided as the builder decided it
+                // (Nav_TryLink), from the two nodes, not from where we stand.
+                auto const    to      = &g_nav.nodes[wp->node];
+                int32_t const stepUp  = (from->flags & NNF_WATER) ? (4 << 8) : PLAYER_STEP_HEIGHT - (4 << 8);
+                bool const    upward  = from->pos.z - to->pos.z > stepUp;
+                bool const    stalled = upward && gameTick - bp->progressTick > 8 && dist < 384;
                 if (p->on_ground && (fromDist < 128 || stalled) && p->jumping_counter == 0 && bp->jumpHold <= 0)
                     bp->jumpHold = 10;
-                else if (p->on_ground && !upward && fromDist >= 128 && bp->jumpHold <= 0)
+                else if (p->on_ground && !upward && fromDist >= 128 && bp->jumpHold <= 0 && dist >= 96 && Path_AtNodeHeight(p, from, 16 << 8))
                 {
                     out->fvel = ((from->pos.x - p->pos.x) * BOTPATH_MAXINPUT) / fromDist;
                     out->svel = ((from->pos.y - p->pos.y) * BOTPATH_MAXINPUT) / fromDist;
@@ -1755,7 +1854,12 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
             if (p->cursectnum == wp->linkSect || bp->cur > 0)
                 out->bits |= BIT(SK_CROUCH);
             break;
-        case NL_SURFACE: out->bits |= BIT(SK_JUMP); break;
+        case NL_SURFACE:
+            // Swim up only inside the warp sector: elsewhere it pins us to
+            // the ceiling of a sector that never surfaces us.
+            if (p->cursectnum == wp->linkSect)
+                out->bits |= BIT(SK_JUMP);
+            break;
         case NL_JETPACK:
             {
                 // Take off from the source node, climb above the ledge, fly over, land.
@@ -1820,14 +1924,14 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
     {
         if (Path_DoorOpening(wp->linkSect))
             bp->progressTick = gameTick;  // Waiting for it to open is not being stuck.
-        else if (bp->useCooldown <= 0)
+        else if (bp->useCooldown <= 0 && Path_ClaimDoorUse(wp->linkSect))
         {
             out->bits |= BIT(SK_OPEN);
             bp->useCooldown = 8;
         }
     }
     else if ((wp->linkFlags & NLF_DOOR) && dist < 512 && gameTick - bp->progressTick > 10 && bp->useCooldown <= 0 && BotNav_FieldWall(wp->linkSect) < 0
-             && (!(sector[wp->linkSect].lotag & 0x8000) || gameTick - bp->progressTick > 2 * REALGAMETICSPERSEC))
+             && (!(sector[wp->linkSect].lotag & 0x8000) || gameTick - bp->progressTick > 2 * REALGAMETICSPERSEC) && Path_ClaimDoorUse(wp->linkSect))
     {
         // Wall-moving doors (swinging / sliding) do not change height: try Use
         // when stalled, but not while one is already opening (bit 0x8000),
@@ -1837,7 +1941,19 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
         bp->useCooldown = 15;
     }
 
-    // Lifts: call them, wait for them, ride them. Waiting is not being stuck.
+    // Lifts: call them, wait for them, ride them. Waiting is not being stuck,
+    // for a while: a lift that never comes (held by another player, or not
+    // callable from here) becomes a stuck event, which charges the link,
+    // instead of holding the bot there for the rest of the match.
+    auto liftWait = [&](int16_t ls) {
+        if (gameTick - bp->liftWaitLast > 1)
+            bp->liftWaitStart = gameTick;
+        bp->liftWaitLast = gameTick;
+        if (gameTick - bp->liftWaitStart < BOTPATH_LIFTWAIT_TICKS)
+            bp->progressTick = gameTick;
+        else if (gameTick - bp->liftWaitStart == BOTPATH_LIFTWAIT_TICKS && bot_debug)
+            OSD_Printf("LIFTWAIT p%d sect %d timed out at node %d\n", playerNum, ls, wp->node);
+    };
     if ((wp->linkFlags & NLF_LIFT) && BotNav_IsLift(wp->linkSect))
     {
         int16_t const ls     = wp->linkSect;
@@ -1855,7 +1971,7 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
                 out->bits |= BIT(SK_OPEN);
                 bp->useCooldown = 30;
             }
-            bp->progressTick = gameTick;
+            liftWait(ls);
         }
         else if (!BotNav_LiftAt(ls, level))
         {
@@ -1870,7 +1986,7 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
                 out->bits |= BIT(SK_OPEN);
                 bp->useCooldown = 45;
             }
-            bp->progressTick = gameTick;
+            liftWait(ls);
         }
     }
 
@@ -1887,7 +2003,8 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
         {
             int32_t const lotag = sector[tagSect].lotag & 0x3fff;
             usable              = (lotag >= ST_9_SLIDING_ST_DOOR && lotag <= ST_31_TWO_WAY_TRAIN) && !(sector[tagSect].lotag & 16384)
-                     && !Path_DoorOpening(tagSect) && (!(sector[tagSect].lotag & 0x8000) || gameTick - bp->progressTick > 2 * REALGAMETICSPERSEC);
+                     && !Path_DoorOpening(tagSect) && (!(sector[tagSect].lotag & 0x8000) || gameTick - bp->progressTick > 2 * REALGAMETICSPERSEC)
+                     && Path_ClaimDoorUse(tagSect);
         }
 
         if (usable)
@@ -1912,9 +2029,9 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
         int32_t wantZ = target.z - (24 << 8), band = 16 << 8;
         // A low slot (graph swims those right under the ceiling): hold just
         // under it, or clipmove keeps us out.
-        if (wp->node >= 0 && !(lastWaypoint && !bp->partial))
+        if (steerNode >= 0 && (steerNode != wp->node || !(lastWaypoint && !bp->partial)))
         {
-            auto const n = &g_nav.nodes[wp->node];
+            auto const n = &g_nav.nodes[steerNode];
             if (n->pos.z - n->ceilz < (48 << 8))
                 wantZ = n->ceilz + PMINHEIGHT + (2 << 8), band = 2 << 8;
         }
