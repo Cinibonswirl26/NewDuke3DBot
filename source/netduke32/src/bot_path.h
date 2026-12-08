@@ -24,6 +24,7 @@ as published by the Free Software Foundation.
 
 #define BOTPATH_MAXLEN    512
 #define BOTPATH_MAXBAD    8
+#define BOTPATH_BLASTGIVEUPS 4  // One trigger can seal several walls (E2L8 726: two).
 #define BOTPATH_MAXEXPAND 40000
 
 typedef struct
@@ -78,8 +79,8 @@ typedef struct
     int32_t blastNode;     // ...from this node...
     int32_t blastMinDist;  // ...at least this far from it...
     int32_t blastUntil;    // ...giving up at this tick.
-    int16_t blastGiveUpSect;
-    int32_t blastGiveUpUntil;
+    int16_t blastGiveUpSect[BOTPATH_BLASTGIVEUPS];   // Breakable walls we could not open...
+    int32_t blastGiveUpUntil[BOTPATH_BLASTGIVEUPS];  // ...left alone until these ticks.
 
     int16_t fanSprite;     // Fan in our way that we are shooting...
     int32_t fanUntil;      // ...until this tick (none once it has passed)...

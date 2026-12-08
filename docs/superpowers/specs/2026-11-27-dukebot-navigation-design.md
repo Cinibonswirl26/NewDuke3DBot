@@ -774,7 +774,7 @@ The door drop is E4L10's closet. Stranded time moves with E4L11, where one bot s
 
 Determinism: `determinism.sh` identical on E1L1, E2L4, E4L2, E4L10 and E2L1 (seed 1, 4,000 ticks, 8 bots).
 
-**Found on the way (not fixed here).**
-- **E2L8's secret room 726** is sealed by two breakable walls (727, 728) set off by one crack (sprite 11) that can't be seen from inside. A bot in the room gave up on one wall (nowhere to shoot from), planned through the other, gave up on that and forgot the first, every tick, each time running a cost field: 1,342 plans and 1.1 ms a think. One give-up slot is too few.
+**Found on the way.**
+- **E2L8's secret room 726** is sealed by two breakable walls (727, 728) set off by one crack (sprite 11) in sector 155; the C-9 charges inside are the hidden kind that only the crack sets off. A bot in the room gave up on one wall (nowhere to shoot from), planned through the other, gave up on that and forgot the first, every tick, each time running a cost field: 1,342 plans and 1.1 ms a think. **Fixed:** a bot now remembers up to 4 given-up walls (`BOTPATH_BLASTGIVEUPS`). In the same match it makes 168 plans at 0.16 ms a think. It is still trapped: the room chain (730, 729, 723, 726) is entered by a jump up from sector 156, a sprite (594) stops the walk back, and the graph counts the sealed walls as exits, so the region is not a trap node region and A\* plans into it. A break link should count as an exit only if a trigger can be shot from that side.
 - **E2L5's stretch bridge** (sector 9, ST27/SE20): a bot standing on the extended bridge finds no start node (`Path_BotNode` −1) and fails 524 plans in about 40 seconds.
 

@@ -533,6 +533,35 @@ static inline bool Path_IntoTrapByFrame(int32_t from, int32_t to)
     return Path_IntoTrap(from, to);
 }
 
+// Breakable walls this bot gave up on lately. More than one: a room sealed
+// by two walls that one charge opens, with nowhere to shoot it from, made a
+// bot give up on one, plan through the other, give up on that and forget the
+// first, every tick (E2L8's secret room 726).
+static bool Path_BlastGaveUp(BotPath_t const *bp, int16_t sect)
+{
+    for (int32_t i = 0; i < BOTPATH_BLASTGIVEUPS; i++)
+        if (bp->blastGiveUpSect[i] == sect && gameTick < bp->blastGiveUpUntil[i])
+            return true;
+    return false;
+}
+
+static void Path_BlastGiveUp(BotPath_t *bp, int16_t sect)
+{
+    int32_t slot = 0;
+    for (int32_t i = 0; i < BOTPATH_BLASTGIVEUPS; i++)
+    {
+        if (bp->blastGiveUpSect[i] == sect)
+        {
+            slot = i;
+            break;
+        }
+        if (bp->blastGiveUpUntil[i] < bp->blastGiveUpUntil[slot])
+            slot = i;
+    }
+    bp->blastGiveUpSect[slot]  = sect;
+    bp->blastGiveUpUntil[slot] = gameTick + 60 * REALGAMETICSPERSEC;
+}
+
 static bool Path_LinkUsable(NavLink_t const *l, int32_t from)
 {
     if (Path_LinkBlocked(l, from))
@@ -548,7 +577,7 @@ static bool Path_LinkUsable(NavLink_t const *l, int32_t from)
     if ((l->flags & NLF_BREAK) && BotNav_BreakShut(l->sect))
     {
         if (!astarBot || astarBot->detourSwitch >= 0 || astarBot->blastSect >= 0
-            || (astarBot->blastGiveUpSect == l->sect && gameTick < astarBot->blastGiveUpUntil))
+            || Path_BlastGaveUp(astarBot, l->sect))
             return false;
         return Path_BreakTrigger((int)(astarBot - botPaths), l->sect, NULL) >= 0;
     }
@@ -1341,8 +1370,7 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
         {
             if (gameTick > bp->blastUntil || !present)
             {
-                bp->blastGiveUpSect  = bp->blastSect;  // Didn't work: leave it alone for a while.
-                bp->blastGiveUpUntil = gameTick + 60 * REALGAMETICSPERSEC;
+                Path_BlastGiveUp(bp, bp->blastSect);  // Didn't work: leave it alone for a while.
             }
             if (bot_debug)
                 OSD_Printf("BLAST p%d sector %d %s (timeout %d present %d lit %d, %d ticks left, at %d %d -> node %d at %d %d)\n", playerNum, bp->blastSect,
@@ -1527,9 +1555,8 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
             }
             else
             {
-                bp->blastGiveUpSect  = wp->linkSect;  // Nowhere to shoot from.
-                bp->blastGiveUpUntil = gameTick + 60 * REALGAMETICSPERSEC;
-                bp->valid            = 0;
+                Path_BlastGiveUp(bp, wp->linkSect);  // Nowhere to shoot from.
+                bp->valid = 0;
             }
         }
     }
