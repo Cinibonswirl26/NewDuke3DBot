@@ -1036,6 +1036,7 @@ enum
     NAVFAIL_BLOCKED,   // Stopped by a wall or sprite (blockHit).
     NAVFAIL_HEADROOM,  // Not enough room between floor and ceiling.
     NAVFAIL_LAYER,     // Ended on another floor than the target's.
+    NAVFAIL_PAD,       // Crossed a teleporter pad, which would send us on.
 };
 
 // Sweep a player-sized cylinder from A to B in short steps, letting it follow
@@ -1046,6 +1047,24 @@ static uint64_t navStatMoveTime, navStatJumpTime;
 
 static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouch, NavMoveInfo_t *info);
 static int32_t navSwimHigh;  // Swim sweeps hug the ceiling (second try).
+
+// Sectors of ground teleporters (SE7 on the floor of a lotag 0 sector with a
+// partner): standing in one sends a player on (G_MoveTransports).
+static uint8_t navPadSect[MAXSECTORS];
+static void    Nav_FindPads(void)
+{
+    Bmemset(navPadSect, 0, sizeof(navPadSect));
+    for (int32_t i = headspritestat[STAT_TRANSPORT]; i >= 0; i = nextspritestat[i])
+    {
+        int32_t const other = sprite[i].owner;
+        int16_t const sect  = sprite[i].sectnum;
+        if (other == i || (unsigned)other >= MAXSPRITES || sprite[other].statnum == MAXSTATUS || (unsigned)sect >= (unsigned)numsectors)
+            continue;
+        if (sector[sect].floorz == sprite[i].z && Nav_SectLotag(sect) == ST_0_NO_EFFECT)
+            navPadSect[sect] = 1;
+    }
+}
+
 // Index of a door sector's saved (shut) heights, or -1.
 static int32_t Nav_SavedIndex(int16_t sect)
 {
@@ -1289,6 +1308,14 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
         if (sect < 0 || Nav_IsExitSector(sect))
         {
             info->fail = NAVFAIL_VOID;
+            return false;
+        }
+
+        // Onto a pad is taking the teleporter, and off one is A*'s business
+        // (only after landing there); across one would send us on.
+        if (navPadSect[sect] && sect != a->sect && sect != b->sect && !swim)
+        {
+            info->fail = NAVFAIL_PAD;
             return false;
         }
 
@@ -4047,6 +4074,7 @@ static void Nav_PairReason(int32_t ai, int32_t bi, char *out, int32_t outSize, b
         case NAVFAIL_VOID: why = "void"; break;
         case NAVFAIL_HEADROOM: why = "headroom"; break;
         case NAVFAIL_LAYER: why = "layer"; break;
+        case NAVFAIL_PAD: why = "teleporter pad"; break;
         case NAVFAIL_BLOCKED:
         {
             int32_t const hit = info.blockHit;
@@ -4267,6 +4295,7 @@ void BotNav_BuildForMap(void)
     Nav_MarkSEDoors();
     Nav_IndexForceFields();
     Nav_MarkBreakables();
+    Nav_FindPads();
     Nav_HidePlayers();
     Nav_HideFans();
 

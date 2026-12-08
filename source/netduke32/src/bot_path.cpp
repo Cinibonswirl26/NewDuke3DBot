@@ -277,6 +277,7 @@ static int32_t astarFuel;  // Jetpack fuel of the bot we are planning for.
 
 static BotPath_t const *astarBot;           // Bot we are planning for (NULL: no per-bot state).
 static bool             astarIgnoreBlocks;  // Fallback search: shared failure blocks don't apply.
+static bool             astarHeld;          // The bot is held on a teleporter pad (transporter_hold).
 
 static inline bool Path_LinkBlocked(NavLink_t const *l, int32_t from);
 
@@ -761,6 +762,43 @@ static int32_t Path_BadPenalty(BotPath_t const *bp, int32_t from, int32_t to)
     return 0;
 }
 
+// A ground teleporter sends a player on in the tick it stands on the pad
+// (G_MoveTransports), unless transporter_hold holds it: set on landing on a
+// two-way pad, it lasts until the player steps off. So how a search came to
+// stand on a pad node decides its way out. Follows the search's parents back
+// over the pad.
+enum
+{
+    PAD_WALKED_ON,     // From off the pad: only its teleport.
+    PAD_LANDED,        // By teleport, held: only walking off.
+    PAD_FROM_START,    // The bot stands on it: walking off, or the teleport unless held.
+};
+
+static int32_t Path_PadState(int32_t cur, int32_t start)
+{
+    for (int32_t n = cur, k = 0; k < 64; k++)
+    {
+        if (n == start)
+            return PAD_FROM_START;
+        int32_t const pl = astarParentLink[n];
+        if (pl < 0)
+            return PAD_WALKED_ON;
+        if (g_nav.links[pl].type == NL_TELEPORT)
+            return PAD_LANDED;
+        n = astarParent[n];
+        if (n < 0 || !(g_nav.nodes[n].flags & NNF_TELEPORTER))
+            return PAD_WALKED_ON;
+    }
+    return PAD_WALKED_ON;
+}
+
+// Links out of pad node cur that the pad rule forbids.
+static inline bool Path_PadBlocks(int32_t padState, NavLink_t const *link)
+{
+    bool const tele = (link->type == NL_TELEPORT);
+    return (padState == PAD_WALKED_ON) ? !tele : (padState == PAD_LANDED || astarHeld) && tele;
+}
+
 // Runs A* from start to goalNode. Returns the node the path ends at (goalNode
 // on success, the closest reached node if the budget ran out), or -1.
 static int32_t AStar_Search(BotPath_t const *bp, int32_t start, int32_t goalNode, int32_t maxExpand, int32_t *outCost)
@@ -770,6 +808,7 @@ static int32_t AStar_Search(BotPath_t const *bp, int32_t start, int32_t goalNode
         // Which player is this for? (bp points into botPaths.)
         int32_t const pn = bp ? (int32_t)(bp - botPaths) : -1;
         astarFuel        = (pn >= 0 && g_player[pn].ps) ? g_player[pn].ps->inv_amount[GET_JETPACK] : 0;
+        astarHeld        = (pn >= 0 && g_player[pn].ps) ? g_player[pn].ps->transporter_hold != 0 : false;
         astarBot         = bp;
     }
 
@@ -827,23 +866,28 @@ static int32_t AStar_Search(BotPath_t const *bp, int32_t start, int32_t goalNode
             }
         };
 
-        auto const node = &g_nav.nodes[cur];
+        auto const node    = &g_nav.nodes[cur];
+        int32_t const padState = (node->flags & NNF_TELEPORTER) ? Path_PadState(cur, start) : -1;
         for (int32_t li = node->firstLink, le = li + node->numLinks; li < le; li++)
         {
             auto const    link = &g_nav.links[li];
             int32_t const to   = link->to;
 
-            if (astarStamp[to] == closedStamp || !Path_LinkUsable(link, cur) || !Path_FrameLinkOk(cur, to))
+            if (astarStamp[to] == closedStamp || (padState >= 0 && Path_PadBlocks(padState, link)) || !Path_LinkUsable(link, cur) || !Path_FrameLinkOk(cur, to))
                 continue;
 
             relax(to, astarG[cur] + link->cost + (bp ? Path_BadPenalty(bp, cur, to) : 0) + Path_LockedPenalty(link) + Path_FailPenalty(li), li);
         }
 
         // Across a moving sector's edge: whatever is next to us right now.
-        BotNav_ForEachFramePartner(cur, BOTPATH_FRAME_LINK, astarG[cur] / NAV_COST_SCALE, [&](int32_t to, int32_t d) {
-            if (astarStamp[to] != closedStamp && !Path_IntoTrapByFrame(cur, to))
-                relax(to, astarG[cur] + (d * NAV_COST_SCALE) / NAV_RUNSPEED + 2 * NAV_COST_SCALE + (bp ? Path_BadPenalty(bp, cur, to) : 0), -1);
-        });
+        if (padState != PAD_WALKED_ON)
+            BotNav_ForEachFramePartner(
+            cur, BOTPATH_FRAME_LINK, astarG[cur] / NAV_COST_SCALE,
+            [&](int32_t to, int32_t d)
+            {
+                if (astarStamp[to] != closedStamp && !Path_IntoTrapByFrame(cur, to))
+                    relax(to, astarG[cur] + (d * NAV_COST_SCALE) / NAV_RUNSPEED + 2 * NAV_COST_SCALE + (bp ? Path_BadPenalty(bp, cur, to) : 0), -1);
+            });
     }
 
     *outCost = astarG[best];
@@ -1073,6 +1117,7 @@ bool BotPath_CostField(int playerNum, int32_t maxExpand)
 
     AStar_Reserve();
     astarFuel = g_player[playerNum].ps->inv_amount[GET_JETPACK];
+    astarHeld = g_player[playerNum].ps->transporter_hold != 0;
     astarBot  = &botPaths[playerNum];
     if (++astarGen >= 0x7fffffff)
     {
@@ -1083,9 +1128,11 @@ bool BotPath_CostField(int playerNum, int32_t maxExpand)
     uint32_t const openStamp = astarGen * 2, closedStamp = astarGen * 2 + 1;
     auto const     bp = &botPaths[playerNum];
 
-    heapLen           = 0;
-    astarG[start]     = 0;
-    astarStamp[start] = openStamp;
+    heapLen                = 0;
+    astarG[start]          = 0;
+    astarParent[start]     = -1;  // Parents for Path_PadState.
+    astarParentLink[start] = -1;
+    astarStamp[start]      = openStamp;
     Heap_Push(0, start);
 
     int32_t expanded = 0;
@@ -1098,30 +1145,36 @@ bool BotPath_CostField(int playerNum, int32_t maxExpand)
         astarStamp[cur] = closedStamp;
         expanded++;
 
-        auto relax = [&](int32_t to, int32_t g)
+        auto relax = [&](int32_t to, int32_t g, int32_t li)
         {
             if (astarStamp[to] != openStamp || g < astarG[to])
             {
-                astarStamp[to] = openStamp;
-                astarG[to]     = g;
+                astarStamp[to]      = openStamp;
+                astarG[to]          = g;
+                astarParent[to]     = cur;
+                astarParentLink[to] = li;
                 Heap_Push(g, to);
             }
         };
 
-        auto const node = &g_nav.nodes[cur];
+        auto const node    = &g_nav.nodes[cur];
+        int32_t const padState = (node->flags & NNF_TELEPORTER) ? Path_PadState(cur, start) : -1;
         for (int32_t li = node->firstLink, le = li + node->numLinks; li < le; li++)
         {
             auto const    link = &g_nav.links[li];
             int32_t const to   = link->to;
-            if (astarStamp[to] == closedStamp || !Path_LinkUsable(link, cur) || !Path_FrameLinkOk(cur, to))
+            if (astarStamp[to] == closedStamp || (padState >= 0 && Path_PadBlocks(padState, link)) || !Path_LinkUsable(link, cur) || !Path_FrameLinkOk(cur, to))
                 continue;
-            relax(to, astarG[cur] + link->cost + Path_BadPenalty(bp, cur, to) + Path_LockedPenalty(link) + Path_FailPenalty(li));
+            relax(to, astarG[cur] + link->cost + Path_BadPenalty(bp, cur, to) + Path_LockedPenalty(link) + Path_FailPenalty(li), li);
         }
 
-        BotNav_ForEachFramePartner(cur, BOTPATH_FRAME_LINK, astarG[cur] / NAV_COST_SCALE, [&](int32_t to, int32_t d) {
-            if (astarStamp[to] != closedStamp && !Path_IntoTrapByFrame(cur, to))
-                relax(to, astarG[cur] + (d * NAV_COST_SCALE) / NAV_RUNSPEED + 2 * NAV_COST_SCALE + Path_BadPenalty(bp, cur, to));
-        });
+        if (padState != PAD_WALKED_ON)
+            BotNav_ForEachFramePartner(cur, BOTPATH_FRAME_LINK, astarG[cur] / NAV_COST_SCALE,
+                                       [&](int32_t to, int32_t d)
+                                       {
+                                           if (astarStamp[to] != closedStamp && !Path_IntoTrapByFrame(cur, to))
+                                               relax(to, astarG[cur] + (d * NAV_COST_SCALE) / NAV_RUNSPEED + 2 * NAV_COST_SCALE + Path_BadPenalty(bp, cur, to), -1);
+                                       });
     }
 
     costFieldClosed = closedStamp;
@@ -1544,8 +1597,32 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
     int32_t       dist   = Path_Dist2D(target.x - p->pos.x, target.y - p->pos.y);
     int32_t const floorZ = Path_FeetZ(p);
 
-    // Advance through waypoints we have reached.
+    // A ground teleporter fires the moment we step on its pad, short of the
+    // pad's node and often short of the waypoint before it too. Landed by the
+    // far end of the next teleport link in the path: we took it. Otherwise
+    // the bot steered back at the waypoints before the pad from wherever it
+    // landed (E4L10: across the landing room into a closet).
     bool advanced = false;
+    for (int32_t k = bp->cur + 1; k < bp->len && k <= bp->cur + 4; k++)
+    {
+        if (bp->wp[k].linkType != NL_TELEPORT)
+            continue;
+        auto const    ln       = &g_nav.nodes[bp->wp[k].node];
+        int32_t const landDist = Path_Dist2D(ln->pos.x - p->pos.x, ln->pos.y - p->pos.y);
+        if (p->cursectnum == ln->sect && landDist < 1024 && landDist < dist)
+        {
+            if (bp->cur > 0)
+                Path_LinkSucceeded(bp->wp[bp->cur - 1].node, bp->wp[bp->cur].node);
+            bp->cur  = k;
+            advanced = true;
+            wp       = &bp->wp[bp->cur];
+            target   = ln->pos;
+            dist     = landDist;
+        }
+        break;
+    }
+
+    // Advance through waypoints we have reached.
     for (;;)
     {
         bool const    precise = (bp->cur + 1 < bp->len) && !Path_IsPlainWalk(&bp->wp[bp->cur + 1]);

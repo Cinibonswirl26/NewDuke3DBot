@@ -744,7 +744,37 @@ Stuck events by cause: final approach 256 → 176, crouch links 344 → 287, tel
 Determinism: `determinism.sh` identical on E1L1, E1L2, E2L5 and E4L2 (seed 1, 4,000 ticks, 8 bots).
 
 **Open questions and next steps.**
-- **Ground teleporter pads keep their walk links out.** P_ProcessInput's G_MoveTransports sends a player on in the same tick they stand in a ground SE7's sector (lotag 0, effector on the floor, on the ground, not jumping), unless `transporter_hold` is set by arriving there. The pad's nodes still have walk links back out, so A* plans routes across a pad and the bot is sent away partway along them. On E4L10 the pad (sector 658) is next to the spawn sector 752: bots respawning there walk across it, are sent one way (SE23) into the closet behind remote door 704, and stay there when the door is shut (its activator, lotag 1588, has no switch). A walk link out of a pad node is valid only straight after arriving by teleport; the sweep should also fail when it enters a pad's sector.
 - **Walking upright into a crawl space.** P_ProcessInput only holds the eye 4 units under a low ceiling, so a player who does not crouch steps up into a crawl space (up to about 20 units, if its ceiling is 44 or more above their floor), while a crouched player can't climb any step over a unit. The walk sweep asks for 44 units of headroom, so these links are missing: E2L4's secret room (409), E4L3 211 → 207, and the edge nodes above. A walk sweep that holds the eye under the ceiling, as the engine does, tried when walking and crouching both fail, would add them.
 - **E2L4's pit:** why bots walk off the damage-floor walk links near (−13000, 1000).
 - **E1L3:** a SEENINE on an SE13 floor breakable that is passable while intact (the graph is built in the open state).
+
+### Teleporter pads (2026-12-08)
+
+G_MoveTransports sends a player on in the tick they stand on a ground pad (an SE7 on the floor of a lotag 0 sector), unless `transporter_hold` holds them. Landing on a two-way pad sets it to 13, and it stays above zero for as long as the player stays on the pad (player.cpp: it is set back to 2 on reaching 0 while `on_warping_sector`). So a pad can only be left by its teleport when walked onto, and only by walking off when landed on.
+
+**Fixed.**
+- **A\* and cost fields obey the pad.** `Path_PadState` follows the search's parents back over the pad: walked onto it (only the teleport), landed on it by teleport (only walking off), or the bot stands on it (walking off, or the teleport unless `transporter_hold` is set). Before, A\* planned across pads (E4L10: from spawn sector 752 across pad 658, which sends you one way into the closet behind remote door 704) and planned the teleport back from the pad a bot had just landed on, where it stood held (E2L1 159 ↔ 134, E1L7, E4L8). `transporter_hold` is synchronized game state.
+- **Link tests fail across a pad** (`NAVFAIL_PAD`, "teleporter pad" in `bot_nav_why`): a sweep that enters a pad's sector that is neither its start nor its end.
+- **Taking a pad short of its node.** The pad fires as the bot enters its sector, often before it reaches the waypoint in front of the pad (E4L10: a node 64 units short of it). On landing the follower jumped back to that waypoint and steered there in a straight line from the landing spot, into the closet. Now a teleport link up to 4 waypoints ahead whose far node is in the bot's sector, within 1,024 units, counts as taken.
+
+**Results, 2 seeds, all 41 maps, against the clip-band commit:**
+
+| | Before | After |
+|---|---|---|
+| Stuck events per bot-minute | 2.70 | 2.52 |
+| Stuck, teleport links | 50 | 16 |
+| Stuck, teleported or respawned | 67 | 38 |
+| Stuck, doors | 514 | 383 |
+| Failed plans, same component | 1,630 | 1,399 |
+| Failed goals on E4L10 (both seeds) | 567 | 16 |
+| Trips done | 5,719 | 5,982 |
+| Stranded seconds per bot-minute | 5.33 | 5.46 |
+
+The door drop is E4L10's closet. Stranded time moves with E4L11, where one bot spends most of the match in the same cut-off area in every build (8,935 of 9,000 ticks in the old build); which bot, and for how long, changes with the seed.
+
+Determinism: `determinism.sh` identical on E1L1, E2L4, E4L2, E4L10 and E2L1 (seed 1, 4,000 ticks, 8 bots).
+
+**Found on the way (not fixed here).**
+- **E2L8's secret room 726** is sealed by two breakable walls (727, 728) set off by one crack (sprite 11) that can't be seen from inside. A bot in the room gave up on one wall (nowhere to shoot from), planned through the other, gave up on that and forgot the first, every tick, each time running a cost field: 1,342 plans and 1.1 ms a think. One give-up slot is too few.
+- **E2L5's stretch bridge** (sector 9, ST27/SE20): a bot standing on the extended bridge finds no start node (`Path_BotNode` −1) and fails 524 plans in about 40 seconds.
+
