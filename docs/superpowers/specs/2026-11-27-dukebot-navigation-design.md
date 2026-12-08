@@ -830,4 +830,20 @@ Build lets sectors overlap: E3L10 is built from several copies of one area at th
 
 With the dedupe fix alone, E3L10's bots found start nodes but then got stuck on links between copies: stuck events went up (67 → 107), mostly at 57 → 53, 57 → 72 and 53 → 72. With the end check they came back down (65). E4L2's extra stuck events are at a swing door in sector 183 that bots also get stuck at in the earlier sweeps.
 
+**Results, 2 seeds, all 41 maps, against the crawl-space commit:**
+
+| | Before | After |
+|---|---|---|
+| Stuck events per bot-minute | 2.37 | 2.15 |
+| Repaths per bot-minute | 4.43 | 3.63 |
+| Feeler avoids per bot-minute | 4.59 | 3.66 |
+| Rooms visited | 75.5% | 76.5% |
+| Failed goals | 5,714 | 1,366 |
+| Secret pickups | 896 | 954 |
+| Fall deaths | 38 | 32 |
+| Suicides | 270 | 228 |
+| Secrets reachable on foot | 135 | 134 |
+
+Most of the failed goals were E3L10's (−3,024); E3L7's swing door accounts for another −1,184 by chance (no bot rode it into the trap this time). The secret lost is E2L4's 384, in the 141/381–384 region that only the overlap link 13 ↔ 384 joined to the rest: no bot ever found it in any earlier sweep. How a player gets there (the border report says the nearest gap is 3,136 units) is open.
+
 Determinism: `determinism.sh` identical on E3L10, E1L1, E2L4, E4L2 and E2L11 (seed 1, 4,000 ticks, 8 bots).
