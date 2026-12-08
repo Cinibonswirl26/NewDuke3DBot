@@ -601,7 +601,7 @@ Determinism: `determinism.sh` identical on E1L1, E4L7, E2L4, E4L4 and E2L2 (seed
 - **E1L1 sector 229:** stranded plan failures 109 → 229 over 4 seeds. Not looked at yet.
 - **Savegames.** Loading a game restarts `gameTick` at 0 without resetting bot state, so stored "until tick" values (link blocks, give-ups, door claims) can come back into force. Peers that played the same session hold the same values, so this desyncs only if they had different histories. `G_LoadPlayer` should reset the bots and rebuild the graph.
 - **The surfacing probe runs with doors forced open,** like the rest of the build. A door sector next to a warp sector shows its open ceiling.
-- **Formatting.** The PostToolUse clang-format hook uses the container's clang-format 18, which reformats whole bot files that were never formatted with it. This session kept its commits to the real changes; the files should be formatted once in a commit of their own.
+- **Formatting** (solved in session 6): the PostToolUse hook now formats only the lines that differ from HEAD, so edits no longer reformat whole files.
 - **Windows CI** now runs on every `ccr-*` branch; it only ran on the first session's branch before. It passed on 2bfd12b, a288e19 and 3c267aa.
 
 ## Combat (phase 2, session 6, 2026-12-08)

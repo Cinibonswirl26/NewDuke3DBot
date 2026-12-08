@@ -34,7 +34,11 @@ differently on two machines desyncs the netgame. In bot decision code:
   non-blocking) must be restored.
 
 Before committing changes to `bot_*` or `dukebot*`, run the **determinism-reviewer**
-subagent and `tools/bottest/determinism.sh`.
+subagent and `tools/bottest/determinism.sh`: the `/botcommit` skill does both in parallel,
+then commits, pushes and checks the Windows build. A PreToolUse hook
+(`.claude/hooks/determinism-guard.sh`) blocks edits that put `krand()`, `rand()`,
+`g_globalRandom`, `float`/`double`, `totalclock`, `myconnectindex` or `screenpeek` into
+decision code (`bot_debug.*` is exempt).
 
 ## Code map
 
@@ -108,8 +112,15 @@ DUMP=1 SEED=1 LOGOUT=/tmp/x JOBS=4 tools/bottest/logsweep.sh 9000 8 && python3 -
 SPLITS=1 SEED=1 LOGOUT=/tmp/y JOBS=4 tools/bottest/logsweep.sh 30 8 && python3 -I tools/bottest/borders.py /tmp/y  # why regions are cut off (border pairs tested both ways)
 ```
 
-The `/mapcase` skill walks through investigating one bad spot (map data, probes, graph,
-render); `/navtest` is the regression check.
+Skills and agents for this work:
+- `/mapcase`: investigate one bad spot (map data, probes, graph, render).
+- `/navtest`: the navigation regression check.
+- `/abtest`: the combat A/B test.
+- `/botcommit`: the pre-commit gate.
+- The `log-analyst` subagent answers one narrow question about a sweep folder in a short
+  summary. Use it rather than reading raw logs into the conversation.
+- Write analysis scripts worth keeping into `tools/bottest/`, not the scratchpad. The
+  container and its scratchpad are reclaimed.
 
 Things that will bite you:
 - Headless runs need `r_maxfps 0` in `autoexec.cfg`. `run.sh` creates a `netduke32.cfg`
@@ -132,12 +143,12 @@ Things that will bite you:
   loads), `bot_at <tick> <command>` (runs a console command mid-match), and `bot_mark
   [note]` (logs every bot's position, path and goal; the user can bind it to a key,
   `bind "F12" "bot_mark"`, to tie a video moment to the log).
-- Combat A/B test: `bot_ab 1` (offline) makes odd-numbered bots fight with the original
-  combat code. Player 0 is the idle local player, not a bot, so use 9 players for 4 against
-  4: `AB=1 SEEDS="1 2" LOGOUT=/tmp/ab JOBS=4 tools/bottest/logsweep.sh 9000 9`, then
-  `summarize.py /tmp/ab-s1 /tmp/ab-s2` (the headline table needs two or more folders) gives
-  the current code's share of kills and damage, and damage per round fired by weapon (both
-  groups together). The kill share moves by about 2 points between seeds.
+- Combat A/B test (`/abtest`): `bot_ab 1` (offline) makes odd-numbered bots fight with the
+  original combat code. Player 0 is the idle local player, not a bot, so use 9 players for 4
+  against 4: `AB=1 SEED=1 LOGOUT=/tmp/ab JOBS=4 tools/bottest/logsweep.sh 9000 9`. Then run
+  `abreport.py /tmp/ab --stuck --deaths` for the per-group kills, damage per round by
+  weapon, self-damage, deaths and stuck causes. The kill share moves by about 2 points
+  between seeds.
 - `bot_debug 1` log lines worth grepping: `STUCK*`, `REPATH`, `STUCK-LOOP`, `PLANFAIL`,
   `BLAST` (breakable-wall detours), `AIM`, `BREAKABLE`, `DEATH`, `AVOID` (feelers).
 - Bots must never end the round: no exit sectors, exit switches or nuke buttons
@@ -154,11 +165,9 @@ Things that will bite you:
 - Windows headers define `near` and `far` as macros: don't use them as names (the Windows
   CI build catches this).
 
-The `/navtest` skill runs the standard regression check and compares it with the last
-recorded results.
-
 ## Style
 
 `clang-format` with the repo's `_clang-format` runs automatically (PostToolUse hook) on
-`bot_*` and `dukebot*` files only, without re-sorting includes. Don't reformat upstream
-files.
+`bot_*` and `dukebot*` files only, without re-sorting includes. It formats only the lines
+that differ from HEAD (`clang-format-diff`), so the Edit tool is fine on bot files. Don't
+reformat upstream files. Test the hooks with `.claude/hooks/test-hooks.sh`.
