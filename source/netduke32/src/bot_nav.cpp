@@ -803,6 +803,24 @@ static int32_t Nav_EyeOffset(int sect, bool crouch)
 
 static int32_t navCurSpacing = NAV_GRID;
 
+// Do sectors a and b share a red wall?
+static bool Nav_SectorsTouch(int16_t a, int16_t b)
+{
+    for (int32_t w = sector[a].wallptr, we = w + sector[a].wallnum; w < we; w++)
+        if (wall[w].nextsector == b)
+            return true;
+    return false;
+}
+
+// Is sector s, where a test ended next to node b, another copy of b's place?
+// Sectors may overlap at the same height (E3L10: several copies of one area,
+// 94 over 55, 53 over 72); a sweep in one never reaches the other, though
+// the floor heights match. A sector that only lies near b's spot is fine.
+static bool Nav_OverlapsNode(int16_t s, NavNode_t const *b)
+{
+    return s != b->sect && !Nav_SectorsTouch(s, b->sect) && inside(b->pos.x, b->pos.y, s) == 1;
+}
+
 static void Nav_TryAddNode(int32_t x, int32_t y, int16_t sect, uint16_t flags)
 {
     vec3_t  pos  = { x, y, getflorzofslope(sect, x, y) - Nav_EyeOffset(sect, false) };
@@ -828,12 +846,16 @@ static void Nav_TryAddNode(int32_t x, int32_t y, int16_t sect, uint16_t flags)
     if (headroom < NAV_HEADROOM_CROUCH)
         return;
 
-    // Dedupe against nodes already placed nearby on the same floor.
+    // Dedupe against nodes already placed nearby on the same floor, in this
+    // sector or one it opens into. Not across sectors that only overlap
+    // (E3L10: 94 lies over 55 at the same height): they are different places,
+    // and a bot in one found no start node among the other's nodes.
     bool dupe = false;
     Nav_HashQuery(pos.x, pos.y, NAV_DEDUPE_DIST,
                   [&](int32_t id)
                   {
-                      if (klabs(g_nav.nodes[id].pos.z - floorZ) < (16 << 8))
+                      auto const o = &g_nav.nodes[id];
+                      if (klabs(o->pos.z - floorZ) < (16 << 8) && (o->sect == sect || Nav_SectorsTouch(sect, o->sect)))
                           dupe = true;
                   });
     if (dupe)
@@ -1405,8 +1427,8 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
         }
     }
 
-    // Must end on B's floor, not on some other layer.
-    if ((sect == b->sect) || (klabs(prevFloor - b->pos.z) <= (8 << 8)))
+    // Must end on B's floor, not on some other layer or copy of the place.
+    if ((sect == b->sect) || (klabs(prevFloor - b->pos.z) <= (8 << 8) && !Nav_OverlapsNode(sect, b)))
         return true;
     info->fail = NAVFAIL_LAYER;
     return false;
@@ -1467,7 +1489,7 @@ static int32_t Nav_TestJumpInner(NavNode_t const *a, NavNode_t const *b, int32_t
             if (st.fallDamage >= BOTSIM_DEATH_DAMAGE)
                 break;
 
-            if (t > delay + 2 && st.on_ground && ed < 96 && st.jumping_counter == 0
+            if (t > delay + 2 && st.on_ground && ed < 96 && st.jumping_counter == 0 && !Nav_OverlapsNode(st.sect, b)
                 && (st.sect == b->sect || klabs(st.pos.z + NAV_EYE_STAND - b->pos.z) < (6 << 8)
                     || (crouchJump && klabs(st.pos.z + NAV_EYE_CROUCH - b->pos.z) < (8 << 8))))
             {
@@ -2050,7 +2072,7 @@ static void Nav_BuildJetpackLinks(void)
             clipmove(&pos, &sect, (b->pos.x - pos.x) << 14, (b->pos.y - pos.y) << 14, PLAYER_WALLDIST, PMINHEIGHT, PLAYER_STEP_HEIGHT, CLIPMASK0);
             if (sect < 0 || klabs(pos.x - b->pos.x) > 16 || klabs(pos.y - b->pos.y) > 16)
                 continue;
-            if (sect != b->sect && klabs(getflorzofslope(sect, pos.x, pos.y) - b->pos.z) > (8 << 8))
+            if (sect != b->sect && (klabs(getflorzofslope(sect, pos.x, pos.y) - b->pos.z) > (8 << 8) || Nav_OverlapsNode(sect, b)))
                 continue;
 
             int32_t const rise = a->pos.z - b->pos.z;

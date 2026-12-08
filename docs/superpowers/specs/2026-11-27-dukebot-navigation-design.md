@@ -808,5 +808,26 @@ Determinism: `determinism.sh` identical on E1L1, E2L4, E4L2, E1L3 and E2L6 (seed
 
 **Found on the way.**
 - **E4L9 sector 110:** nodes on top of trash cans (CANWITHSOMETHING2), which bots shoot to pieces. With `bot_goto 110` all bots aimed at can tops that were gone; in normal play none got stuck there. Nodes on destructible sprites stay in the graph after the sprite is gone.
-- **E3L10's overlapping sectors.** Sector 94's floor lies over 55's, and 77's over 127's. The sampler filed the nodes there under 55 and 127, so a bot that `updatesector` puts in 94 searches 94 and its wall neighbours, finds no start node within 1,024 units and fails every plan without a PLANFAIL line: up to 2,529 failed plans and 215 stuck seconds for one bot, several bots in every match. Next fix.
+- **E3L10's overlapping sectors.** Sector 94's floor lies over 55's, and 77's over 127's. The sampler filed the nodes there under 55 and 127, so a bot that `updatesector` puts in 94 searches 94 and its wall neighbours, finds no start node within 1,024 units and fails every plan without a PLANFAIL line: up to 2,529 failed plans and 215 stuck seconds for one bot, several bots in every match. Fixed in the next section.
 - **E3L7's swing door (62/63)** is a thick panel: a 64-unit rim (62) around an inner floor (63), turning 90° about its corner. A bot rode it as it opened and stood inside the rim for the rest of the match (2,369 failed plans, 212 stuck seconds in seed 2; the same in the old build's seed 1). Use from inside reaches the door only through 62, and SE11 pauses while a player is near any of its walls, so the way out needs a test.
+
+### Overlapping sectors (2026-12-08)
+
+Build lets sectors overlap: E3L10 is built from several copies of one area at the same floor height (at one spot 55, 77, 87 and 94 all hold the point), and E2L11, E4L2 (278 over 188/189) and E2L4 (13/384, 229/231) have smaller overlaps. A player only changes sector across a red wall, so a player in one copy never reaches another copy at the same spot.
+
+**Fixed.**
+- **Every copy gets its own nodes.** `Nav_TryAddNode` dropped a sample within 48 units of any node on the same floor, whatever its sector, so the copy sampled later had no nodes where it lay over an earlier one. Now it dedupes only against its own sector and sectors that share a wall with it (`Nav_SectorsTouch`). The main components gain 7,381 nodes, almost all on E3L10 (+4,161) and E2L11 (+2,842); 7,109 net of the end check below.
+- **No links between copies.** The walk sweep's end check accepted a sweep that ended on B's floor height in another sector (a node at a ledge edge), and in overlapping copies at the same height that let links join places no player can cross between: half of E3L10's links (367,819 of 716,705) and 69,865 of E2L11's. The walk, jump landing and jetpack tests now reject an end in a sector that holds B's point without sharing a wall with B's sector (`Nav_OverlapsNode`). Regions reached only through such links leave the main component: E4L2 278 (170 nodes), E2L4 141 and 381–384 (78).
+
+**Results on the affected maps, 2 seeds** (failed plans, stuck seconds, items picked; before → after):
+
+| Map | Failed plans | Stuck seconds | Items |
+|---|---|---|---|
+| E3L10 | 3,802 / 2,305 → 61 / 0 | 736 / 555 → 196 / 253 | 111 / 148 → 211 / 256 |
+| E2L11 | 9 / 5 → 0 / 0 | 221 / 238 → 161 / 182 | 240 / 229 → 235 / 226 |
+| E4L2 | 8 / 14 → 20 / 3 | 293 / 341 → 396 / 318 | 297 / 267 → 203 / 297 |
+| E2L4 | 13 / 31 → 22 / 49 | 483 / 465 → 517 / 547 | 199 / 187 → 197 / 208 |
+
+With the dedupe fix alone, E3L10's bots found start nodes but then got stuck on links between copies: stuck events went up (67 → 107), mostly at 57 → 53, 57 → 72 and 53 → 72. With the end check they came back down (65). E4L2's extra stuck events are at a swing door in sector 183 that bots also get stuck at in the earlier sweeps.
+
+Determinism: `determinism.sh` identical on E3L10, E1L1, E2L4, E4L2 and E2L11 (seed 1, 4,000 ticks, 8 bots).
