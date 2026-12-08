@@ -29,7 +29,7 @@ Log lines worth knowing (the player is `p<N>`; in A/B runs even = current code, 
     - `STUCKL`: the door or lift sector state: `lo`/`hi` tags, `gap` (floor to ceiling, in units), `anim`, `uses` (Use presses).
 - `PLANFAIL`: A* found no path. Start and goal `comp` that differ mean the bot is stranded.
 - `DEATH p.. pos .. sect S (lotag .. floorpic ..) falling F .. by p<K> pic <picnum> weapon <W>`: K = -1 means no player killer. Common picnums: 2605 RPG rocket, 1670 RADIUSEXPLOSION, 2595 SHOTSPARK1 (bullet), 2521 KNEE, 1646 SHRINKSPARK, 1405 APLAYER.
-- `REPATH`, `STUCK-LOOP`, `BLAST`, `AIM`, `BREAKABLE`, `AVOID`, `LIFTWAIT`, `DETOUR-GIVEUP`.
+- `REPATH`, `STUCK-LOOP`, `BLAST`, `FAN` (a bot shooting a fan that blocks its way), `AIM`, `BREAKABLE`, `AVOID`, `LIFTWAIT`, `DETOUR-GIVEUP`.
 
 Ready-made tools (prefer them over re-deriving):
 - `python3 -I tools/bottest/stuckreport.py <folder> [--examples N] [--cat NAME]`: stuck causes.

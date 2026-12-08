@@ -598,7 +598,7 @@ Determinism: `determinism.sh` identical on E1L1, E4L7, E2L4, E4L4 and E2L2 (seed
 
 **Open questions and next steps.**
 - **E2L2's train (sector 157).** Placed at either locator, its nodes meet only the floor of its shaft (sector 184), never a station. Its region (component 38, which also holds stations 70 and 255) is cut off from the main area in the graph. Either the train really is a dead end, or it docks somewhere the locator model misses. A clip of a ride would settle it.
-- **E1L1 sector 229:** stranded plan failures 109 → 229 over 4 seeds. Not looked at yet.
+- **E1L1 sector 229:** stranded plan failures 109 → 229 over 4 seeds. Solved in session 7: a fan blocks the only way off the roof, and the bots didn't walk into the fall-in warp beyond it.
 - **Savegames.** Loading a game restarts `gameTick` at 0 without resetting bot state, so stored "until tick" values (link blocks, give-ups, door claims) can come back into force. Peers that played the same session hold the same values, so this desyncs only if they had different histories. `G_LoadPlayer` should reset the bots and rebuild the graph.
 - **The surfacing probe runs with doors forced open,** like the rest of the build. A door sector next to a warp sector shows its open ceiling.
 - **Formatting** (solved in session 6): the PostToolUse hook now formats only the lines that differ from HEAD, so edits no longer reformat whole files.
@@ -701,3 +701,50 @@ One real fault was found and fixed. Fight set the strafe flag even where Evade t
 - Item control (timing armour and big weapons by their 768-tick respawn) is not done; the item choice is still the navigation phase's.
 - **Netgame check.** The combat code reads only synchronised state (sprites, `actor[]`, players' `ps`, `gameTick`) and its own seed. `determinism.sh` gave identical traces and reports on E1L1, E2L4, E4L2, E1L5 and E3L8 (seed 1, 4,000 ticks, 8 bots), but a real netgame still has to be tried on the user's PC.
 - Combat now waits behind navigation, which is the user's first priority.
+
+## Clip bands, fans and fall-in warps (session 7, 2026-12-08)
+
+Back to navigation, the user's first priority. Baseline: the session 6 commit, swept with 2 seeds (`navB`).
+
+**Fixed.**
+- **Link tests that started inside a wall's clip band.** pushmove keeps a player only `walldist - 4` from walls, so nodes can sit just inside the 164-unit wall distance. In ENGINE_EDUKE32 mode clipmove halves the clip line's offset when the move starts behind it, so a sweep from there slipped up steps that a player, held at the full wall distance on the way in, can't climb (a bogus step link on E1L2). `Nav_SweepStart` now moves the start of each link test out of the band of every red wall of its sector that stops a player at that height, by up to 32 units, as the engine's keepaway does. `Nav_StepClipsAt` is the engine's `cliptestsector`, evaluated at the start position.
+  - Only red walls. Pushing out of solid walls too moved a start out of a door frame's corner and turned an E2L4 joining-pass jump's HEADROOM failure into BLOCKED, which cut a region off.
+- **Fans.** A FANSPRITE blocks (cstat 257, clipdist 32 at spawn) until it is shot; broken, it no longer blocks (`checkhitsprite`). The build now hides fans like players, so links go through them. At run time a bot that has made no progress for a quarter of a second, and whose way a player-sized clipmove finds blocked by a fan, stops and shoots it (pistol, shotgun or chaingun, else the boot) for up to 4 s, then leaves fans alone for 10 s. `FAN` in the log.
+  - E1L1's roof vent is the only way off the roof. E4L1 gains 169 main-component nodes and 5 items; E4L11 and E3L1 gain regions too.
+- **Fall-in warps.** An SE7 transport that fires as you fall into its sector (E1L1's roof vent) has its link start at a node outside the warp sector. The bot stood on that node. Within 128 of it, or once inside the warp sector, the bot now steers at the warp sector's nearest node, and falling there counts as progress.
+- **Items next to walls.** An item nearer a wall than a player can stand (E2L5's shotgun, 128 from one) stopped the bot up to a wall distance short of it. Within `walldist + 32` of the goal on the last waypoint now counts as arrived.
+
+**Tools.**
+- `clipsprites.py GRP LOGDIR...`: which sprites block bots (`STUCKC` lines), by type and worst sprite. It found the fans.
+- `navquery.py OLD diff NEW`: per sector, nodes that left or joined the main component between two builds, and the largest link-count changes.
+
+**Graph changes checked (all 41 maps, old and new dumps).** Items reachable: E4L1 +5, E3L1 +1, E3L4 +1, E2L8 −3. The E2L8 pickups (pipe-bomb ammo, sector 352) were inside a 2,927-node region with no links out, which A* never enters. Other losses are a few edge nodes each:
+- E2L4's secret room (sector 409, the freezethrower) is now a trap region. Its crawl doors are locked from the bots' view (their switch is inside the room), so bots could not plan into it before either (PLANFAIL with start and goal in one component). The only way out in the old graph was a jump from a corner node.
+- E4L2 (22 nodes), E2L6 (16), E2L2 (12) and E3L11 (11): edge nodes on a raised floor lip whose crouch links up the step are now rejected. A crouched eye is 18 units above the floor, so any step-up over one unit clips while crouched.
+
+**Results, 2 seeds, all 41 maps, against the session 6 commit:**
+
+| | Session 6 | Session 7 |
+|---|---|---|
+| Stuck events per bot-minute | 2.67 | 2.70 |
+| Stranded seconds per bot-minute | 5.45 | 5.33 |
+| Rooms visited | 75.8% | 75.8% |
+| Secret pickups | 891 | 938 |
+| Failed goals | 8,032 | 5,690 |
+| Failed plans, other component | 362 | 202 |
+| Failed plans, same component | 1,290 | 1,630 |
+| Trips done | 5,551 | 5,719 |
+| Fall deaths | 24 | 34 |
+
+Stuck events by cause: final approach 256 → 176, crouch links 344 → 287, teleport links 78 → 50, doors 527 → 514; jump links 242 → 288 and pushing a wall 378 → 410 went up. With all walls pushed (before the narrowing) stuck events were 2.54 a bot-minute; both runs are within the seed noise.
+
+- **Fall deaths** are E2L4's plasma pit: bots fall off walk links over a damage floor near (−13000, 1000), the same places in both builds. Long falls there in the new build: 4 in seed 1, 18 in seed 2.
+- **Failed plans in one component** rose on E4L10 (5 → 566) and E2L7 (309 → 1,093). On E4L10 a bot spent the rest of the match shut in closet 705 in both seeds (below).
+
+Determinism: `determinism.sh` identical on E1L1, E1L2, E2L5 and E4L2 (seed 1, 4,000 ticks, 8 bots).
+
+**Open questions and next steps.**
+- **Ground teleporter pads keep their walk links out.** P_ProcessInput's G_MoveTransports sends a player on in the same tick they stand in a ground SE7's sector (lotag 0, effector on the floor, on the ground, not jumping), unless `transporter_hold` is set by arriving there. The pad's nodes still have walk links back out, so A* plans routes across a pad and the bot is sent away partway along them. On E4L10 the pad (sector 658) is next to the spawn sector 752: bots respawning there walk across it, are sent one way (SE23) into the closet behind remote door 704, and stay there when the door is shut (its activator, lotag 1588, has no switch). A walk link out of a pad node is valid only straight after arriving by teleport; the sweep should also fail when it enters a pad's sector.
+- **Walking upright into a crawl space.** P_ProcessInput only holds the eye 4 units under a low ceiling, so a player who does not crouch steps up into a crawl space (up to about 20 units, if its ceiling is 44 or more above their floor), while a crouched player can't climb any step over a unit. The walk sweep asks for 44 units of headroom, so these links are missing: E2L4's secret room (409), E4L3 211 → 207, and the edge nodes above. A walk sweep that holds the eye under the ceiling, as the engine does, tried when walking and crouching both fail, would add them.
+- **E2L4's pit:** why bots walk off the damage-floor walk links near (−13000, 1000).
+- **E1L3:** a SEENINE on an SE13 floor breakable that is passable while intact (the graph is built in the open state).

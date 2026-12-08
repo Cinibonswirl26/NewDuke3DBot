@@ -324,6 +324,9 @@ typedef struct
 static NavSavedSector_t *navSavedSectors;
 static int32_t           navNumSavedSectors;
 static uint16_t          navSavedPlayerCstat[MAXPLAYERS];
+static int16_t           navFanSprite[64];  // Fans made non-blocking for the build...
+static uint16_t          navFanCstat[64];   // ...and their flags before.
+static int32_t           navNumFans;
 static vec2_t           *navSavedWalls;  // Every wall's position, once a wall-moving door moved.
 
 // Wall-moving doors the build opened: the walls each one moved, shut and open,
@@ -634,6 +637,19 @@ static void Nav_HidePlayers(void)
     }
 }
 
+// Fans block until shot, and bots shoot one in their way (bot_path.cpp):
+// build as if they were broken. Nav_RestoreWorld puts them back.
+static void Nav_HideFans(void)
+{
+    navNumFans = 0;
+    for (int32_t i = 0; i < MAXSPRITES && navNumFans < ARRAY_SSIZE(navFanSprite); i++)
+        if (sprite[i].statnum != MAXSTATUS && sprite[i].picnum == FANSPRITE && (sprite[i].cstat & CSTAT_SPRITE_BLOCK))
+        {
+            navFanSprite[navNumFans] = (int16_t)i, navFanCstat[navNumFans++] = sprite[i].cstat;
+            sprite[i].cstat &= ~(CSTAT_SPRITE_BLOCK | CSTAT_SPRITE_BLOCK_HITSCAN);
+        }
+}
+
 static void Nav_RestoreWorld(void)
 {
     for (int i = navNumSavedSectors - 1; i >= 0; i--)
@@ -663,6 +679,8 @@ static void Nav_RestoreWorld(void)
             continue;
         sprite[g_player[i].ps->i].cstat = navSavedPlayerCstat[i];
     }
+    for (int32_t i = navNumFans - 1; i >= 0; i--) sprite[navFanSprite[i]].cstat = navFanCstat[i];
+    navNumFans = 0;
 }
 
 // ---- Lifts ------------------------------------------------------------------
@@ -1143,6 +1161,52 @@ static bool Nav_TestMove(NavNode_t const *a, NavNode_t const *b, bool crouch, Na
     return r;
 }
 
+// Does red wall w of sect stop a player at *pos (a step, a low ceiling, a
+// gap too small)? The engine's test (clipmove's cliptestsector,
+// ENGINE_EDUKE32), at pos instead of the wall's nearest point. Solid walls:
+// false.
+static bool Nav_StepClipsAt(int16_t sect, int32_t w, vec3_t const *pos, int32_t flordist)
+{
+    auto const wal = &wall[w];
+    if (wal->nextsector < 0 || (wal->cstat & CSTAT_WALL_BLOCK))
+        return false;
+    auto const sec2 = &sector[wal->nextsector];
+    int32_t    cz, fz, cz2, fz2;
+    getzsofslope(sect, pos->x, pos->y, &cz, &fz);
+    getzsofslope(wal->nextsector, pos->x, pos->y, &cz2, &fz2);
+    if (fz2 <= cz2)
+        return true;
+    int32_t const h2 = klabs(fz2 - cz2);
+    return (klabs(fz - cz) > h2 && h2 < PMINHEIGHT + (CLIPCURBHEIGHT << 1))
+           || (!(sec2->floorstat & 1) && pos->z >= fz2 - (flordist - 1) && fz2 < fz - CLIPCURBHEIGHT)
+           || (!(sec2->ceilingstat & 1) && pos->z <= cz2 + (PMINHEIGHT - 1) && cz2 > cz + CLIPCURBHEIGHT);
+}
+
+// Where a player at node A really starts. pushmove keeps players only
+// walldist-4 from walls, so nodes can sit just inside the wall distance, and
+// clipmove does not hold back a move that starts inside it: a sweep from
+// there slips up steps that a player, kept at the full wall distance on the
+// way in, cannot climb. Step the start out of the band of each red wall of
+// A's sector that stops a player at this height (as the engine's keepaway
+// does). Solid walls are left alone: starting inside their band only shifts
+// the sweep sideways by a few units, which the sweep tolerates, while moving
+// out of a door frame's corner can block a line a player gets along fine.
+static void Nav_SweepStart(vec3_t *pos, int16_t sect, int32_t flordist)
+{
+    vec3_t const orig = *pos;
+    for (int pass = 0; pass < 2; pass++)  // a corner needs both walls
+        for (int32_t w = sector[sect].wallptr, we = w + sector[sect].wallnum; w < we; w++)
+        {
+            if (!clipinsidebox(pos->xy, w, PLAYER_WALLDIST) || !Nav_StepClipsAt(sect, w, pos, flordist))
+                continue;
+            int32_t const dx = wall[wall[w].point2].x - wall[w].x, dy = wall[wall[w].point2].y - wall[w].y;
+            int32_t const ox = ksgn(-dy), oy = ksgn(dx);
+            for (int k = 0; k < 32 && clipinsidebox(pos->xy, w, PLAYER_WALLDIST); k++) pos->x += ox, pos->y += oy;
+        }
+    if (inside(pos->x, pos->y, sect) != 1)
+        *pos = orig;
+}
+
 static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouch, NavMoveInfo_t *info)
 {
     info->maxDrop  = 0;
@@ -1170,6 +1234,8 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
         if (navSwimHigh)
             pos.z = max(a->ceilz, b->ceilz) + PMINHEIGHT + (2 << 8);
     }
+    else
+        Nav_SweepStart(&pos, sect, (Nav_SectLotag(sect) == ST_1_ABOVE_WATER) ? (4L << 8) : PLAYER_STEP_HEIGHT);
 
     int32_t const dx = b->pos.x - a->pos.x, dy = b->pos.y - a->pos.y;
     int32_t const dist      = Nav_Dist2D(dx, dy);
@@ -3860,6 +3926,7 @@ static void Nav_WhyPair(int32_t ai, int32_t bi)
         return;
     auto const a = &g_nav.nodes[ai], b = &g_nav.nodes[bi];
     Nav_HidePlayers();
+    Nav_HideFans();
     Nav_OpenDoors();
     int32_t *savedLifts = Nav_SaveLifts();
     if (savedLifts)
@@ -4034,6 +4101,7 @@ static void Nav_SplitReport(char const *fileName)
             size[g_nav.nodes[i].component]++, spawns[g_nav.nodes[i].component] += !!(g_nav.nodes[i].flags & NNF_SPAWN);
 
     Nav_HidePlayers();
+    Nav_HideFans();
     Nav_OpenDoors();
     int32_t *savedLifts = Nav_SaveLifts();
     if (savedLifts)
@@ -4166,6 +4234,7 @@ void BotNav_WhyReason(int32_t sa, int32_t sb, char *out, int32_t outSize)
     }
 
     Nav_HidePlayers();
+    Nav_HideFans();
     Nav_OpenDoors();
     int32_t *savedLifts = Nav_SaveLifts();
     if (savedLifts)
@@ -4199,6 +4268,7 @@ void BotNav_BuildForMap(void)
     Nav_IndexForceFields();
     Nav_MarkBreakables();
     Nav_HidePlayers();
+    Nav_HideFans();
 
     // Ordinary sectors are sampled with doors as they really are (shut), so
     // nodes keep a player's distance from closed doors. Door sectors are

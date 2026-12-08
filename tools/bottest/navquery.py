@@ -15,6 +15,11 @@ Usage:
                                    sector borders between them and the links
                                    each way (a border with links one way only,
                                    or none, is where a way is missing)
+  navquery.py DUMP diff OTHER [N]  what changed from DUMP to OTHER (same map,
+                                   two builds): sectors whose nodes left or
+                                   joined the main component, and the N
+                                   largest changes in link counts per sector
+                                   pair and link type (default 20)
   navquery.py DUMP png S OUT.png [--pad 1024]
                                    render the area round sector S (walls,
                                    nodes, links) with render_nav.py
@@ -212,6 +217,39 @@ def png(d, s, out, pad, path):
     print("wrote %s" % out)
 
 
+def diff_report(d, e, top):
+    """Main-component membership and link counts, DUMP (d) against OTHER (e)."""
+    left, joined = collections.Counter(), collections.Counter()
+    for i, n in d.nodes.items():
+        m = e.nodes.get(i)
+        if m is None or m["sect"] != n["sect"]:
+            continue
+        was, now = n["comp"] == d.main, m["comp"] == e.main
+        if was and not now:
+            left[n["sect"]] += 1
+        elif now and not was:
+            joined[n["sect"]] += 1
+    print("== main component: %d -> %d nodes" % (
+        sum(1 for n in d.nodes.values() if n["comp"] == d.main), sum(1 for n in e.nodes.values() if n["comp"] == e.main)))
+    for name, c in (("left main", left), ("joined main", joined)):
+        if c:
+            print("   %s: %s" % (name, ", ".join("sect %d x%d" % kv for kv in c.most_common(12))))
+
+    def counts(x):
+        c = collections.Counter()
+        for frm, ls in x.out.items():
+            fs = x.nodes.get(frm, {}).get("sect")
+            for l in ls:
+                ts = x.nodes.get(l["to"], {}).get("sect")
+                c[(fs, ts, l["type"])] += 1
+        return c
+    ca, cb = counts(d), counts(e)
+    ch = sorted(((cb[k] - ca[k], k) for k in set(ca) | set(cb) if cb[k] != ca[k]), key=lambda t: (-abs(t[0]), t[1]))
+    print("== link changes (sector -> sector, type: before -> after)")
+    for delta, (fs, ts, t) in ch[:top]:
+        print("   %5s -> %-5s %-8s %4d -> %-4d (%+d)" % (fs, ts, LINK_TYPES[t] if t < len(LINK_TYPES) else t, ca[(fs, ts, t)], cb[(fs, ts, t)], delta))
+
+
 def main():
     a = sys.argv[1:]
     if len(a) < 2 or (len(a) < 3 and a[1] != "split"):
@@ -229,6 +267,8 @@ def main():
             node_report(d, int(i))
     elif cmd == "split":
         split_report(d, int(a[2]) if len(a) > 2 else 200)
+    elif cmd == "diff":
+        diff_report(d, Dump(a[2]), int(a[3]) if len(a) > 3 else 20)
     elif cmd == "png":
         pad = int(a[a.index("--pad") + 1]) if "--pad" in a else 1024
         png(d, int(a[2]), a[3], pad, a[0])

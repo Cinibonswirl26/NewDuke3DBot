@@ -350,6 +350,52 @@ static inline int32_t Path_SpriteCentreZ(int32_t i)
     return spr->z - ((tilesiz[spr->picnum].y * spr->yrepeat) << 1);
 }
 
+// The node of sect nearest to (x, y), or -1.
+static int32_t Path_NearestNodeIn(int16_t sect, int32_t x, int32_t y)
+{
+    int32_t best = -1, bestDist = INT32_MAX;
+    for (int32_t i = g_nav.sectFirstNode[sect], e = i + g_nav.sectNumNodes[sect]; i < e; i++)
+    {
+        int32_t const d = Path_Dist2D(g_nav.nodes[i].pos.x - x, g_nav.nodes[i].pos.y - y);
+        if (d < bestDist)
+            best = i, bestDist = d;
+    }
+    return best;
+}
+
+// ---- Fans -------------------------------------------------------------------
+// A fan blocks until it is shot; broken, it no longer blocks (checkhitsprite
+// in sector.cpp). E1L1's roof vent is the only way off the roof. The graph is
+// built as if fans were broken, so a bot that runs into one shoots it.
+
+// The fan that a player-sized move from here towards target runs into, or -1.
+static int32_t Path_BlockingFan(int playerNum, vec3_t const *target)
+{
+    auto const    p  = g_player[playerNum].ps;
+    int32_t const dx = target->x - p->pos.x, dy = target->y - p->pos.y;
+    int32_t const d = Path_Dist2D(dx, dy);
+    if (d < 16 || p->cursectnum < 0)
+        return -1;
+    int32_t const len  = min(d, 256);
+    vec3_t        pos  = p->pos;
+    int16_t       sect = p->cursectnum;
+    int32_t const r    = clipmove(&pos, &sect, (dx * len / d) << 14, (dy * len / d) << 14, PLAYER_WALLDIST, PMINHEIGHT, PLAYER_STEP_HEIGHT, CLIPMASK0);
+    if ((r & 49152) != 49152)
+        return -1;
+    int32_t const i = r & (MAXSPRITES - 1);
+    return (sprite[i].picnum == FANSPRITE && (sprite[i].cstat & CSTAT_SPRITE_BLOCK)) ? i : -1;
+}
+
+// A hitscan gun (no splash this close), or the boot.
+static int16_t Path_FanWeapon(int playerNum)
+{
+    auto const p = g_player[playerNum].ps;
+    for (int16_t const w : { PISTOL_WEAPON, SHOTGUN_WEAPON, CHAINGUN_WEAPON })
+        if (p->gotweapon[w] && p->ammo_amount[w] > 0)
+            return w;
+    return KNEE_WEAPON;
+}
+
 // How far to stay from what we shoot. A charge hurts about 40 at worst, so
 // a bit over 1000 away is fine and close enough to hit it with a pistol; a
 // rocket into a crack: outside most of the rocket's blast.
@@ -1589,6 +1635,19 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
             steerNode = from;
             target    = fn->pos;
             dist      = fromDist;
+            // A warp that fires as we fall into its sector (E1L1's roof vent):
+            // the start node is at the edge, so from there walk on into it.
+            if (wp->linkType == NL_TELEPORT && (unsigned)wp->linkSect < (unsigned)numsectors && fn->sect != wp->linkSect
+                && (fromDist < 128 || p->cursectnum == wp->linkSect))
+            {
+                int32_t const in = Path_NearestNodeIn(wp->linkSect, fn->pos.x, fn->pos.y);
+                if (in >= 0)
+                {
+                    steerNode = in;
+                    target    = g_nav.nodes[in].pos;
+                    dist      = Path_Dist2D(target.x - p->pos.x, target.y - p->pos.y);
+                }
+            }
             if ((unsigned)wp->linkSect < (unsigned)numsectors)
             {
                 if (wp->linkType == NL_SURFACE)
@@ -1610,10 +1669,14 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
         bp->progressDist = dist + warpGap;
     }
     else if (lastWaypoint && gameTick - bp->progressTick > REALGAMETICSPERSEC / 2
-             && Path_Dist2D(g_nav.nodes[wp->node].pos.x - p->pos.x, g_nav.nodes[wp->node].pos.y - p->pos.y) < 96)
+             && (Path_Dist2D(g_nav.nodes[wp->node].pos.x - p->pos.x, g_nav.nodes[wp->node].pos.y - p->pos.y) < 96
+                 || (!bp->partial && goalDist < PLAYER_WALLDIST + 32)))
     {
         // At the closest node but the goal point itself is out of reach
-        // (item on a crate, behind a fence...): as close as we can get.
+        // (item on a crate, behind a fence...): as close as we can get. An
+        // item lying nearer a wall than a player can stand (E2L5's shotgun,
+        // 128 from one) stops us up to a wall distance short of it, which can
+        // be well away from its node.
         out->arrived = 1;
         bp->goalsReached++, Path_TripDone(bp);
         bp->valid = 0;
@@ -1918,6 +1981,8 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
                 break;
             }
         case NL_TELEPORT:
+            if (p->cursectnum == wp->linkSect && !p->on_ground)
+                bp->progressTick = gameTick;  // Falling to the warp.
             if ((wp->linkFlags & NLF_PRESSJUMP) && p->cursectnum == wp->linkSect && p->on_ground)
                 bp->jumpHold = 10;
             if ((wp->linkFlags & NLF_PRESSCROUCH) && p->cursectnum == wp->linkSect)
@@ -2019,6 +2084,40 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
             out->bits |= BIT(SK_OPEN);
             bp->useCooldown = 12;
         }
+    }
+
+    // Stalled against a fan: stop and shoot it until it breaks. If a few
+    // seconds don't do it, leave fans alone for a while (the stuck logic then
+    // takes over).
+    if (bp->fanUntil)
+    {
+        auto const fan = &sprite[bp->fanSprite];
+        if (fan->statnum == MAXSTATUS || fan->picnum != FANSPRITE || !(fan->cstat & CSTAT_SPRITE_BLOCK))
+            bp->fanUntil = 0;  // Broken.
+        else if (gameTick >= bp->fanUntil)
+            bp->fanUntil = 0, bp->fanRestUntil = gameTick + 10 * REALGAMETICSPERSEC;
+    }
+    if (!bp->fanUntil && gameTick >= bp->fanRestUntil && gameTick - bp->progressTick > REALGAMETICSPERSEC / 4)
+    {
+        int32_t const fan = Path_BlockingFan(playerNum, &target);
+        if (fan >= 0)
+        {
+            bp->fanSprite = (int16_t)fan;
+            bp->fanUntil  = gameTick + 4 * REALGAMETICSPERSEC;
+            if (bot_debug)
+                OSD_Printf("FAN p%d pos %d %d sect %d shoots fan %d at %d %d\n", playerNum, p->pos.x, p->pos.y, p->cursectnum, fan, sprite[fan].x, sprite[fan].y);
+        }
+    }
+    if (bp->fanUntil)
+    {
+        auto const fan = &sprite[bp->fanSprite];
+        out->fvel = out->svel = 0;
+        out->faceAngle        = getangle(fan->x - p->pos.x, fan->y - p->pos.y);
+        out->fire             = 1;
+        out->aimSprite        = bp->fanSprite;
+        out->aimZ             = Path_SpriteCentreZ(bp->fanSprite);
+        out->wantWeapon       = Path_FanWeapon(playerNum);
+        bp->progressTick      = gameTick;  // Busy, not stuck.
     }
 
     if (bp->useCooldown > 0)

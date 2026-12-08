@@ -81,6 +81,10 @@ typedef struct
     int16_t blastGiveUpSect;
     int32_t blastGiveUpUntil;
 
+    int16_t fanSprite;     // Fan in our way that we are shooting...
+    int32_t fanUntil;      // ...until this tick (none once it has passed)...
+    int32_t fanRestUntil;  // ...then leave fans alone until this tick.
+
     vec3_t  safePos;  // Last position where we stood on safe ground.
     int32_t safeTick;
 
