@@ -209,6 +209,7 @@ void BotNav_Free(void)
     DO_FREE_AND_NULL(g_nav.sectSecretArea);
     DO_FREE_AND_NULL(g_nav.sectBreakTag);
     DO_FREE_AND_NULL(g_nav.sectBreakOpen);
+    DO_FREE_AND_NULL(g_nav.sectBreakFloor);
     DO_FREE_AND_NULL(g_nav.breakTriggers);
     g_nav.numBreakTriggers = 0;
     DO_FREE_AND_NULL(g_nav.secretNodes);
@@ -528,6 +529,24 @@ int16_t BotNav_FieldWall(int16_t sect)
     return (g_nav.sectField && (unsigned)sect < (unsigned)numsectors) ? g_nav.sectField[sect] : -1;
 }
 
+// The heights a sector's explosive effectors (SE13) restore when set off
+// (actors.cpp, SE_13_EXPLOSIVE): one with ang 512 restores only the surface
+// it was nearer to (owner 1: the ceiling, owner 0: the floor), any other both.
+// A sector can have one of each (E2L6 110, E2L7 376, E3L8 49).
+static void Nav_BreakOpenHeights(int16_t s, int32_t *ceilz, int32_t *floorz)
+{
+    *ceilz  = sector[s].ceilingz;
+    *floorz = sector[s].floorz;
+    for (int32_t i = headspritesect[s]; i >= 0; i = nextspritesect[i])
+        if (sprite[i].statnum == STAT_EFFECTOR && sprite[i].lotag == SE_13_EXPLOSIVE)
+        {
+            if (sprite[i].ang != 512 || sprite[i].owner)
+                *ceilz = actor[i].t_data[0];
+            if (sprite[i].ang != 512 || !sprite[i].owner)
+                *floorz = actor[i].t_data[1];
+        }
+}
+
 static void Nav_OpenDoors(void)
 {
     Nav_OpenWallDoors();
@@ -542,15 +561,9 @@ static void Nav_OpenDoors(void)
 
         if (BotNav_IsBreakable(s))
         {
-            // Blown open: the heights the explosive effector restores.
-            for (int32_t i = headspritesect[s]; i >= 0; i = nextspritesect[i])
-                if (sprite[i].statnum == STAT_EFFECTOR && sprite[i].lotag == SE_13_EXPLOSIVE)
-                {
-                    Nav_SaveSector(s);
-                    sec->ceilingz = actor[i].t_data[0];
-                    sec->floorz   = actor[i].t_data[1];
-                    break;
-                }
+            // Blown open: the heights the explosive effectors restore.
+            Nav_SaveSector(s);
+            Nav_BreakOpenHeights(s, &sec->ceilingz, &sec->floorz);
             continue;
         }
 
@@ -1047,6 +1060,10 @@ static uint64_t navStatMoveTime, navStatJumpTime;
 
 static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouch, NavMoveInfo_t *info);
 static int32_t navSwimHigh;  // Swim sweeps hug the ceiling (second try).
+// Walk sweeps hold the eye 4 units under a low ceiling, as P_ProcessInput
+// does, and need only crouch headroom: upright into a crawl space.
+static int32_t navStoop;
+static int32_t navLastStoop;  // Nav_TryLink's link came from that sweep.
 
 // Sectors of ground teleporters (SE7 on the floor of a lotag 0 sector with a
 // partner): standing in one sends a player on (G_MoveTransports).
@@ -1254,7 +1271,11 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
             pos.z = max(a->ceilz, b->ceilz) + PMINHEIGHT + (2 << 8);
     }
     else
+    {
+        if (navStoop && !crouch)
+            pos.z = max(pos.z, a->ceilz + PMINHEIGHT);
         Nav_SweepStart(&pos, sect, (Nav_SectLotag(sect) == ST_1_ABOVE_WATER) ? (4L << 8) : PLAYER_STEP_HEIGHT);
+    }
 
     int32_t const dx = b->pos.x - a->pos.x, dy = b->pos.y - a->pos.y;
     int32_t const dist      = Nav_Dist2D(dx, dy);
@@ -1335,7 +1356,7 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
         if (navVerbose)
             OSD_Printf("    zrange ceil %d (hit %d) floor %d (hit %d) headroom %d\n", ceilZ, ceilHit, floorZ, floorHit, (floorZ - ceilZ) >> 8);
 
-        if (floorZ - ceilZ < (crouch ? NAV_HEADROOM_CROUCH : NAV_HEADROOM_STAND) && !swim)
+        if (floorZ - ceilZ < ((crouch || navStoop) ? NAV_HEADROOM_CROUCH : NAV_HEADROOM_STAND) && !swim)
         {
             info->fail     = NAVFAIL_HEADROOM;
             info->blockPos = pos;
@@ -1377,7 +1398,11 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
             info->hazard = 1;
 
         if (!swim)
+        {
             pos.z = floorZ - Nav_EyeOffset(sect, crouch);
+            if (navStoop && !crouch)
+                pos.z = max(pos.z, ceilZ + PMINHEIGHT);
+        }
     }
 
     // Must end on B's floor, not on some other layer.
@@ -1556,6 +1581,7 @@ static bool Nav_WarpFallOk(int32_t preDrop, int32_t arriveFeetZ, int32_t to, int
 static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
 {
     navCurFrom   = ai;
+    navLastStoop = 0;
     auto const a = &g_nav.nodes[ai];
     auto const b = &g_nav.nodes[bi];
 
@@ -1666,6 +1692,37 @@ static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
         return Nav_EmitLink(bi, NL_CROUCH, baseCost * 2 + hazardCost + ((info.doorSect >= 0) ? 15 * NAV_COST_SCALE : 0), &info, 0);
     }
 
+    // Upright into a crawl space. P_ProcessInput holds the eye 4 units under
+    // a low ceiling, so a player who does not crouch steps up into one, while
+    // a crouched eye (18 above the floor) clips on any step over a unit: the
+    // walk sweep wanted standing headroom and the crouch sweep failed on the
+    // step (E2L4's secret room, E4L3 211 -> 207, raised floor lips).
+    if (!simFail && walkInfo.fail == NAVFAIL_HEADROOM && rise <= PLAYER_STEP_HEIGHT && !((a->flags | b->flags) & (NNF_UNDERWATER | NNF_WATER)))
+    {
+        NavMoveInfo_t sinfo;
+        navStoop      = 1;
+        bool const ok = Nav_TestMove(a, b, false, &sinfo);
+        navStoop      = 0;
+        if (ok && sinfo.maxDrop <= NAV_DROP_MIN)
+        {
+            if (sinfo.doorSect < 0 && (b->flags & NNF_DOOR))
+                sinfo.doorSect = b->sect;
+            if (sinfo.doorSect < 0 && (a->flags & NNF_DOOR))
+                sinfo.doorSect = a->sect;
+            if (sinfo.breakSect < 0 && BotNav_IsBreakable(b->sect))
+                sinfo.breakSect = b->sect;
+            if (sinfo.breakSect < 0 && BotNav_IsBreakable(a->sect))
+                sinfo.breakSect = a->sect;
+            if (BotNav_IsLift(b->sect))
+                sinfo.liftSect = b->sect;
+            else if (BotNav_IsLift(a->sect))
+                sinfo.liftSect = a->sect;
+            *outInfo     = sinfo;
+            navLastStoop = 1;
+            return Nav_EmitLink(bi, NL_WALK, baseCost + hazardCost + ((sinfo.doorSect >= 0) ? 15 * NAV_COST_SCALE : 0), &sinfo, 0);
+        }
+    }
+
     // A jump can only help if what stopped us is a step (a passable red wall
     // whose floor is within jump reach), a sprite to hop onto or over, or (in
     // the joining pass) a low opening: a window or vent, which in the air the
@@ -1729,7 +1786,8 @@ static void Nav_TryPair(int32_t ai, int32_t bi)
     NavMoveInfo_t info;
     NavLink_t    *ab = Nav_TryLink(ai, bi, &info);
 
-    if (ab && (ab->type == NL_WALK || ab->type == NL_SWIM) && info.maxDrop < (16 << 8) && klabs(a->pos.z - b->pos.z) < (16 << 8)
+    // Not an upright link into a crawl space: out of one is a different test.
+    if (ab && !navLastStoop && (ab->type == NL_WALK || ab->type == NL_SWIM) && info.maxDrop < (16 << 8) && klabs(a->pos.z - b->pos.z) < (16 << 8)
         && ((a->flags ^ b->flags) & (NNF_WATER | NNF_UNDERWATER)) == 0)
     {
         NavLink_t const copy = *ab;
@@ -3428,14 +3486,19 @@ void BotNav_UpdateFrames(void)
 
 static void Nav_MarkBreakables(void)
 {
-    g_nav.sectBreakTag  = (int16_t *)Xcalloc(numsectors, sizeof(int16_t));
-    g_nav.sectBreakOpen = (int32_t *)Xcalloc(numsectors, sizeof(int32_t));
+    g_nav.sectBreakTag   = (int16_t *)Xcalloc(numsectors, sizeof(int16_t));
+    g_nav.sectBreakOpen  = (int32_t *)Xcalloc(numsectors, sizeof(int32_t));
+    g_nav.sectBreakFloor = (int32_t *)Xcalloc(numsectors, sizeof(int32_t));
     for (int32_t i = headspritestat[STAT_EFFECTOR]; i >= 0; i = nextspritestat[i])
         if (sprite[i].lotag == SE_13_EXPLOSIVE && sprite[i].hitag > 0 && (unsigned)sprite[i].sectnum < (unsigned)numsectors
             && actor[i].t_data[2] == 0)
         {
-            g_nav.sectBreakTag[sprite[i].sectnum]  = sprite[i].hitag + 1;
-            g_nav.sectBreakOpen[sprite[i].sectnum] = actor[i].t_data[1] - actor[i].t_data[0];
+            int16_t const s = sprite[i].sectnum;
+            int32_t       ceilz, floorz;
+            Nav_BreakOpenHeights(s, &ceilz, &floorz);
+            g_nav.sectBreakTag[s]   = sprite[i].hitag + 1;
+            g_nav.sectBreakOpen[s]  = floorz - ceilz;
+            g_nav.sectBreakFloor[s] = floorz;
         }
 }
 
@@ -3474,9 +3537,16 @@ int32_t BotNav_BreakHitag(int16_t sect)
 
 bool BotNav_BreakShut(int16_t sect)
 {
+    if (!BotNav_IsBreakable(sect))
+        return false;
     // Shut while much lower than its blown-open height (which can itself be
-    // a crawlspace under standing height).
-    if (!BotNav_IsBreakable(sect) || sector[sect].floorz - sector[sect].ceilingz >= min(44 << 8, g_nav.sectBreakOpen[sect] / 2))
+    // a crawlspace under standing height), or while its floor is more than a
+    // step off the blown-open floor the graph was built on: a raised floor of
+    // rubble, where the nodes are at the wrong height (E1L3 176: 24 units,
+    // E2L6 205: 88 units).
+    bool const sealed = sector[sect].floorz - sector[sect].ceilingz < min(44 << 8, g_nav.sectBreakOpen[sect] / 2);
+    bool const raised = klabs(sector[sect].floorz - g_nav.sectBreakFloor[sect]) > PLAYER_STEP_HEIGHT;
+    if (!sealed && !raised)
         return false;
     // Already set off (opening): not shut any more.
     for (int32_t i = headspritesect[sect]; i >= 0; i = nextspritesect[i])
@@ -4045,15 +4115,18 @@ static void Nav_PairReason(int32_t ai, int32_t bi, char *out, int32_t outSize, b
         }
     }
 
-    NavMoveInfo_t info, cinfo;
+    NavMoveInfo_t info, cinfo, sinfo;
     bool const    stand  = Nav_TestMoveInner(a, b, false, &info);
     bool const    crouch = Nav_TestMoveInner(a, b, true, &cinfo);
+    navStoop             = 1;
+    bool const stoop     = Nav_TestMoveInner(a, b, false, &sinfo);
+    navStoop             = 0;
     int32_t const jump   = withJump ? Nav_TestJump(a, b) : 0;
 
-    if (stand || crouch)
+    if (stand || crouch || stoop)
     {
         // As Nav_TryLink judges it: a walk, a survivable drop, or a lethal one.
-        NavMoveInfo_t const *ok = stand ? &info : &cinfo;
+        NavMoveInfo_t const *ok = stand ? &info : crouch ? &cinfo : &sinfo;
         if (ok->maxDrop > NAV_DROP_MIN)
         {
             int32_t ticks, damage;
@@ -4063,7 +4136,7 @@ static void Nav_PairReason(int32_t ai, int32_t bi, char *out, int32_t outSize, b
             Bsnprintf(out, outSize, "%s:%d rise:%d dmg:%d jump:%d", damage >= BOTSIM_DEATH_DAMAGE ? "lethal-drop" : "drop-ok", ok->maxDrop >> 8, rise, damage, jump);
         }
         else
-            Bsnprintf(out, outSize, "%s rise:%d jump:%d", (rise * 256 > NAV_MAX_JUMP_UP) ? "walk-ok-high" : "walk-ok", rise, jump);
+            Bsnprintf(out, outSize, "%s%s rise:%d jump:%d", (rise * 256 > NAV_MAX_JUMP_UP) ? "walk-ok-high" : "walk-ok", (!stand && !crouch) ? "-upright" : "", rise, jump);
         return;
     }
 
@@ -4106,7 +4179,7 @@ static void Nav_PairReason(int32_t ai, int32_t bi, char *out, int32_t outSize, b
             break;
         }
     }
-    Bsnprintf(out, outSize, "%s%s rise:%d crouch:%d jump:%d", why, extra, rise, cinfo.fail, jump);
+    Bsnprintf(out, outSize, "%s%s rise:%d crouch:%d upright:%d jump:%d", why, extra, rise, cinfo.fail, sinfo.fail, jump);
 }
 
 // Offline report (bot_split_report): for every graph component outside the

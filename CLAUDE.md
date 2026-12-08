@@ -106,6 +106,7 @@ SEEDS="1 2" JOBS=4 tools/bottest/logsweep.sh 9000 8    # one sweep per bot_seed 
 python3 -I tools/bottest/summarize.py tools/bottest/logs-s1 tools/bottest/logs-s2  # per-seed headline numbers, mean, spread
 python3 -I tools/bottest/compare.py OLD-s1,OLD-s2 NEW-s1,NEW-s2 [--count REGEX] [--pairs]  # before/after: deltas, maps, stuck causes, stranded bots
 python3 -I tools/bottest/stuckreport.py tools/bottest/logs --examples 5   # classify STUCK events
+python3 -I tools/bottest/stucklinks.py NAVDIR LOGDIR... [--maps E1L3] [--examples 5]  # STUCK events by link type and crouch nodes (NAVDIR: DUMP=1 dumps)
 python3 -I tools/bottest/mapinfo.py $DUKE3D_GRP E1L1 sect 12 34          # sector tags, SEs, activators from the GRP
 python3 -I tools/bottest/navquery.py navdump.txt sect 201 | comp 51 | node 123 | split | png 201 out.png  # graph around a spot / how a map falls apart
 python3 -I tools/bottest/navquery.py old.nav diff new.nav   # two builds of one map: sectors that left/joined the main part, link changes

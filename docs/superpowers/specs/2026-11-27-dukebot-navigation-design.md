@@ -744,9 +744,9 @@ Stuck events by cause: final approach 256 → 176, crouch links 344 → 287, tel
 Determinism: `determinism.sh` identical on E1L1, E1L2, E2L5 and E4L2 (seed 1, 4,000 ticks, 8 bots).
 
 **Open questions and next steps.**
-- **Walking upright into a crawl space.** P_ProcessInput only holds the eye 4 units under a low ceiling, so a player who does not crouch steps up into a crawl space (up to about 20 units, if its ceiling is 44 or more above their floor), while a crouched player can't climb any step over a unit. The walk sweep asks for 44 units of headroom, so these links are missing: E2L4's secret room (409), E4L3 211 → 207, and the edge nodes above. A walk sweep that holds the eye under the ceiling, as the engine does, tried when walking and crouching both fail, would add them.
+- ~~**Walking upright into a crawl space.**~~ Done: see "Crawl spaces and rubble floors" below.
 - **E2L4's pit:** why bots walk off the damage-floor walk links near (−13000, 1000).
-- **E1L3:** a SEENINE on an SE13 floor breakable that is passable while intact (the graph is built in the open state).
+- ~~**E1L3:** a SEENINE on an SE13 floor breakable that is passable while intact (the graph is built in the open state).~~ Done: see "Crawl spaces and rubble floors" below.
 
 ### Teleporter pads (2026-12-08)
 
@@ -778,3 +778,35 @@ Determinism: `determinism.sh` identical on E1L1, E2L4, E4L2, E4L10 and E2L1 (see
 - **E2L8's secret room 726** is sealed by two breakable walls (727, 728) set off by one crack (sprite 11) in sector 155; the C-9 charges inside are the hidden kind that only the crack sets off. A bot in the room gave up on one wall (nowhere to shoot from), planned through the other, gave up on that and forgot the first, every tick, each time running a cost field: 1,342 plans and 1.1 ms a think. **Fixed:** a bot now remembers up to 4 given-up walls (`BOTPATH_BLASTGIVEUPS`). In the same match it makes 168 plans at 0.16 ms a think. It is still trapped: the room chain (730, 729, 723, 726) is entered by a jump up from sector 156, a sprite (594) stops the walk back, and the graph counts the sealed walls as exits, so the region is not a trap node region and A\* plans into it. A break link should count as an exit only if a trigger can be shot from that side.
 - **E2L5's stretch bridge** (sector 9, ST27/SE20): a bot standing on the extended bridge finds no start node (`Path_BotNode` −1) and fails 524 plans in about 40 seconds.
 
+### Crawl spaces and rubble floors (2026-12-08)
+
+**Fixed.**
+- **Walking upright into a crawl space.** P_ProcessInput holds the eye 4 units under a low ceiling (player.cpp), so a player who doesn't crouch steps up into a crawl space as long as the step is at most 20 units, while a crouched eye can't climb any step over a unit (clipmove's red-wall test against `flordist`). The walk sweep asked for 44 units of headroom and the crouch sweep can't climb, so these links were missing. `Nav_TryLink` now tries a third sweep when walking fails for headroom and crouching fails too: the eye is held at `max(floor − eye height, ceiling + PMINHEIGHT)` on every step, as the engine does (`navStoop`). It makes a one-way walk link (the way back is tested on its own). The split report prints `walk-ok-upright` for these pairs.
+- **Breakables with a raised floor.** The graph is built with every SE13 blown open, but with ang 512 an SE13 moves only the surface nearer its sprite, and many maps raise the floor part-way instead of sealing the sector: E1L3 176/177 by 24 units, E2L6 205 by 88, E4L11 209–217 by 12–72, E1L6's pit floors by up to 660. `BotNav_BreakShut` called a sector shut only when floor and ceiling nearly met, so bots planned along links at the blown-open height and stood on the rubble above the node (E1L3: 25–35 stuck events a match in 176/177). A breakable now also counts as shut while its floor is more than a step (`PLAYER_STEP_HEIGHT`) off the blown-open floor (`g_nav.sectBreakFloor`). A\* plans through it only if the bot can set it off, and the follower shoots it open first. `Nav_BreakOpenHeights` restores each SE13's own surface as actors.cpp does (owner 1: ceiling, owner 0: floor, other angles: both), so sectors with two (E2L6 110, E2L7 376, E3L8 49) open fully in the build. Before, both heights came from the first SE13 found.
+
+**Reachability:** the main components gain 3,747 nodes (938,351 → 942,098 of 1,200,552) and no map loses any: E3L4 +1,109, E1L5 +1,000, E2L6 +434, E3L11 +316, E4L9 +289, E3L5 +159, E2L4 +112, E2L8 +99. Former trap regions joined: E3L4 100/102, E3L11 100, E2L6 258.
+
+**Results, 2 seeds, all 41 maps, against the teleporter pad commit:**
+
+| | Before | After |
+|---|---|---|
+| Stuck events per bot-minute | 2.52 | 2.37 |
+| Stuck seconds per bot-minute | 11.52 | 11.18 |
+| Stranded seconds per bot-minute | 5.46 | 4.98 |
+| Failed plans, same component | 1,399 | 1,190 |
+| Stuck, crouch links | 293 | 258 |
+| Stuck, final approach | 174 | 144 |
+| Stuck in rubble sectors (E1L3, E2L6, E3L11, E4L11) | 103 | 5 |
+| Trips done | 5,982 | 5,424 |
+| Fall deaths | 28 | 38 |
+
+The crawl-space links alone (without the rubble fix) sent more paths over rubble: stuck events in those sectors went from 103 to 178 (E1L3 60 → 92, E2L6 13 → 42), and the rubble fix takes them to 5. Trips done is driven by a few bots that loop on short item trips (one E2L2 bot made 328 of the map's 716 in the old build); with the crawl-space links E2L2 and E1L2 lose 429 and 372, and the matches are otherwise similar. Fall deaths are E2L4's pit again (+5). The worst think time rose (202 → 274 µs) only because another run shared the CPU: the matches with the highest think times are move-for-move the same as in the crawl-space-only sweep.
+
+`tools/bottest/stucklinks.py NAVDIR LOGDIR...` ties STUCK events to the link type and to crouch nodes, using `DUMP=1` dumps: walk links at crouch nodes went from 29 to 62 stuck events with the crawl-space links, 27 of them at one node over E2L6's rubble.
+
+Determinism: `determinism.sh` identical on E1L1, E2L4, E4L2, E1L3 and E2L6 (seed 1, 4,000 ticks, 8 bots).
+
+**Found on the way.**
+- **E4L9 sector 110:** nodes on top of trash cans (CANWITHSOMETHING2), which bots shoot to pieces. With `bot_goto 110` all bots aimed at can tops that were gone; in normal play none got stuck there. Nodes on destructible sprites stay in the graph after the sprite is gone.
+- **E3L10's overlapping sectors.** Sector 94's floor lies over 55's, and 77's over 127's. The sampler filed the nodes there under 55 and 127, so a bot that `updatesector` puts in 94 searches 94 and its wall neighbours, finds no start node within 1,024 units and fails every plan without a PLANFAIL line: up to 2,529 failed plans and 215 stuck seconds for one bot, several bots in every match. Next fix.
+- **E3L7's swing door (62/63)** is a thick panel: a 64-unit rim (62) around an inner floor (63), turning 90° about its corner. A bot rode it as it opened and stood inside the rim for the rest of the match (2,369 failed plans, 212 stuck seconds in seed 2; the same in the old build's seed 1). Use from inside reaches the door only through 62, and SE11 pauses while a player is near any of its walls, so the way out needs a test.

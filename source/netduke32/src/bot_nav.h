@@ -170,6 +170,7 @@ typedef struct
     uint8_t     *sectSecretArea;    // Per sector: a secret sector (lotag 32767 at map load) or next to one.
     int16_t     *sectBreakTag;      // Per sector: hitag + 1 of its breakable-wall effector (SE13), or 0.
     int32_t     *sectBreakOpen;     // Per breakable sector: floor-ceiling gap once blown open.
+    int32_t     *sectBreakFloor;    // Per breakable sector: floor height once blown open (the graph is built there).
     NavBreakTrigger_t *breakTriggers;
     int32_t      numBreakTriggers;
     int32_t     *secretNodes;       // A target node for each secret on the main component.
