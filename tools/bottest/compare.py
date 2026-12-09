@@ -13,6 +13,8 @@ Options:
                     is one of the pairs a log line names (default REGEX:
                     'bridged sectors (\\d+)-(\\d+)'); shows whether new links get
                     bots stuck
+  --only MAPS       compare only these maps (comma-separated, e.g. E2L6,E4L4),
+                    say a one-map run against a full sweep
   --stranded N      top N stranded spots (PLANFAIL with start and goal in
                     different components), by map and sector (default 8)
 
@@ -123,6 +125,24 @@ def pair_stuck(dirs, rx):
     return total / n, onpair / n, {k: v / n for k, v in per.items()}
 
 
+def only_maps(dirs, names):
+    """Folders holding only these maps' files (symlinks in a temporary folder)."""
+    import atexit
+    import shutil
+    import tempfile
+
+    keep = {n.strip().upper() for n in names.split(",") if n.strip()}
+    out = []
+    for d in dirs:
+        t = tempfile.mkdtemp(prefix="compare-only-")
+        atexit.register(shutil.rmtree, t, True)
+        for f in sorted(pathlib.Path(d).iterdir()):
+            if f.name.split(".")[0].upper() in keep:
+                os.symlink(f.resolve(), os.path.join(t, f.name))
+        out.append(t)
+    return out
+
+
 def main():
     args = sys.argv[1:]
     opts = {}
@@ -130,7 +150,7 @@ def main():
     i = 0
     while i < len(args):
         a = args[i]
-        if a in ("--maps", "--count", "--stranded"):
+        if a in ("--maps", "--count", "--stranded", "--only"):
             opts[a] = args[i + 1]
             i += 2
         elif a == "--pairs":
@@ -147,6 +167,8 @@ def main():
         print(__doc__)
         sys.exit(1)
     A, B = (p.split(",") for p in pos)
+    if "--only" in opts:
+        A, B = only_maps(A, opts["--only"]), only_maps(B, opts["--only"])
     nmaps = int(opts.get("--maps", 6))
 
     ta = [summ.totals([summ.map_row(r) for r in summ.load(d)]) for d in A]

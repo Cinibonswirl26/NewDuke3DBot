@@ -59,7 +59,10 @@ with `mapinfo.py`.
    For a puzzle (a switch combination, an odd lift, a touchplate), ask the user one
    concrete question (map, sector, what the bots do). They know the maps well.
 6. **Fix and check.** A fix that is general is better than a per-map one. Check it with
-   the same probes, then on all maps:
+   the same probes, then on the map itself against the last commit, four seeds at once
+   (one map's numbers swing a lot between seeds):
+   `OUT=<scratch>/m tools/bottest/mapab.sh HEAD <ticks> 8 <MAP> -- --count '<regex>'`
+   (with the fix uncommitted, HEAD is the old build). Then on all maps:
    `SEEDS="1 2" JOBS=4 tools/bottest/logsweep.sh 9000 8`, and compare with
    `python3 -I tools/bottest/compare.py <old>-s1,<old>-s2 <new>-s1,<new>-s2 --count '<a regex for this spot>'`.
    Bot code changes need `tools/bottest/determinism.sh` and the determinism-reviewer

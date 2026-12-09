@@ -25,8 +25,12 @@ done
 rundir="${BOTRUN_DIR:-$repo/botrun}"
 mkdir -p "$rundir"
 
-cp -f "$repo/netduke32" "$rundir/netduke32"
-cp -f "$repo/eduke32.dat" "$rundir/eduke32.dat"
+# NETDUKE32_BIN: run another build (basebuild.sh), with the eduke32.dat beside it.
+bin="${NETDUKE32_BIN:-$repo/netduke32}"
+dat="$(dirname "$bin")/eduke32.dat"
+[[ -f "$dat" ]] || dat="$repo/eduke32.dat"
+cp -f "$bin" "$rundir/netduke32"
+cp -f "$dat" "$rundir/eduke32.dat"
 ln -sf "$(realpath "$DUKE3D_GRP")" "$rundir/DUKE3D.GRP"
 
 # A config file must exist or the GTK setup window blocks startup.

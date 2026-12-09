@@ -12,7 +12,9 @@
 #      splits.py and navquery.py), SPLITS=1 (keep each map's
 #      bot_split_report as $LOGOUT/<map>.split, for borders.py), AB=1 or 2 (bot_ab: 1 =
 #      odd-numbered bots fight with the baseline combat code, 2 = all do; summarize.py
-#      reports the current code's share of kills and damage).
+#      reports the current code's share of kills and damage), NETDUKE32_BIN (run
+#      another build, see basebuild.sh), RUN_TAG (prefix for the run folders, so
+#      two sweeps of the same map can run at once; mapab.sh sets it).
 # Output: $LOGOUT/<map>.log and $LOGOUT/<map>.json.
 set -euo pipefail
 
@@ -45,7 +47,7 @@ run_map() {
     local name="$1" v l dir
     v="${name:1:1}"
     l="${name#E?L}"
-    dir="$repo/botrun-par/$name"
+    dir="$repo/botrun-par/${RUN_TAG:-}$name"
     rm -rf "$dir"
     mkdir -p "$dir"
     {
