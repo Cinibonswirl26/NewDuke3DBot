@@ -1296,6 +1296,47 @@ Walk links fell by 5,956 and jump links rose by 990 on seed 1's maps. Jump stuck
 
 `determinism.sh` identical on E1L1, E2L4, E4L2, E2L7, E2L11 and E3L4; the determinism-reviewer found no hazards.
 
+### Props, items out of reach, a breakable that hid a door, and locked doors whose own walls are the switches (2026-12-09)
+
+- **Props.** `clipmove` keeps a player out of a blocking face sprite's square (half-size clipdist × 4 + walldist) while the eye is in the sprite's height band, widened by the step height under it. It stops only crossings into the square: from inside, a walk out passes. Nodes were sampled inside such squares, and `Nav_TryPair` copied each walk out back in without testing it, so bots walked into pods, chairs and hydrants and pushed against them. The build now lists the solid props once (blocking face sprites that are not players or monsters, `Nav_ListProps`) and samples no node whose eye would stand inside one (`Nav_InsideProp`). E2L4's pod 714: STUCK lines in sector 364, 42 → 0 (2 seeds).
+- **Items out of reach above.** A player takes an item within RETRIEVEDISTANCE (844) in `A_FindPlayer`'s measure, |dx| + |dy| + |eye z − item z + 28 units| / 16. An item more than about 55 units over a standing player's floor is out of reach. `BotNav_ItemNode` gives the item's node only when its floor is within that height. Bots no longer stand under E4L6's RPG ammo, on a shelf 132 units over sector 39. Item reach fell from 84.1 % to 83.3 %: items like that one now count as unreachable.
+- **Items on moving floors.** An SE31 carries the sprites in its sector with its floor. The build stands one-shot rooms at their final heights and two-state doors open, so the reach count and the nav dump now place an item where its floor stands in the graph (`Nav_ItemArrivedPos`). Without this, the height rule dropped E2L10 from 60 to 36 reachable items (ammo on floors that move 48 to 570 units, also E2L3 71 and E1L5 112 and 114). At run time a bot sees the item where it is.
+- **A breakable that hid a door.** A link records one door. When it started inside a breakable sector, the breakable took the link, although the bot already stands in it and a breakable you stand in is open. E3L2: links from blown-open room 117 through locked swing door 118 never saw the door shut. Now a breakable the link starts in yields to a door on the way out. E3L2's stuck events fell by 1.6 per bot-minute and its pickups rose by 76 (2 seeds).
+- **Dip switches behind a can.** E3L6's dip switches 172 and 177 sit low on the wall behind a blocking can (CANWITHSOMETHING), whose clip box covers the floor in front of them. Their stand nodes are on the can's top, 37 units up, and a crouched bot's lowest Use probe meets the switch's top from there. The path code decided whether to crouch from the sector's floor under the can, found the switch in reach standing, and pressed upright over it until the detour timed out. It now decides from the floor the bot stands on (`actor[].floorz`, a sprite's top included).
+- **Locked doors whose own walls are the switches.** A locked sector holds an ACTIVATORLOCKED (the lock's lotag) and may hold a plain ACTIVATOR too. The build took the first activator's closest switch as the door's switch. P_CheckSectors does nothing when Use's probe meets a locked sector, and a door-tile wall between a room and the locked door meets it beyond the wall. E3L6's doors 120-125 open from their own door-tile walls (lotag 3445), which work only once a switch with the lock's lotag (6166) has freed all five. E1L3's split doors 20-22 are the same (37 and 38). The build now skips, for a plain activator, wall switches into a locked sector. The detour goes to the lock's switch, and the bot then opens the freed door with Use as any other.
+- **Tried, not kept:** looking further away for a sprite switch's stand node when no node nearby lets Use reach it. 17 switches on 5 maps got a node from which Use or a shot was checked to work, but about 30 sprite switches on 9 maps lost their stand node, among them the switches of E4L8's, E4L10's and E4L11's remote doors.
+- **Logs.** `STUCKW` lines now come for door seconds too, and `stuckwhy.py --door` groups them by detour.
+
+All 41 maps, 2 seeds, against the build before (ddc3060), without the last two fixes:
+
+| metric | before | after |
+|---|---|---|
+| stuck s /bot-min | 5.22 | 5.21 |
+| of which path | 2.46 | 2.36 |
+| of which door | 0.24 | 0.31 |
+| stuck events /bot-min | 1.20 | 1.13 |
+| repaths /bot-min | 2.69 | 2.37 |
+| stranded s /bot-min | 2.08 | 1.99 |
+| items picked | 13,060 | 13,184 |
+| goals failed | 265 | 257 |
+| kills /bot-min | 5.05 | 4.99 |
+| item reach % | 84.1 | 83.3 |
+
+Door seconds rose on E3L6, from the two puzzles above, which more bots met by chance. The last two fixes, E3L6 and E1L3, 4 seeds each:
+
+| metric | before | after |
+|---|---|---|
+| stuck s /bot-min | 9.66 | 5.67 |
+| of which door | 2.84 | 0.05 |
+| of which fight | 2.37 | 1.14 |
+| of which path | 3.88 | 3.87 |
+| items picked | 486 | 530 |
+| kills /bot-min | 3.70 | 3.75 |
+
+A bot waiting at those switches with an enemy in sight counted as fighting, so fight seconds fell too.
+
+`determinism.sh` identical on E1L1, E2L4, E4L2, E3L6, E1L3 and E3L2; the determinism-reviewer found no hazards.
+
 ### The browser build: watch the bots or play them (2026-12-09)
 
 The game and the bots build to WebAssembly with Emscripten (`tools/web/build.sh`), and `platform/web/index.html` is a page that runs them. It is published as a private artifact, "Bot Arena". The page carries no game data. The player picks the shareware's `emulator.zip` (archive.org item `3dduke13SW`, unzipped in the browser) or a full `DUKE3D.GRP`, which also opens episodes 2-4. The page keeps the file in IndexedDB. The artifact viewer's security policy (`connect-src 'self'`) stops a page fetching from other sites, and archive.org sends no CORS headers, so the page cannot download the shareware itself.

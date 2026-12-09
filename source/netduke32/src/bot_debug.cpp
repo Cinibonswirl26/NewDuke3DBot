@@ -851,10 +851,11 @@ static void BotDebug_UpdateMetrics(void)
                 {
                     int const why = BotDebug_StuckWhy(i, botAI[i].statSeeTicks - m->windowSee);
                     m->stuckBy[why]++;
-                    if (bot_debug && why >= STUCKBY_NOPLAN)
+                    if (bot_debug && (why >= STUCKBY_NOPLAN || why == STUCKBY_DOOR))
                     {
                         // A dumb stuck second: what the bot was after and why it
                         // had no plan or got nowhere (tools/bottest/stuckwhy.py).
+                        // Door seconds too, for stuckwhy.py --door.
                         auto const bp = &botPaths[i];
                         auto const ai = &botAI[i];
                         // What holds the bot up: a sprite (its number), or -1.

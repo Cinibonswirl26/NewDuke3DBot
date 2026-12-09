@@ -1229,6 +1229,46 @@ static bool Nav_OverlapsNode(int16_t s, NavNode_t const *b)
     return s != b->sect && !Nav_SectorsTouch(s, b->sect) && inside(b->pos.x, b->pos.y, s) == 1;
 }
 
+// Solid props (pods, chairs, hydrants, vases, door shocks): blocking face
+// sprites, listed once the players and fans are hidden for the build.
+static int16_t navPropSprite[MAXSPRITES];
+static int32_t navNumProps;
+
+static void Nav_ListProps(void)
+{
+    navNumProps = 0;
+    for (int32_t i = 0; i < MAXSPRITES; i++)
+    {
+        auto const s = &sprite[i];
+        if (s->statnum == MAXSTATUS || (s->cstat & (CSTAT_SPRITE_BLOCK | CSTAT_SPRITE_ALIGNMENT_MASK)) != CSTAT_SPRITE_BLOCK || s->picnum == APLAYER
+            || A_CheckEnemySprite(s))
+            continue;
+        navPropSprite[navNumProps++] = (int16_t)i;
+    }
+}
+
+// Would a player with the eye at eyeZ at (x, y) stand inside a prop's clip box?
+// clipmove (clip.cpp) keeps players out of the square of half-size clipdist*4
+// + walldist around a face sprite whose height band, widened by the step
+// height under it, holds the eye, but stops only crossings: from inside, a
+// walk out passes, so its copied walk back in (Nav_TryPair) was a link no one
+// could take (E2L4: nodes beside pod 714, which bots pushed against).
+static bool Nav_InsideProp(int32_t x, int32_t y, int32_t eyeZ, int32_t flordist)
+{
+    for (int32_t k = 0; k < navNumProps; k++)
+    {
+        auto const    s    = &sprite[navPropSprite[k]];
+        int32_t const half = (s->clipdist << 2) + PLAYER_WALLDIST;
+        if (klabs(x - s->x) >= half || klabs(y - s->y) >= half)
+            continue;
+        int32_t       height;
+        int32_t const bottom = s->z + spriteheightofs(navPropSprite[k], &height, 1);
+        if (eyeZ > bottom - height - flordist && eyeZ < bottom + PMINHEIGHT)
+            return true;
+    }
+    return false;
+}
+
 static void Nav_TryAddNode(int32_t x, int32_t y, int16_t sect, uint16_t flags)
 {
     vec3_t  pos  = { x, y, getflorzofslope(sect, x, y) - Nav_EyeOffset(sect, false) };
@@ -1254,6 +1294,10 @@ static void Nav_TryAddNode(int32_t x, int32_t y, int16_t sect, uint16_t flags)
     if (headroom < NAV_HEADROOM_CROUCH)
         return;
 
+    bool const crouch = headroom < NAV_HEADROOM_STAND && lotag != ST_2_UNDERWATER;
+    if (Nav_InsideProp(pos.x, pos.y, floorZ - Nav_EyeOffset(sect, crouch), lotag == ST_1_ABOVE_WATER ? (4 << 8) : PLAYER_STEP_HEIGHT))
+        return;
+
     // Dedupe against nodes already placed nearby on the same floor, in this
     // sector or one it opens into. Not across sectors that only overlap
     // (E3L10: 94 lies over 55 at the same height): they are different places,
@@ -1277,7 +1321,7 @@ static void Nav_TryAddNode(int32_t x, int32_t y, int16_t sect, uint16_t flags)
     n->component = -1;
     n->spacing   = (flags & NNF_PORTAL) ? NAV_GRID : (uint16_t)navCurSpacing;
 
-    if (headroom < NAV_HEADROOM_STAND && lotag != ST_2_UNDERWATER)
+    if (crouch)
         n->flags |= NNF_CROUCH;
     if (lotag == ST_1_ABOVE_WATER)
         n->flags |= NNF_WATER;
@@ -2070,7 +2114,11 @@ static NavLink_t *Nav_EmitLink(int32_t to, int32_t type, int32_t costTicks4, Nav
     if (damage > 0 || info->hazard)
         l->flags |= NLF_DAMAGE;
 
-    if (info->breakSect >= 0)
+    // A breakable we start in is open: we stand in it. A door on the way out
+    // of it is what may be shut (E3L2: from blown-open room 117 through
+    // locked swing door 118, which took the breakable and was never seen shut).
+    int16_t const fromSect = g_nav.nodes[navCurFrom].sect;
+    if (info->breakSect >= 0 && !(info->breakSect == fromSect && info->doorSect >= 0 && info->doorSect != fromSect))
     {
         // Blown open, not opened: the door logic does not apply.
         l->flags |= NLF_BREAK;
@@ -3299,6 +3347,50 @@ int32_t BotNav_NearestNodeEx(vec3_t const *pos, int16_t sect, int32_t maxDist, b
     return BotNav_NearestNodesEx(pos, sect, maxDist, standing, excludeFlags, &best, 1) ? best : -1;
 }
 
+// The node from which a player gets an item lying at pos, or -1. Items are
+// taken within RETRIEVEDISTANCE (844, USER.CON) in A_FindPlayer's measure,
+// |dx| + |dy| + |eye z - item z + 28 units| / 16, so one more than about 55
+// units over a standing player's floor is out of reach (E4L6: RPG ammo on a
+// shelf 132 units over sector 39, which bots stood under for minutes). The
+// approach walks onto the item's spot, so only the height counts here, with
+// some room left for the last few steps. (A node at the item's height ranks
+// before one far below it, so the nearest node is the one to test.)
+#define NAV_RETRIEVE_DIST 844
+
+int32_t BotNav_ItemNode(vec3_t const *pos, int16_t sect)
+{
+    int32_t const node = BotNav_NearestNode(pos, sect, 384);
+    if (node < 0)
+        return -1;
+    auto const n = &g_nav.nodes[node];
+    if ((n->flags & NNF_UNDERWATER) || (klabs(n->pos.z - NAV_EYE_STAND - pos->z + (28 << 8)) >> 4) < NAV_RETRIEVE_DIST - 128)
+        return node;
+    return -1;
+}
+
+// Where an item lies in the graph's world: the build stands SE31/SE32 rooms at
+// their final heights (one-shot rooms) or open (two-state doors), and an SE31
+// carries the sprites in its sector with its floor (HandleSE31). E2L3 71,
+// E1L5 112 and 114, E2L10 7 and 10: ammo on floors that move 48 to 570 units
+// when a masterswitch or touchplate fires. For the reach count and the dump
+// only; at run time a bot sees the item where it is.
+static vec3_t Nav_ItemArrivedPos(spritetype const *spr)
+{
+    vec3_t        pos = spr->xyz;
+    int16_t const s   = spr->sectnum;
+    auto const    sec = &sector[s];
+    if (BotNav_IsOneShot(s))
+        pos.z += g_nav.sectOneShotZ[s * 2] - sec->floorz;
+    else if (BotNav_IsSEDoor(s) && sec->floorz - sec->ceilingz < NAV_HEADROOM_STAND + (8 << 8))
+    {
+        // Shut: built open, as Nav_OpenDoors opens it.
+        int32_t curF, curC, togF, togC;
+        if (Nav_MoverStates(s, &curF, &curC, &togF, &togC) && togF - togC > curF - curC)
+            pos.z += togF - sec->floorz;
+    }
+    return pos;
+}
+
 int32_t BotNav_NearestNodesEx(vec3_t const *pos, int16_t sect, int32_t maxDist, bool standing, uint16_t excludeFlags, int32_t *out, int32_t k)
 {
     if (!g_nav.built || (unsigned)sect >= (unsigned)numsectors || k <= 0)
@@ -3417,8 +3509,8 @@ static void Nav_ComputeReachStats(void)
             continue;
 
         g_nav.numItems++;
-        vec3_t        pos  = spr->xyz;
-        int32_t const node = BotNav_NearestNode(&pos, spr->sectnum, 384);
+        vec3_t        pos  = Nav_ItemArrivedPos(spr);
+        int32_t const node = BotNav_ItemNode(&pos, spr->sectnum);
         if (node >= 0 && reach[node])
             g_nav.numItemsReachable++;
         else if (bot_debug)
@@ -3895,10 +3987,16 @@ static void Nav_IndexPuzzles(void)
         int16_t const sect = sprite[a].sectnum;
         int32_t       best = -1, bestD = INT32_MAX;
 
-        // Closest switch with the same lotag.
+        // Closest switch with the same lotag. Not, for a plain activator, a
+        // wall into a locked sector: Use's probe meets the locked sector
+        // beyond the wall too, and P_CheckSectors does nothing then (E3L6's
+        // doors 120-125: their door-tile walls, lotag 3445, work once a
+        // switch with the lock's lotag 6166 has freed them).
         for (int32_t i = 0; i < g_nav.numSwitches; i++)
         {
-            if (g_nav.switches[i].lotag != sprite[a].lotag)
+            int16_t const wn = g_nav.switches[i].wallNum;
+            if (g_nav.switches[i].lotag != sprite[a].lotag
+                || (sprite[a].picnum == ACTIVATOR && wn >= 0 && wall[wn].nextsector >= 0 && (sector[wall[wn].nextsector].lotag & 16384)))
                 continue;
             int32_t const d = Nav_Dist2D(g_nav.switches[i].pos.x - sprite[a].x, g_nav.switches[i].pos.y - sprite[a].y);
             if (d < bestD)
@@ -5811,6 +5909,7 @@ void BotNav_BuildForMap(void)
     Nav_HidePlayers();
     Nav_HideFans();
     Nav_TurnGatesOut();
+    Nav_ListProps();
 
     // Ordinary sectors are sampled with doors as they really are (shut), so
     // nodes keep a player's distance from closed doors. Door sectors are
@@ -6136,8 +6235,8 @@ static void Nav_Dump(char const *fileName)
         auto const spr = &sprite[s];
         if (spr->statnum == MAXSTATUS || (spr->statnum != STAT_ACTOR && spr->statnum != STAT_ZOMBIEACTOR) || !BotNav_IsPickup(spr->picnum))
             continue;
-        vec3_t pos = spr->xyz;
-        fprintf(f, "I %d %d %d %d %d\n", (int)spr->x, (int)spr->y, (int)spr->z, (int)spr->sectnum, BotNav_NearestNode(&pos, spr->sectnum, 384));
+        vec3_t pos = Nav_ItemArrivedPos(spr);
+        fprintf(f, "I %d %d %d %d %d\n", (int)spr->x, (int)spr->y, (int)spr->z, (int)spr->sectnum, BotNav_ItemNode(&pos, spr->sectnum));
     }
     for (int ALL_PLAYERS(i)) fprintf(f, "B %d %d %d %d\n", i, g_player[i].ps->pos.x, g_player[i].ps->pos.y, g_player[i].isBot);
 

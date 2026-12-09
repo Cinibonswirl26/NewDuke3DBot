@@ -128,7 +128,7 @@ python3 -I tools/bottest/navquery.py navdump.txt sect 201 | comp 51 | node 123 |
 python3 -I tools/bottest/navquery.py old.nav diff new.nav   # two builds of one map: sectors that left/joined the main part, link changes
 python3 -I tools/bottest/clipsprites.py $DUKE3D_GRP tools/bottest/logs-s1   # which sprites block bots (STUCKC), by type and worst sprites
 python3 -I tools/bottest/plancut.py tools/bottest/logs-s1 [--maps E1L2,E4L7] [--across]   # why plans fail (PLANCUT lines: the cut links by reason; --across: plans between components)
-python3 -I tools/bottest/stuckwhy.py tools/bottest/logs-s1 tools/bottest/logs-s2 [--maps E2L6] [--top 6]   # what the dumb stuck seconds are (STUCKW lines), by group, map and sector
+python3 -I tools/bottest/stuckwhy.py tools/bottest/logs-s1 tools/bottest/logs-s2 [--maps E2L6] [--top 6] [--door]   # what the dumb stuck seconds are (STUCKW lines), by group, map and sector; --door: the door seconds, by detour
 DUMP=1 SEED=1 LOGOUT=/tmp/x JOBS=4 tools/bottest/logsweep.sh 9000 8 && python3 -I tools/bottest/splits.py /tmp/x $DUKE3D_GRP  # census of split regions, all maps
 SPLITS=1 SEED=1 LOGOUT=/tmp/y JOBS=4 tools/bottest/logsweep.sh 30 8 && python3 -I tools/bottest/borders.py /tmp/y  # why regions are cut off (border pairs tested both ways)
 ```
@@ -176,7 +176,7 @@ Things that will bite you:
   between seeds.
 - `bot_debug 1` log lines worth grepping: `STUCK*`, `REPATH`, `STUCK-LOOP`, `PLANFAIL`,
   `BLAST` (breakable-wall detours), `FAN` (shooting a fan in the way), `AIM`, `BREAKABLE`, `DEATH`, `AVOID` (feelers),
-  `STUCKW` (each stuck second counted as noplan, noway or path: the bot's goal and plan state, for stuckwhy.py),
+  `STUCKW` (each stuck second counted as noplan, noway, path or door: the bot's goal and plan state, for stuckwhy.py),
   `PLANCUT` (after every `PLANFAIL`: which links A* refused at the edge of what it
   reached, and why: locked, swing, bridge, break, pad, trap), `CONFINED` (a bot shut in
   behind locked doors picks a patrol spot among the nodes it can reach), `BLASTNONE` (a breakable with nowhere to shoot

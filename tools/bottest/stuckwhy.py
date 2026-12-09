@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """What the dumb stuck seconds are: the STUCKW lines of bot_debug 1 logs.
 
-Usage: python3 -I tools/bottest/stuckwhy.py LOGDIR [LOGDIR...] [--maps E1L2,E3L1] [--top N]
+Usage: python3 -I tools/bottest/stuckwhy.py LOGDIR [LOGDIR...] [--maps E1L2,E3L1] [--top N] [--door]
+
+--door lists the door seconds (at a switch, clear of a swing door) by detour instead.
 
 A stuck second is a one-second window in which a live bot moved under 256 units.
 The report splits them by cause (fight, lift, door, blast, nocall, noplan, noway,
@@ -39,6 +41,8 @@ CTX_ITEM, CTX_ROAM = 32, 64
 
 
 def kind(d):
+    if d["why"] == "door":
+        return "detour %d" % d["detour"] if d["detour"] >= 0 else "no detour"
     if d["why"] == "noplan":
         if d["detour"] >= 0:
             return "detour"
@@ -73,6 +77,9 @@ def main():
         i = args.index("--maps")
         maps = set(args[i + 1].upper().split(","))
         del args[i:i + 2]
+    door = "--door" in args  # the door seconds (at a switch, clear of a swing door) instead
+    if door:
+        args.remove("--door")
     if "--top" in args:
         i = args.index("--top")
         top = int(args[i + 1])
@@ -97,6 +104,8 @@ def main():
                 if not r:
                     continue
                 v = r.groups()
+                if (v[1] == "door") != door:
+                    continue
                 rec = dict(why=v[1], sect=int(v[5]), ctx=int(v[6]), gsect=int(v[7]), node=int(v[8]), valid=int(v[9]),
                            cur=int(v[10]), len=int(v[11]), partial=int(v[12]), unreached=int(v[13]), noway=int(v[14]),
                            failgoal=int(v[16]), failfor=int(v[17]), detour=int(v[18]), roam=int(v[20]), hidden=int(v[22]), confined=int(v[24]))
@@ -106,7 +115,7 @@ def main():
                 bymap[g][m] += 1
                 total += 1
 
-    print("%d dumb stuck seconds in %d folder(s)" % (total, len(args)))
+    print("%d %s stuck seconds in %d folder(s)" % (total, "door" if door else "dumb", len(args)))
     for g, n in sorted(groups.items(), key=lambda kv: -kv[1]):
         print("  %-7s %-10s %6d  %5.1f%%   maps: %s" % (g[0], g[1], n, 100.0 * n / max(total, 1),
                                                    ", ".join("%s %d" % kv for kv in bymap[g].most_common(4))))

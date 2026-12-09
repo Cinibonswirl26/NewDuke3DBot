@@ -2671,9 +2671,12 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
                     int32_t const half = Path_Dist2D(w2->x - w->x, w2->y - w->y) >> 1;
                     pressAngle         = clamp((half * 326 / 2) / swDist, 4, 96);
                 }
+                // From the floor the bot stands on, a sprite's top included:
+                // E3L6's stand node for dip switch 172 is on a can 37 units
+                // over the floor, and judged from the sector's floor the switch
+                // was in reach standing, so the bot pressed upright over it.
                 bool eyeLow = true;
-                if (sw->spriteNum >= 0 && !sw->touch && (unsigned)p->cursectnum < (unsigned)numsectors
-                    && Path_SwitchUseReach(sw, getflorzofslope(p->cursectnum, p->pos.x, p->pos.y)) == 2)
+                if (sw->spriteNum >= 0 && !sw->touch && Path_SwitchUseReach(sw, actor[p->i].floorz) == 2)
                 {
                     int32_t top, bottom;
                     Path_SpriteSpanZ(sw->spriteNum, &top, &bottom);

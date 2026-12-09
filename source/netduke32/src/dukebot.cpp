@@ -385,7 +385,7 @@ static void DukeBot_ChooseItem(int snum)
             int32_t cost;
             if (haveField)
             {
-                int32_t const node = BotNav_NearestNode(&spr->xyz, spr->sectnum, 384);
+                int32_t const node = BotNav_ItemNode(&spr->xyz, spr->sectnum);
                 cost               = (node >= 0) ? BotPath_CostToNode(node) : -1;
                 if (cost < 0)
                     continue;  // Unreachable (or too far to matter).

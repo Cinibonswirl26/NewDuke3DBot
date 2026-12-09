@@ -231,6 +231,8 @@ int32_t BotNav_NearestNode(vec3_t const *pos, int16_t sect, int32_t maxDist);
 int32_t BotNav_NearestNodeEx(vec3_t const *pos, int16_t sect, int32_t maxDist, bool standing, uint16_t excludeFlags = 0);
 // The k best (up to 16) in order; returns how many were found.
 int32_t BotNav_NearestNodesEx(vec3_t const *pos, int16_t sect, int32_t maxDist, bool standing, uint16_t excludeFlags, int32_t *out, int32_t k);
+// The node from which a player standing (or swimming) gets an item at pos, or -1.
+int32_t BotNav_ItemNode(vec3_t const *pos, int16_t sect);
 
 // Fall model shared with the path planner: ticks spent falling and the
 // expected damage (BOTSIM_DEATH_DAMAGE if lethal) for a drop of dropZ units.
