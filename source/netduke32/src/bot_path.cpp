@@ -293,10 +293,11 @@ static inline bool Path_SectorLockedShut(int16_t sect)
     if ((unsigned)sect >= (unsigned)numsectors)
         return false;
     // A turning bridge out of its place (or on its way out): its switch
-    // turns it back (SE extra 3).
+    // turns it back (SE extra 3). A gate neither out nor on its way out:
+    // its switch turns it out (extra 1).
     int16_t const bridge = BotNav_BridgeSE(sect);
     if (bridge >= 0)
-        return !BotNav_BridgeAtRest(sect) && sprite[bridge].extra != 3;
+        return BotNav_IsGate(sect) ? !BotNav_GateOpen(sect) : (!BotNav_BridgeAtRest(sect) && sprite[bridge].extra != 3);
     int16_t const field = BotNav_FieldWall(sect);
     if (field >= 0)
         return (wall[field].cstat & CSTAT_WALL_BLOCK) != 0;
@@ -408,7 +409,8 @@ static bool Path_HasLiveSwitch(int16_t sect)
     return false;
 }
 
-// A turning bridge out of its place that a switch we can press turns back.
+// A turning bridge out of its place (a gate in its place) that a switch we
+// can press turns.
 static bool Path_BridgeSwitchable(int16_t sect)
 {
     return BotNav_BridgeSE(sect) >= 0 && Path_SectorLockedShut(sect) && Path_HasLiveSwitch(sect);
@@ -425,7 +427,7 @@ static inline int32_t Path_LockedPenalty(NavLink_t const *l, int32_t from)
         return BOTPATH_LOCKED_PENALTY / 2;  // Detour to shoot it open.
     int16_t const swing = BotNav_LinkSwing((int32_t)(l - g_nav.links));
     if (swing >= 0 && BotNav_BridgeSE(swing) >= 0 && BotNav_SwingInWay(swing))
-        return BOTPATH_LOCKED_PENALTY / 4;  // A bridge to turn back at its switch first.
+        return BOTPATH_LOCKED_PENALTY / 4;  // A bridge to turn back (a gate to turn out) at its switch first.
     if (!Path_StillLocked(l) || (from == astarStart && l->sect == astarStartSect))
         return 0;  // Open, or the bot stands inside it (Path_LinkUsable).
     return BotNav_IsRemoteDoor(l->sect) ? BOTPATH_LOCKED_PENALTY / 4 : BOTPATH_LOCKED_PENALTY;
@@ -1367,6 +1369,7 @@ bool BotPath_Plan(int playerNum, vec3_t const *goal, int16_t goalSect)
     bp->goalSect = goalSect;
     bp->planTick = gameTick;
     bp->plans++;
+    bp->noWay = 0;
 
     int32_t const start    = Path_BotNode(playerNum);
     int32_t const goalNode = BotNav_NearestNode(goal, goalSect, 1024);
@@ -1395,6 +1398,7 @@ bool BotPath_Plan(int playerNum, vec3_t const *goal, int16_t goalSect)
     if (end < 0)
     {
         bp->plansFailed++;
+        bp->noWay = 1;
         if (bot_debug)
             OSD_Printf("PLANFAIL p%d start %d (sect %d frame %d comp %d) goal %d (sect %d frame %d comp %d)\n", playerNum, start, g_nav.nodes[start].sect,
                        BotNav_NodeFrame(start), g_nav.nodes[start].component, goalNode, g_nav.nodes[goalNode].sect, BotNav_NodeFrame(goalNode),
@@ -1757,6 +1761,22 @@ void BotPath_MoveTo(int playerNum, vec3_t const *goal, int16_t goalSect, BotMove
     doorClaimedNow = -1;
 }
 
+// Give up on the switch detour: plan around its locked sector for a while
+// and go back to the real goal.
+static void Path_DetourGiveUp(int playerNum, char const *why)
+{
+    auto const bp   = &botPaths[playerNum];
+    auto const p    = g_player[playerNum].ps;
+    bp->giveUpSect  = bp->detourSect;
+    bp->giveUpUntil = gameTick + 60 * REALGAMETICSPERSEC;
+    bp->detourUntil = gameTick;  // The next detour (another lock) waits 10 s, as after a timeout.
+    if (bot_debug)
+        OSD_Printf("DETOUR-GIVEUP p%d pos %d %d %d sect %d switch %d (stand node %d) for locked sect %d (%s)\n", playerNum, p->pos.x, p->pos.y, p->pos.z,
+                   p->cursectnum, bp->detourSwitch, g_nav.switches[bp->detourSwitch].standNode, bp->detourSect, why);
+    bp->detourSwitch = -1;
+    bp->valid        = 0;
+}
+
 // The cost of a detour to switch SW, searched as the detour will plan: no
 // locked link that is still shut. A switch behind another locked door is no
 // use (E4L8: switch 41 for sector 138 stands behind mover doors 53 and 54, and
@@ -1911,13 +1931,8 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
         {
             if (gameTick > bp->detourUntil)
             {
-                // Gave up: treat that sector as impassable for a while.
-                bp->giveUpSect  = bp->detourSect;
-                bp->giveUpUntil = gameTick + 60 * REALGAMETICSPERSEC;
                 bp->goalsFailed++;
-                if (bot_debug)
-                    OSD_Printf("DETOUR-GIVEUP p%d pos %d %d %d sect %d switch %d (stand node %d) for locked sect %d\n", playerNum, p->pos.x, p->pos.y,
-                               p->pos.z, p->cursectnum, bp->detourSwitch, sw->standNode, bp->detourSect);
+                Path_DetourGiveUp(playerNum, "time");
             }
             else
             {
@@ -1947,6 +1962,8 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
                     return;
                 }
                 BotPath_MoveToInner(playerNum, &sprite[card].xyz, sprite[card].sectnum, out);
+                if (out->failed && bp->noWay)
+                    Path_DetourGiveUp(playerNum, "no way to the card");
                 return;
             }
 
@@ -2022,6 +2039,12 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
             }
 
             BotPath_MoveToInner(playerNum, &stand->pos, stand->sect, out);
+            // The cost check took a switch it could not rule out within its
+            // node budget, and the full search finds no way there (E4L1: switch
+            // 33 for sector 115 stands behind locked sectors 93 and 97). Give
+            // up now, not after failing every plan for the detour's 30 seconds.
+            if (out->failed && bp->noWay)
+                Path_DetourGiveUp(playerNum, "no way");
             return;
         }
     }
@@ -2038,7 +2061,8 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
             lockSect = wp->linkSect;
         else if (bp->cur >= 1)
         {
-            // A turned-out bridge stands across it: turn it back first.
+            // A turned-out bridge (or a gate at rest) stands across it: turn
+            // it at its switch first.
             int16_t const bridge = BotNav_LinkSwing(Path_FindLink(bp->wp[bp->cur - 1].node, wp->node));
             if (bridge >= 0 && Path_BridgeSwitchable(bridge))
                 lockSect = bridge;

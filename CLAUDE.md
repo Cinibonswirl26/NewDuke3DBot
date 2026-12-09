@@ -189,7 +189,10 @@ Things that will bite you:
 - ST30 bridges turn (90° by default) about their pivot and move their floor to the SE0's z
   when their activator fires. The graph is built at rest; links the bridge blocks when out are
   in `g_nav.linkSwing` with the swing panels, and a bot goes to the bridge's switch to turn it
-  back (`BotNav_BridgeAtRest`). Touchplates with a hitag fire that many times, then never.
+  back (`BotNav_BridgeAtRest`). Gates are the exception (`BotNav_IsGate`): a group of ST30
+  sectors with no headroom at rest (E2L5 159/160) blocks the way until turned out, so the graph
+  is built with them out, `linkSwing` holds the links they block at rest, and a bot goes to the
+  switch to turn them out (open = SE extra 1). Touchplates with a hitag fire that many times, then never.
 - SE31/SE32 movers don't snap to their target: they stop within about two steps (`yvel`)
   of it. With an ACTIVATOR they are two-state doors (`Nav_MoverStates`; the build opens the
   state with more headroom). With only a MASTERSWITCH they move once (one-shot rooms,

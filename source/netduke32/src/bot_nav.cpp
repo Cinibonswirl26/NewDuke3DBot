@@ -205,19 +205,31 @@ int16_t BotNav_BridgeSE(int16_t sect)
     return (int16_t)i;
 }
 
-// Where it was at map load (as the graph was built): turned back and down.
+// Where it was at map load: turned back and down.
 bool BotNav_BridgeAtRest(int16_t sect)
 {
     int16_t const i = BotNav_BridgeSE(sect);
     return i < 0 || (actor[i].tempang == 0 && sector[sect].floorz == actor[i].t_data[3]);
 }
 
+bool BotNav_IsGate(int16_t sect)
+{
+    return g_nav.sectGate && (unsigned)sect < (unsigned)numsectors && g_nav.sectGate[sect];
+}
+
+bool BotNav_GateOpen(int16_t sect)
+{
+    int16_t const i = BotNav_BridgeSE(sect);
+    return i >= 0 && sprite[i].extra == 1;
+}
+
 // An open (or turning) panel stands across the floor it swings over; a
-// bridge turned out of its place stands across the floor it turns over.
+// bridge turned out of its place stands across the floor it turns over,
+// and a gate that is not turning out stands where it rests.
 bool BotNav_SwingInWay(int16_t sect)
 {
     if (BotNav_BridgeSE(sect) >= 0)
-        return !BotNav_BridgeAtRest(sect);
+        return BotNav_IsGate(sect) ? !BotNav_GateOpen(sect) : !BotNav_BridgeAtRest(sect);
     return (unsigned)sect < (unsigned)numsectors && ((sector[sect].lotag & 0x8000) || BotNav_SwingMoving(sect));
 }
 
@@ -485,6 +497,7 @@ void BotNav_Free(void)
     DO_FREE_AND_NULL(navFields);
     navNumFields = 0;
     DO_FREE_AND_NULL(g_nav.sectSEDoor);
+    DO_FREE_AND_NULL(g_nav.sectGate);
     DO_FREE_AND_NULL(g_nav.sectOneShot);
     DO_FREE_AND_NULL(g_nav.sectOneShotZ);
     DO_FREE_AND_NULL(g_nav.sectSecretArea);
@@ -931,8 +944,8 @@ static void Nav_OpenDoors(void)
     Nav_OpenWallDoors();
     Nav_SetFields(true);
 
-    navNumSavedSectors = 0;
-
+    // Sectors saved before (gates turned out) stay in the list:
+    // Nav_RestoreWorld puts them all back and empties it.
     for (int s = 0; s < numsectors; s++)
     {
         auto          sec   = &sector[s];
@@ -4644,6 +4657,90 @@ static int32_t navWhyQueue[16][4], navWhyQueued;  // a, b, lift level, node mode
 
 static void Nav_SetAllLifts(int32_t level);
 
+// The group an ST30 bridge turns with: its activator's lotag, else its
+// SE0's hitag.
+static int32_t Nav_BridgeKey(int16_t s)
+{
+    for (int32_t i = headspritesect[s]; i >= 0; i = nextspritesect[i])
+        if (sprite[i].picnum == ACTIVATOR)
+            return (uint16_t)sprite[i].lotag;
+    return 0x10000 + (uint16_t)sprite[BotNav_BridgeSE(s)].hitag;
+}
+
+// A bridge whose walls the build can put where they go (its SE keeps their
+// offsets in g_origins).
+static bool Nav_BridgeTurnable(int16_t s)
+{
+    int16_t const se = BotNav_BridgeSE(s);
+    return se >= 0 && actor[se].t_data[1] >= 0 && actor[se].t_data[1] + sector[s].wallnum <= ARRAY_SSIZE(g_origins);
+}
+
+// The angle of a bridge's walls about its SE at rest, or turned out: 64
+// steps of q * l (ms(): q = sector extra / 32, l = +1 or -1 by the SE's
+// clipdist, which spawn set from its pal).
+static int32_t Nav_BridgeAngle(int16_t s, bool out)
+{
+    int16_t const se = BotNav_BridgeSE(s);
+    int32_t const q  = (sector[s].extra >> 3) >> 2;
+    return (actor[se].t_data[2] + (out ? 64 * q * (sprite[se].clipdist ? 1 : -1) : 0)) & 2047;
+}
+
+// Put a bridge's walls at angle ANG about its SE (dragpoint moves the walls
+// of the sector around it that share their points, as the game's turn does).
+static void Nav_PlaceBridge(int16_t s, int32_t ang)
+{
+    int16_t const se = BotNav_BridgeSE(s);
+    for (int32_t w = 0; w < sector[s].wallnum; w++)
+    {
+        vec2_t r;
+        rotatevec(g_origins[actor[se].t_data[1] + w], ang, &r);
+        dragpoint(sector[s].wallptr + w, sprite[se].x + r.x, sprite[se].y + r.y, 0);
+    }
+}
+
+// Gates (BotNav_IsGate): ST30 bridges with no room under them at rest (the
+// floor on the ceiling) in a group of only such. At rest they stand in the
+// way; turned out they open it (E2L5 159/160, the gate of the island 186;
+// E2L2 101/102). The graph is built with them turned out, and the links
+// they block at rest are tagged in linkSwing (Nav_MarkBridgeSweeps).
+static void Nav_FindGates(void)
+{
+    g_nav.sectGate = (uint8_t *)Xcalloc(max((int)numsectors, 1), 1);
+    int32_t gates  = 0;
+    for (int16_t s = 0; s < numsectors; s++)
+    {
+        if (BotNav_BridgeSE(s) < 0)
+            continue;
+        int32_t const key  = Nav_BridgeKey(s);
+        bool          gate = true;
+        for (int16_t t = 0; t < numsectors && gate; t++)
+            if (BotNav_BridgeSE(t) >= 0 && Nav_BridgeKey(t) == key)
+                gate = Nav_BridgeTurnable(t) && actor[BotNav_BridgeSE(t)].t_data[3] - sector[t].ceilingz < (8 << 8);
+        g_nav.sectGate[s] = gate;
+        gates += gate;
+    }
+    if (gates)
+        LOG_F(INFO, "BotNav: %d gates (bridges with no room under them at rest), built turned out", gates);
+}
+
+// Turn the gates out, as the graph is built (Nav_RestoreWorld puts them back).
+static void Nav_TurnGatesOut(void)
+{
+    for (int16_t s = 0; s < numsectors; s++)
+    {
+        if (!BotNav_IsGate(s))
+            continue;
+        if (!navSavedWalls)
+        {
+            navSavedWalls = (vec2_t *)Xmalloc(numwalls * sizeof(vec2_t));
+            for (int w = 0; w < numwalls; w++) navSavedWalls[w] = { wall[w].x, wall[w].y };
+        }
+        Nav_SaveSector(s);
+        Nav_PlaceBridge(s, Nav_BridgeAngle(s, true));
+        sector[s].floorz = sprite[BotNav_BridgeSE(s)].z;
+    }
+}
+
 // Sweep one node pair from a to b, verbosely, and try a jump (offline only:
 // opens doors and lifts for a moment, then restores them).
 static void Nav_WhyPair(int32_t ai, int32_t bi)
@@ -4653,6 +4750,7 @@ static void Nav_WhyPair(int32_t ai, int32_t bi)
     auto const a = &g_nav.nodes[ai], b = &g_nav.nodes[bi];
     Nav_HidePlayers();
     Nav_HideFans();
+    Nav_TurnGatesOut();
     Nav_OpenDoors();
     int32_t *savedLifts = Nav_SaveLifts();
     if (savedLifts)
@@ -4833,6 +4931,7 @@ static void Nav_SplitReport(char const *fileName)
 
     Nav_HidePlayers();
     Nav_HideFans();
+    Nav_TurnGatesOut();
     Nav_OpenDoors();
     int32_t *savedLifts = Nav_SaveLifts();
     if (savedLifts)
@@ -4966,6 +5065,7 @@ void BotNav_WhyReason(int32_t sa, int32_t sb, char *out, int32_t outSize)
 
     Nav_HidePlayers();
     Nav_HideFans();
+    Nav_TurnGatesOut();
     Nav_OpenDoors();
     int32_t *savedLifts = Nav_SaveLifts();
     if (savedLifts)
@@ -5110,16 +5210,16 @@ static void Nav_MarkSwingSweeps(void)
         LOG_F(INFO, "BotNav: %d swing-door panels, %d links across where they open", doors, marked);
 }
 
-// ST30 bridges (BotNav_BridgeSE) stand at rest while the graph is built.
-// Each group that moves together (one activator lotag, else one SE0 hitag)
-// is put where the game leaves it when it fires: walls turned 64 * q * l
-// about the SE (ms(): q = sector extra / 32, l = +1 or -1 by the SE's
-// clipdist, which spawn set from its pal), floor at the SE's z. Then what
-// that blocks is tagged in linkSwing:
+// ST30 bridges (BotNav_BridgeSE) stand at rest while the graph is built,
+// gates turned out (Nav_FindGates). Each group that moves together (one
+// activator lotag, else one SE0 hitag) is put in its other state: a bridge
+// where the game leaves it when it fires (turned out, floor at the SE's z),
+// a gate back at rest (floor at T4). Then what that blocks is tagged in
+// linkSwing:
 // - links with an end on a bridge, whose nodes have moved away;
-// - walk and crouch links near it that pass at rest and fail with it out;
-// - other links near it (or any that failed at rest here, a lift at its
-//   other level) that cross where it stands out.
+// - walk and crouch links near it that pass as built and fail moved;
+// - other links near it (or any that failed as built here, a lift at its
+//   other level) that cross where it stands moved.
 // Runs before Nav_RestoreWorld, with the world as the links were tested.
 static void Nav_MarkBridgeSweeps(void)
 {
@@ -5127,16 +5227,9 @@ static void Nav_MarkBridgeSweeps(void)
     int32_t *keys = NULL, numBridges = 0;
     for (int16_t s = 0; s < numsectors; s++)
     {
-        int16_t const se = BotNav_BridgeSE(s);
-        if (se < 0 || actor[se].t_data[1] < 0 || actor[se].t_data[1] + sector[s].wallnum > ARRAY_SSIZE(g_origins))
+        if (!Nav_BridgeTurnable(s))
             continue;
-        int32_t key = 0x10000 + (uint16_t)sprite[se].hitag;
-        for (int32_t i = headspritesect[s]; i >= 0; i = nextspritesect[i])
-            if (sprite[i].picnum == ACTIVATOR)
-            {
-                key = (uint16_t)sprite[i].lotag;
-                break;
-            }
+        int32_t const key   = Nav_BridgeKey(s);
         bridges             = (int16_t *)Xrealloc(bridges, (numBridges + 1) * sizeof(int16_t));
         keys                = (int32_t *)Xrealloc(keys, (numBridges + 1) * sizeof(int32_t));
         bridges[numBridges] = s;
@@ -5169,24 +5262,19 @@ static void Nav_MarkBridgeSweeps(void)
             if (keys[k] == keys[g])
                 done[k] = 1, inGroup[bridges[k]] = 1;
 
-        // Its box, at rest and turned out.
-        int32_t x0 = INT32_MAX, y0 = INT32_MAX, x1 = INT32_MIN, y1 = INT32_MIN;
-        auto    grow = [&](int32_t x, int32_t y)
+        // Its box, as built and moved. A gate is built out and moves back.
+        bool const gate = BotNav_IsGate(first);
+        int32_t    x0 = INT32_MAX, y0 = INT32_MAX, x1 = INT32_MIN, y1 = INT32_MIN;
+        auto       grow = [&](int32_t x, int32_t y)
         {
             x0 = min(x0, x), y0 = min(y0, y), x1 = max(x1, x), y1 = max(y1, y);
-        };
-        auto outAng = [](int16_t s)
-        {
-            int16_t const se = BotNav_BridgeSE(s);
-            int32_t const q  = (sector[s].extra >> 3) >> 2;
-            return (actor[se].t_data[2] + 64 * q * (sprite[se].clipdist ? 1 : -1)) & 2047;
         };
         for (int32_t k = g; k < numBridges; k++)
         {
             if (keys[k] != keys[g])
                 continue;
             int16_t const s = bridges[k], se = BotNav_BridgeSE(s);
-            int32_t const ang = outAng(s);
+            int32_t const ang = Nav_BridgeAngle(s, !gate);
             for (int32_t w = 0; w < sector[s].wallnum; w++)
             {
                 vec2_t r;
@@ -5219,7 +5307,7 @@ static void Nav_MarkBridgeSweeps(void)
             }
         }
 
-        // Turn it out, in sector order (a group turns about one spot by one
+        // Move it, in sector order (a group turns about one spot by one
         // angle, so shared corners agree).
         for (int w = 0; w < numwalls; w++) saved[w] = { wall[w].x, wall[w].y };
         for (int32_t k = g; k < numBridges; k++)
@@ -5227,15 +5315,9 @@ static void Nav_MarkBridgeSweeps(void)
             if (keys[k] != keys[g])
                 continue;
             int16_t const s = bridges[k], se = BotNav_BridgeSE(s);
-            int32_t const ang = outAng(s);
-            for (int32_t w = 0; w < sector[s].wallnum; w++)
-            {
-                vec2_t r;
-                rotatevec(g_origins[actor[se].t_data[1] + w], ang, &r);
-                dragpoint(sector[s].wallptr + w, sprite[se].x + r.x, sprite[se].y + r.y, 0);
-            }
+            Nav_PlaceBridge(s, Nav_BridgeAngle(s, !gate));
             floorRest[k]     = sector[s].floorz;
-            sector[s].floorz = sprite[se].z;
+            sector[s].floorz = gate ? actor[se].t_data[3] : sprite[se].z;
         }
 
         for (int32_t c = 0; c < numCand; c++)
@@ -5278,7 +5360,7 @@ static void Nav_MarkBridgeSweeps(void)
                 g_nav.linkSwing[l] = tag, marked++;
         }
 
-        // Back to rest.
+        // Back as built.
         for (int w = 0; w < numwalls; w++) wall[w].x = saved[w].x, wall[w].y = saved[w].y;
         for (int32_t k = g; k < numBridges; k++)
             if (keys[k] == keys[g])
@@ -5297,6 +5379,32 @@ static void Nav_MarkBridgeSweeps(void)
     LOG_F(INFO, "BotNav: %d turning bridges in %d groups, %d links blocked while they are out", numBridges, groups, marked);
 }
 
+// The build changes the world for a moment (doors opened, gates turned,
+// players and fans made non-blocking) and must leave it exactly as it found
+// it, or the game changes (and a probe would differ from a peer's build).
+// A copy of the sectors, walls and sprites taken first is compared after
+// Nav_RestoreWorld: observation only, it logs what was not put back.
+static void Nav_CheckWorldRestored(sectortype const *sectors, walltype const *walls, spritetype const *sprites)
+{
+    int32_t bad    = 0;
+    auto    report = [&](char const *what, int32_t i)
+    {
+        if (bad++ < 8)
+            LOG_F(ERROR, "BotNav: the build left %s %d changed", what, i);
+    };
+    for (int32_t i = 0; i < numsectors; i++)
+        if (Bmemcmp(&sector[i], &sectors[i], sizeof(sectortype)))
+            report("sector", i);
+    for (int32_t i = 0; i < numwalls; i++)
+        if (Bmemcmp(&wall[i], &walls[i], sizeof(walltype)))
+            report("wall", i);
+    for (int32_t i = 0; i < MAXSPRITES; i++)
+        if (Bmemcmp(&sprite[i], &sprites[i], sizeof(spritetype)))
+            report("sprite", i);
+    if (bad)
+        LOG_F(ERROR, "BotNav: %d sectors, walls and sprites not restored after the build", bad);
+}
+
 void BotNav_BuildForMap(void)
 {
     BotNav_Free();
@@ -5309,6 +5417,13 @@ void BotNav_BuildForMap(void)
 
     uint64_t const t0 = timerGetPerformanceCounter();
 
+    auto worldSectors = (sectortype *)Xmalloc(numsectors * sizeof(sectortype));
+    auto worldWalls   = (walltype *)Xmalloc(max((int)numwalls, 1) * sizeof(walltype));
+    auto worldSprites = (spritetype *)Xmalloc(MAXSPRITES * sizeof(spritetype));
+    Bmemcpy(worldSectors, sector, numsectors * sizeof(sectortype));
+    Bmemcpy(worldWalls, wall, numwalls * sizeof(walltype));
+    Bmemcpy(worldSprites, sprite, MAXSPRITES * sizeof(spritetype));
+
     g_nav.sectFirstNode = (int32_t *)Xcalloc(numsectors, sizeof(int32_t));
     g_nav.sectNumNodes  = (int32_t *)Xcalloc(numsectors, sizeof(int32_t));
     navHashHead         = (int32_t *)Xmalloc(NAV_HASH_SIZE * sizeof(int32_t));
@@ -5320,8 +5435,10 @@ void BotNav_BuildForMap(void)
     Nav_IndexForceFields();
     Nav_MarkBreakables();
     Nav_FindPads();
+    Nav_FindGates();
     Nav_HidePlayers();
     Nav_HideFans();
+    Nav_TurnGatesOut();
 
     // Ordinary sectors are sampled with doors as they really are (shut), so
     // nodes keep a player's distance from closed doors. Door sectors are
@@ -5354,6 +5471,10 @@ void BotNav_BuildForMap(void)
     Nav_MarkBridgeSweeps();
 
     Nav_RestoreWorld();
+    Nav_CheckWorldRestored(worldSectors, worldWalls, worldSprites);
+    Xfree(worldSectors);
+    Xfree(worldWalls);
+    Xfree(worldSprites);
 
     DO_FREE_AND_NULL(navHashHead);
     DO_FREE_AND_NULL(navHashNext);

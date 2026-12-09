@@ -168,6 +168,7 @@ typedef struct
     int16_t           *sectLockLotag;     // Per locked sector: the lotag of its ACTIVATOR(LOCKED); every switch with it works (0: none).
     int16_t     *sectField;         // Per sector: its force-field wall (a remote door with the wall's lotag), or -1.
     uint8_t     *sectSEDoor;        // Per sector: SE31/SE32 floor/ceiling mover that is shut in one of its two states.
+    uint8_t           *sectGate;          // Per sector: an ST30 bridge with no headroom at rest, in a group of such (built turned out).
     uint8_t           *sectOneShot;       // Per sector: room its SE31/SE32 movers take elsewhere once, for good (a MASTERSWITCH starts them).
     int32_t           *sectOneShotZ;      // ...its floor and ceiling once they have (2 per sector; the graph is built there).
     uint8_t     *sectSecretArea;    // Per sector: a secret sector (lotag 32767 at map load) or next to one.
@@ -281,6 +282,11 @@ bool    BotNav_SwingMoving(int16_t sect);
 // bridge is where it was at map load (turned back and down).
 int16_t BotNav_BridgeSE(int16_t sect);
 bool    BotNav_BridgeAtRest(int16_t sect);
+// A gate: a bridge with no room under it at rest, which blocks the way
+// there and opens it when turned out. The graph is built with gates out;
+// open means turned out or on its way out (SE extra 1).
+bool BotNav_IsGate(int16_t sect);
+bool BotNav_GateOpen(int16_t sect);
 // Is panel sector sect open or turning (or bridge sect out of its place),
 // and which panel or bridge (if any) stands across link `link` when moved
 // (-1: none)?
