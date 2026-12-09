@@ -59,6 +59,19 @@ typedef struct
     int32_t  dmgByWeapon[MAX_WEAPONS];  // Dealt to other players, by the weapon that did it.
     int32_t  ammoSpent[MAX_WEAPONS];
     int16_t  prevAmmo[MAX_WEAPONS];
+    // Weapons held (alive ticks, and ticks with an enemy in sight, by the
+    // weapon in hand) and how soon after spawning a bot has a real gun: a
+    // shotgun, chaingun, RPG, devastator, freezer or expander with ammo (the
+    // fighting guns; not bombs, mines or the shrinker).
+    int32_t  heldW[MAX_WEAPONS], seeW[MAX_WEAPONS];
+    int32_t  prevSee;
+    int32_t  lifeTicks;   // Alive ticks in this life so far.
+    int32_t  lives;       // Lives begun.
+    int32_t  gunLives;    // Lives in which a real gun was had.
+    int64_t  gunDelay;    // Their ticks from spawn to the first one.
+    int32_t  gunTicks;    // Alive ticks with a real gun.
+    int32_t  gunHeld;     // Of those, ticks with one in hand.
+    uint8_t  hadGun;      // This life.
     uint8_t  wasDead;
 } BotMetrics_t;
 
@@ -617,6 +630,7 @@ static void BotDebug_MeasurePhysics(int playerNum);
 static void BotDebug_ResetMetrics(void)
 {
     Bmemset(botMetrics, 0, sizeof(botMetrics));
+    for (int i = 0; i < MAXPLAYERS; i++) botMetrics[i].wasDead = 1;  // The first life begins on the first tick alive.
     Bmemset(&simStats, 0, sizeof(simStats));
     Bmemset(simValid, 0, sizeof(simValid));
 
@@ -831,9 +845,33 @@ static void BotDebug_UpdateMetrics(void)
             m->lastPos   = p->pos;
             m->windowPos = p->pos;
             m->windowSee = botAI[i].statSeeTicks;
+            m->prevSee   = botAI[i].statSeeTicks;
+            m->lifeTicks = 0;
+            m->hadGun    = 0;
+            m->lives++;
         }
 
         m->aliveTicks++;
+        {
+            int const w = (unsigned)p->curr_weapon < MAX_WEAPONS ? p->curr_weapon : 0;
+            m->heldW[w]++;
+            if (botAI[i].statSeeTicks != m->prevSee)
+                m->seeW[w]++;
+            m->prevSee = botAI[i].statSeeTicks;
+            static int const guns[] = { SHOTGUN_WEAPON, CHAINGUN_WEAPON, RPG_WEAPON, DEVISTATOR_WEAPON, FREEZE_WEAPON, GROW_WEAPON };
+            bool gun = false, held = false;
+            for (int k : guns)
+                if (p->gotweapon[k] && p->ammo_amount[k] > 0)
+                    gun = true, held |= (w == k);
+            if (gun)
+            {
+                m->gunTicks++;
+                m->gunHeld += held;
+                if (!m->hadGun)
+                    m->hadGun = 1, m->gunLives++, m->gunDelay += m->lifeTicks;
+            }
+            m->lifeTicks++;
+        }
         if (g_player[i].isBot)
             Explore_Visit(i), Secrets_Visit(i, navTestElapsed), Strand_Visit(i);
 
@@ -956,7 +994,11 @@ static void BotDebug_WriteReport(char const *fileName)
         for (int j = 0; j < ud.multimode; j++) fprintf(f, "%s%d", j ? ", " : "", (int)g_player[i].frags[j]);
         fprintf(f, "], \"ammoW\": [");
         for (int w = 0; w < MAX_WEAPONS; w++) fprintf(f, "%s%d", w ? ", " : "", m->ammoSpent[w]);
-        fprintf(f, "]");
+        fprintf(f, "], \"heldW\": [");
+        for (int w = 0; w < MAX_WEAPONS; w++) fprintf(f, "%s%d", w ? ", " : "", m->heldW[w]);
+        fprintf(f, "], \"seeW\": [");
+        for (int w = 0; w < MAX_WEAPONS; w++) fprintf(f, "%s%d", w ? ", " : "", m->seeW[w]);
+        fprintf(f, "], \"lives\": %d, \"gunLives\": %d, \"gunDelay\": %" PRId64 ", \"gunTicks\": %d, \"gunHeld\": %d", m->lives, m->gunLives, m->gunDelay, m->gunTicks, m->gunHeld);
         fprintf(f, "}");
         first = false;
     }

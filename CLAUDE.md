@@ -198,6 +198,9 @@ Things that will bite you:
   included. Reports since 2026-12-09 split them (`stuckBy`; summarize.py and compare.py print
   "of which ..."): fight, lift, door (at a switch, or clear of a swing door) and blast are stops a player makes too; nocall means combat
   steered (no enemy in sight); noplan, noway and path are the dumb ones. `exploreRooms.unseen` lists the largest rooms no bot went into.
+- Reports since 2026-12-09 also count the weapon in hand (`heldW`: alive ticks, `seeW`: ticks with an
+  enemy in sight) and how soon a life gets a real gun (shotgun, chaingun, RPG, devastator, freezer or
+  expander with ammo: `lives`, `gunLives`, `gunDelay`, `gunTicks`, `gunHeld`); summarize.py prints them.
 - `PLANFAIL` lines whose start and goal `comp` differ mean a bot is stranded with no
   way out in the graph. Trap nodes (`g_nav.nodeTrap`: no way back to the main component
   without flying) are never entered by A*; the report's stranded seconds count bots on them.

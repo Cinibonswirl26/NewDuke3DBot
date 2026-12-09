@@ -70,6 +70,14 @@ def map_row(rep):
         "alive_ticks": alive,
         "dmg_w": [sum(b.get("dmgW", [0] * 12)[w] for b in bots) for w in range(12)],
         "ammo_w": [sum(b.get("ammoW", [0] * 12)[w] for b in bots) for w in range(12)],
+        # Weapons in hand and time to a real gun (reports since 2026-12-09).
+        "held_w": [sum(b.get("heldW", [0] * 12)[w] for b in bots) for w in range(12)],
+        "see_w": [sum(b.get("seeW", [0] * 12)[w] for b in bots) for w in range(12)],
+        "lives": sum(b.get("lives", 0) for b in bots),
+        "gun_lives": sum(b.get("gunLives", 0) for b in bots),
+        "gun_delay": sum(b.get("gunDelay", 0) for b in bots),
+        "gun_ticks": sum(b.get("gunTicks", 0) for b in bots),
+        "gun_held": sum(b.get("gunHeld", 0) for b in bots),
     }
     # A/B strength test (bot_ab 1): group 0 = current combat code, group 1 = baseline.
     for g in (0, 1):
@@ -145,6 +153,18 @@ def totals(rows):
         if aw[w]:
             t["dpa_" + name] = dw[w] / aw[w]
         t["dmg_" + name] = dw[w]
+    t["dmg_pistol_pct"] = 100.0 * dw[1] / max(sum(dw), 1)
+    lives = sum(r.get("lives", 0) for r in ok)
+    if lives:
+        alive = sum(r["alive_ticks"] for r in ok)
+        gl = sum(r["gun_lives"] for r in ok)
+        t["life_s"] = alive / lives / TICKS_PER_SEC
+        t["gun_lives_pct"] = 100.0 * gl / lives
+        t["gun_delay_s"] = sum(r["gun_delay"] for r in ok) / max(gl, 1) / TICKS_PER_SEC
+        t["gun_have_pct"] = 100.0 * sum(r["gun_ticks"] for r in ok) / alive
+        t["gun_held_pct"] = 100.0 * sum(r.get("gun_held", 0) for r in ok) / max(sum(r["gun_ticks"] for r in ok), 1)
+        sw = [sum(r["see_w"][w] for r in ok) for w in range(12)]
+        t["see_pistol_pct"] = 100.0 * (sw[0] + sw[1]) / max(sum(sw), 1)
     if any(r.get("ab0_bots") for r in ok):
         k0, k1 = sum(r["ab0_kills"] for r in ok), sum(r["ab1_kills"] for r in ok)
         d0, d1 = sum(r["ab0_dmg"] for r in ok), sum(r["ab1_dmg"] for r in ok)
@@ -182,7 +202,9 @@ HEADLINE = [("stuck_ev", "stuck events /bot-min", ".2f"), ("stuck_s", "stuck s /
             ("see_pct", "enemy in sight %", ".1f"), ("fire_pct", "firing when in sight %", ".1f"),
             ("dpa_pistol", "dmg/ammo pistol", ".2f"), ("dpa_shotgun", "dmg/ammo shotgun", ".2f"), ("dpa_chaingun", "dmg/ammo chaingun", ".2f"),
             ("dpa_rpg", "dmg/ammo rpg", ".1f"), ("dpa_pipe", "dmg/ammo pipebomb", ".1f"), ("dpa_devast", "dmg/ammo devastator", ".2f"),
-            ("dpa_freeze", "dmg/ammo freezer", ".2f"),
+            ("dpa_freeze", "dmg/ammo freezer", ".2f"), ("dmg_pistol_pct", "pistol share of dmg %", ".1f"),
+            ("life_s", "life s", ".1f"), ("gun_lives_pct", "lives with a real gun %", ".1f"), ("gun_delay_s", "s to the first real gun", ".1f"),
+            ("gun_have_pct", "alive with a real gun %", ".1f"), ("gun_held_pct", "  of which one in hand %", ".1f"), ("see_pistol_pct", "in sight with boot/pistol %", ".1f"),
             ("ab_kill_share", "A/B: new code's kill share %", ".1f"), ("ab_dmg_share", "A/B: new code's dmg share %", ".1f"),
             ("trips", "trips done", ".0f"), ("speed", "speed u/s", ".0f"), ("think_us", "max think us", ".0f"),
             ("errors", "errors", ".0f")]
