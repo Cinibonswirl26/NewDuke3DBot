@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
-"""Why do plans fail between two nodes of one component? Tally PLANCUT lines.
+"""Why do plans fail? Tally PLANCUT lines.
 
-With bot_debug 1, every failed plan whose start and goal share a graph component
-logs a PLANCUT line: how many nodes the search reached, and the links that cut
-that part off from the rest, grouped by reason, sector pair and door/panel
-sector (Path_DebugPlanCut in bot_path.cpp). Reasons:
+With bot_debug 1, every failed plan logs a PLANFAIL line (start and goal, with
+their graph components), then a PLANCUT line: how many nodes the search
+reached, and the links that cut that part off from the rest, grouped by
+reason, sector pair and door/panel sector (Path_DebugPlanCut in bot_path.cpp).
+By default only plans whose start and goal share a component are counted
+(something at run time cut them apart); --across counts the others instead
+(the bot stands in a region the graph does not join to its goal's: a trap,
+or a region whose way out is a lock or a breakable). Reasons:
   locked-far     a locked door whose switches can't be walked to from here
   locked-gaveup  this bot gave up on the door's switch lately
   locked-detour  the bot is on a switch detour (no locked links inside one)
@@ -18,7 +22,7 @@ sector (Path_DebugPlanCut in bot_path.cpp). Reasons:
   trap, fuel     into a trap region / a jetpack flight without the fuel
                  (nearly always cut; shown only when nothing else is)
 
-Usage: plancut.py LOGDIR... [--maps E1L2,E4L7] [--top 15]
+Usage: plancut.py LOGDIR... [--maps E1L2,E4L7] [--top 15] [--across]
 Several folders (seeds) are added up. Run with python3 -I. Nothing is written.
 """
 import collections
@@ -30,6 +34,7 @@ import sys
 ALWAYS = {"trap", "fuel"}
 CUT = re.compile(r" ([a-z-]+) (\d+)->(\d+) \(sect (-?\d+)\) x(\d+);")
 HEAD = re.compile(r"PLANCUT p(\d+) reached (\d+) nodes")
+FAIL = re.compile(r"PLANFAIL p(\d+) start \d+ \(sect -?\d+ frame -?\d+ comp (\d+)\) goal \d+ \(sect -?\d+ frame -?\d+ comp (\d+)\)")
 
 
 def main():
@@ -37,13 +42,15 @@ def main():
     if not args or args[0] in ("-h", "--help"):
         print(__doc__)
         return
-    maps, top, dirs = None, 15, []
+    maps, top, dirs, across = None, 15, [], False
     i = 0
     while i < len(args):
         if args[i] == "--maps":
             maps = set(args[i + 1].upper().split(",")); i += 2
         elif args[i] == "--top":
             top = int(args[i + 1]); i += 2
+        elif args[i] == "--across":
+            across = True; i += 1
         else:
             dirs.append(args[i]); i += 1
 
@@ -55,9 +62,14 @@ def main():
             m = os.path.basename(path)[:-4]
             if maps and m not in maps:
                 continue
+            same = {}  # player -> did their last failed plan stay in one component?
             for line in open(path, errors="replace"):
+                f = FAIL.search(line)
+                if f:
+                    same[f.group(1)] = f.group(2) == f.group(3)
+                    continue
                 h = HEAD.search(line)
-                if not h:
+                if not h or same.get(h.group(1), True) == across:
                     continue
                 per_map[m] += 1
                 cuts = [(w, int(a), int(b), int(s)) for w, a, b, s, _ in CUT.findall(line)]
@@ -67,7 +79,7 @@ def main():
                     causes[key] += 1
                     sizes[key].append(int(h.group(2)))
 
-    print("failed plans within one component, by map:")
+    print("failed plans %s, by map:" % ("across components" if across else "within one component"))
     print("  " + ", ".join("%s %d" % kv for kv in per_map.most_common()))
     print("\ntop causes (a failure names every door it was cut off by):")
     print("  %-6s %-14s %-12s %6s %s" % ("map", "reason", "sector", "plans", "nodes reached (median)"))

@@ -1030,6 +1030,9 @@ void DukeBot_GetInput(int snum, input_t *syn)
                                mv.aimSprite, trg->picnum, trg->statnum, trg->shade, range, dAng, dHoriz, fix16_to_int(p->q16horiz), p->curr_weapon, mv.wantWeapon,
                                p->ammo_amount[p->curr_weapon], !!(syn->bits & BIT(SK_FIRE)), mv.aimZ, p->pos.z);
             }
+            // Out of the blast of our pipebombs: set them off.
+            if (mv.detonate && p->curr_weapon == HANDREMOTE_WEAPON && p->kickback_pic == 0)
+                syn->bits |= BIT(SK_FIRE);
         }
 
         if (gItemSpr)

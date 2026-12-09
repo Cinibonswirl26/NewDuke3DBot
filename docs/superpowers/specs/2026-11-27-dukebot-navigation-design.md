@@ -1123,3 +1123,34 @@ A switch detour whose plan searched the graph and found no way to the switch (or
 The build changes the world while it tests links (doors opened, lifts moved, gates turned out) and must put it all back on every peer. `BotNav_BuildForMap` now copies every sector, wall and sprite before the build and compares them afterwards, logging any difference as an error. Its first run found a bug in the gate code: `Nav_OpenDoors` emptied the list of saved sectors, so the gates' floors were not put back. Both seeds now log no difference on any map.
 
 Against the previous commit, 2 seeds: stranded 2.29 → 2.02 s per bot-minute (E2L5 −9.85, E3L6 −1.56, E1L3 −1.29; E1L4 +1.43, with the same failed plans in both, so by chance), failed goals 696 → 540 (E4L1 −65, E3L6 −34, E1L2 −24, E2L5 −18), stuck events 1.21 → 1.22 per bot-minute, stuck time 9.19 → 8.92 s, item reach 82.6 → 82.8 %; the rest within noise. `determinism.sh` identical on E2L5, E4L1, E2L2 and E1L1.
+
+### Blowing E4L11's crater open with a pipebomb (2026-12-09)
+
+On E4L11, bots that spawn behind door 305 (component 79, about 3,400 nodes) have one way out: the teleporter behind that door. Its switch, DIPSWITCH sprite 514, is buried in a rock: sectors 209-217 carry SE13s with hitag 69 at angle 512, so each one only raises its floor, to 76 units over the floor of sector 372 around it. Four cracks on the rock (CRACK1-4, sprites 354-357) need an explosive. The region has pipebombs and no RPG. Getting a bot out took a chain of fixes:
+- **The switch's stand node.** It was chosen by height from the sealed floor, so it went to the rock's rim (sector 211). Even blown open, that floor is 52 units over the switch, so the switch never counted as live and A* called the door "locked-spent". A sprite switch now stands at one of its 16 nearest nodes from whose floor Use reaches the sprite, upright if one will do (`Nav_SpriteUseReach`).
+- **Lock reach.** A sealed breakable no longer counts as a wall when deciding whether a lock's switch is far, as long as it has a trigger that can be set off (`Nav_BreakHasTrigger`; the break triggers are now indexed first).
+- **Detours.** A* may cross sealed breakables on a switch detour. The follower starts a blast whenever the next link is one, on a detour too (`Path_StartBlast`, split out of the follower).
+- **Pipebombs.** A bot with no RPG may blow a crack with a thrown pipebomb.
+  - It throws from 1,024 to 1,536 units away with a short press. On level ground the bomb rolls to about 1,270 units, and it must stop in sight of the crack (`Path_PipebombThrowOk`).
+  - It runs as soon as the bomb leaves its hand; the game hands it the detonator.
+  - It goes to the cheapest node out of the blast of the bomb and of every crack and visible charge of that breakable: beyond the radius plus 256, or out of their sight from 8 and from 40 units over the floor. The nodes a step away must be out of their sight too (`Path_PipebombSafeAt`).
+  - It sets the bomb off only from that node.
+  - A crack's own blast has a pipebomb's radius and sets off the other cracks a few ticks later, so once the target is gone the bot holds still for a second.
+
+Each of these showed up in a test run:
+- Bots jump onto the sealed rock through sector 211. Its floor is raised only 12 units there, so it does not count as shut.
+- A bot stopped at the rock's edge with its centre over the drop, and from there saw a bomb that the edge node did not see.
+- A bot set off its bomb while falling off the rock, out of sight for a moment.
+- A bot that walked on to the switch was killed by the next crack.
+
+`PLANCUT` lines now follow every failed plan. `plancut.py --across` counts those of bots in another component than their goal.
+
+Against the previous commit, 2 seeds:
+- **E4L11:** failed goals 62 → 2, rooms visited 82.6 → 89.0 %, failed plans of bots cut off from their goal 56 → 0.
+- **Failed goals, all maps:** 540 → 429 (E4L11 −60, E3L1 −42, E3L6 −14; E4L3 +16).
+- **Failed plans:** of bots in another component than their goal 129 → 78; within one component 386 → 325.
+- **Stuck events and items:** stuck events 1.22 → 1.22 per bot-minute, items picked 11,990 → 12,116.
+- **Stranded time:** 2.02 → 2.08 s per bot-minute (E4L7, E3L6, E1L3). Per bot it moves both ways between seeds, and E4L7's second seed is the same match in both runs, so it is chance.
+- **Pipebomb blasts:** 7 in the two sweeps (E4L11 3, E3L1 2, E3L6 2).
+
+`determinism.sh` gave identical traces and reports on E4L11, E1L1, E2L8 and E3L6.

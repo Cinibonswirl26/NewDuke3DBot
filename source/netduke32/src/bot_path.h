@@ -80,6 +80,10 @@ typedef struct
     int32_t blastNode;     // ...from this node...
     int32_t blastMinDist;  // ...at least this far from it...
     int32_t blastUntil;    // ...giving up at this tick.
+    int32_t blastSafeNode;                           // A pipebomb thrown at a crack: where we wait out its blast (-1: not chosen yet)...
+    int16_t blastBomb;                               // ...and the bomb (-1: not thrown yet).
+    uint8_t blastRepicks;                            // Times the place to wait in turned out to be in its sight.
+    int32_t blastSettleUntil;                        // The trigger went off: wait for what it sets off until this tick (-1: not yet).
     int16_t blastGiveUpSect[BOTPATH_BLASTGIVEUPS];   // Breakable walls we could not open...
     int32_t blastGiveUpUntil[BOTPATH_BLASTGIVEUPS];  // ...left alone until these ticks.
 
@@ -154,6 +158,7 @@ typedef struct
     int16_t aimSprite;
     int32_t aimZ;
     int16_t wantWeapon;  // Weapon to switch to (-1: keep).
+    uint8_t detonate;    // Out of our pipebombs' blast: set them off (fire, holding the detonator).
 } BotMove_t;
 
 extern BotPath_t botPaths[MAXPLAYERS];

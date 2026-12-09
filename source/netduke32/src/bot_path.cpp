@@ -371,13 +371,17 @@ static int32_t Path_SwitchUseReach(NavSwitch_t const *sw, int32_t fz)
 }
 
 // Can a bot press sw now? Not a spent touchplate, and Use reaches it from
-// its stand node's floor as it is now.
+// its stand node's floor as it is now. A stand node on a sealed breakable
+// wall stands on its blown-open floor: the detour to the switch blows the wall
+// open on the way, if the bot can (E4L11's switch 514, buried in a crater
+// that a pipebomb opens).
 static bool Path_SwitchLive(NavSwitch_t const *sw)
 {
     if (sw->standNode < 0 || Path_SwitchSpent(sw))
         return false;
-    auto const n = &g_nav.nodes[sw->standNode];
-    return Path_SwitchUseReach(sw, getflorzofslope(n->sect, n->pos.x, n->pos.y)) != 0;
+    auto const    n  = &g_nav.nodes[sw->standNode];
+    int32_t const fz = BotNav_BreakShut(n->sect) ? g_nav.sectBreakFloor[n->sect] : getflorzofslope(n->sect, n->pos.x, n->pos.y);
+    return Path_SwitchUseReach(sw, fz) != 0;
 }
 
 // May a detour for sect use switch sw? A remote door's switches or
@@ -463,8 +467,8 @@ static int32_t Path_HitscanWeapon(DukePlayer_t const *p)
 }
 
 // What we can set off to open breakable sector `sect`: the trigger sprite
-// (charges first, any gun; then cracks, needing a rocket or devastator), or
-// -1. *weapon gets the weapon to use.
+// (charges first, any gun; then cracks, needing a blast: a rocket, or a
+// pipebomb dropped beside it), or -1. *weapon gets the weapon to use.
 // Calls fn(sprite, weapon) for every trigger of breakable sect this bot can
 // set off now, charges first, in index order; stops when fn returns true.
 template <typename F> static void Path_ForEachBreakTrigger(int playerNum, int16_t sect, F fn)
@@ -497,6 +501,8 @@ template <typename F> static void Path_ForEachBreakTrigger(int playerNum, int16_
                     w = RPG_WEAPON;
                 else if (p->gotweapon[DEVISTATOR_WEAPON] && p->ammo_amount[DEVISTATOR_WEAPON] > 0)
                     w = DEVISTATOR_WEAPON;
+                else if (p->gotweapon[HANDBOMB_WEAPON] && p->ammo_amount[HANDBOMB_WEAPON] > 0)
+                    w = HANDBOMB_WEAPON;  // E4L11's crater: pipebombs lie by the spawn cut off behind it.
             }
             if (w < 0)
                 continue;
@@ -573,29 +579,68 @@ static int16_t Path_FanWeapon(int playerNum)
 
 // How far to stay from what we shoot. A charge hurts about 40 at worst, so
 // a bit over 1000 away is fine and close enough to hit it with a pistol; a
-// rocket into a crack: outside most of the rocket's blast.
-static int32_t Path_BlastMinDist(int32_t triggerSprite)
+// rocket into a crack: outside most of the rocket's blast. A pipebomb is
+// thrown to roll up to it (Path_PipebombThrowOk).
+static int32_t Path_BlastMinDist(int32_t triggerSprite, int32_t weapon)
 {
+    if (weapon == HANDBOMB_WEAPON)
+        return 1024;
     return Path_IsCharge(sprite[triggerSprite].picnum) ? 1024 : max(g_rpgBlastRadius * 3 / 4, 768);
 }
 
-// Farthest to shoot from (bullets spread; rockets fly true).
-static int32_t Path_BlastMaxDist(int32_t triggerSprite)
+// Farthest to shoot from (bullets spread; rockets fly true), or to throw a
+// pipebomb from.
+static int32_t Path_BlastMaxDist(int32_t triggerSprite, int32_t weapon)
 {
+    if (weapon == HANDBOMB_WEAPON)
+        return 1536;
     return Path_IsCharge(sprite[triggerSprite].picnum) ? 2048 : 4096;
 }
 
-bool    BotPath_CostField(int playerNum, int32_t maxExpand);
-int32_t BotPath_CostToNode(int32_t node);
+// Where feet at node n are now: nodes on a sealed breakable stand on its
+// blown-open floor, under the raised floor that is there now (by a few units
+// only on E4L11's sector 211, which bots climb while it is sealed).
+static inline int32_t Path_NodeFloorNow(NavNode_t const *n)
+{
+    return min(n->pos.z, getflorzofslope(n->sect, n->pos.x, n->pos.y));
+}
+
+// Could a pipebomb thrown from node n at crack c set it off? Thrown
+// standing with a short press (P_TossPipebomb), a bomb starts 256 ahead,
+// rolls about 1,000 more on level ground and stops short of a wall, or bounces
+// off it. A wall within 512 ahead (a hitscan 40 units over the feet,
+// A_GetHitscanRange) would send it backwards. Its blast reaches the crack
+// only if the bomb sees it (A_RadiusDamage: 12 units over the bomb, 8 over
+// the crack's base): try where it should stop, a bit short of the crack.
+// From 1,024 or more away, the bomb is past the reach (788) at which anyone,
+// its owner too, picks up a bomb at rest.
+static bool Path_PipebombThrowOk(NavNode_t const *n, int32_t crack)
+{
+    auto const    c  = &sprite[crack];
+    int32_t const dx = c->x - n->pos.x, dy = c->y - n->pos.y;
+    int32_t const d   = max(Path_Dist2D(dx, dy), 1);
+    vec3_t const  eye = { n->pos.x, n->pos.y, Path_NodeFloorNow(n) - (40 << 8) };
+    hitdata_t     hit = {};
+    hitscan(&eye, n->sect, dx * 16384 / d, dy * 16384 / d, 0, &hit, CLIPMASK1);
+    if (hit.sect >= 0 && Path_Dist2D(hit.x - eye.x, hit.y - eye.y) < 512 + 32)
+        return false;
+    int32_t const land = min(d - 192, 1280);
+    int32_t const bx = n->pos.x + dx * land / d, by = n->pos.y + dy * land / d;
+    int16_t       bs = n->sect;
+    updatesector(bx, by, &bs);
+    if (bs < 0)
+        return false;
+    return cansee(c->x, c->y, c->z - (8 << 8), c->sectnum, bx, by, getflorzofslope(bs, bx, by) - (12 << 8), bs);
+}
 
 // A node to shoot from: sees the trigger, at least minDist from it, and the
 // cheapest for the bot to get to, by the cost field the caller computed (one
 // bounded search per detour, which is rare).
-static int32_t Path_BlastSpot(int32_t triggerSprite, int32_t minDist, int32_t *outCost)
+static int32_t Path_BlastSpot(int32_t triggerSprite, int32_t weapon, int32_t minDist, int32_t *outCost)
 {
     auto const    trg     = &sprite[triggerSprite];
     vec3_t const  aim     = { trg->x, trg->y, Path_SpriteCentreZ(triggerSprite) };
-    int32_t const maxDist = Path_BlastMaxDist(triggerSprite);
+    int32_t const maxDist = Path_BlastMaxDist(triggerSprite, weapon);
 
     int32_t best = -1, bestCost = INT32_MAX;
     for (int32_t i = 0; i < g_nav.numNodes; i++)
@@ -612,6 +657,8 @@ static int32_t Path_BlastSpot(int32_t triggerSprite, int32_t minDist, int32_t *o
         if (cost < 0 || cost >= bestCost)
             continue;
         if (!cansee(n->pos.x, n->pos.y, n->pos.z - NAV_EYE_STAND, n->sect, aim.x, aim.y, aim.z, trg->sectnum))
+            continue;
+        if (weapon == HANDBOMB_WEAPON && !Path_PipebombThrowOk(n, triggerSprite))
             continue;
         best = i, bestCost = cost;
     }
@@ -633,7 +680,7 @@ static void Path_DebugBlastNone(int playerNum, int16_t sect)
         if (t->hitag != hitag)
             continue;
         auto const    spr = &sprite[t->sprite];
-        int32_t const md = Path_BlastMinDist(t->sprite), xd = Path_BlastMaxDist(t->sprite);
+        int32_t const md = Path_BlastMinDist(t->sprite, -1), xd = Path_BlastMaxDist(t->sprite, -1);
         int32_t       inRange = 0, reach = 0, see = 0;
         vec3_t const  aim = { spr->x, spr->y, Path_SpriteCentreZ(t->sprite) };
         for (int32_t n = 0; n < g_nav.numNodes; n++)
@@ -779,11 +826,11 @@ static bool Path_LinkUsable(NavLink_t const *l, int32_t from)
         return false;
 
     // Breakable wall still sealed: usable if this bot can set it off (and is
-    // not already busy with a detour, nor gave up on this one lately).
+    // not already blowing one open, nor gave up on this one lately). On a
+    // switch detour too: E4L11's switch 514 is buried in a crater.
     if ((l->flags & NLF_BREAK) && BotNav_BreakShut(l->sect))
     {
-        if (!astarBot || astarBot->detourSwitch >= 0 || astarBot->blastSect >= 0
-            || Path_BlastGaveUp(astarBot, l->sect))
+        if (!astarBot || astarBot->blastSect >= 0 || Path_BlastGaveUp(astarBot, l->sect))
             return false;
         return Path_BreakTrigger((int)(astarBot - botPaths), l->sect, NULL) >= 0;
     }
@@ -1297,7 +1344,7 @@ static void Path_DebugPlanCut(int playerNum, int32_t start)
                 why = "trap";
             else if ((l->flags & NLF_BREAK) && BotNav_BreakShut(l->sect))
             {
-                if (!astarBot || astarBot->detourSwitch >= 0 || astarBot->blastSect >= 0)
+                if (!astarBot || astarBot->blastSect >= 0)
                     why = "break-busy";
                 else if (Path_BlastGaveUp(astarBot, l->sect))
                     why = "break-gaveup";
@@ -1403,7 +1450,7 @@ bool BotPath_Plan(int playerNum, vec3_t const *goal, int16_t goalSect)
             OSD_Printf("PLANFAIL p%d start %d (sect %d frame %d comp %d) goal %d (sect %d frame %d comp %d)\n", playerNum, start, g_nav.nodes[start].sect,
                        BotNav_NodeFrame(start), g_nav.nodes[start].component, goalNode, g_nav.nodes[goalNode].sect, BotNav_NodeFrame(goalNode),
                        g_nav.nodes[goalNode].component);
-        if (bot_debug && g_nav.nodes[start].component == g_nav.nodes[goalNode].component)
+        if (bot_debug)
             Path_DebugPlanCut(playerNum, start);
         return false;
     }
@@ -1868,6 +1915,271 @@ static int32_t Path_PickUnlockSwitch(int playerNum, int16_t sect)
     return -2;
 }
 
+// ---- Pipebombs ------------------------------------------------------------
+
+// Is bomb b's blast out of reach from feet position (x, y, z) in sect? It
+// hurts within its radius what it sees (A_RadiusDamage: 8 units over the
+// feet to 12 over the bomb); a margin for the radius, which counts height. A
+// place to wait in (margin) must be out of its sight from the eye too: a bot
+// standing a little off it, or higher, might see it.
+static bool Path_PipebombCannotReach(spritetype const *b, int32_t x, int32_t y, int32_t z, int16_t sect, bool margin = false)
+{
+    int32_t const r = g_pipebombBlastRadius + 256;
+    if (klabs(x - b->x) >= r || klabs(y - b->y) >= r || Path_Dist2D(x - b->x, y - b->y) >= r)
+        return true;
+    if (cansee(x, y, z - (8 << 8), sect, b->x, b->y, b->z - (12 << 8), b->sectnum))
+        return false;
+    return !margin || !cansee(x, y, z - NAV_EYE_STAND, sect, b->x, b->y, b->z - (12 << 8), b->sectnum);
+}
+
+// Out of the blast of every pipebomb of ours?
+// What the blast of a bomb by a crack sets off, as far as it hurts: the
+// cracks of that breakable go off with a pipebomb's blast (and set off each
+// other), and so do its charges that can be seen; hidden ones only open it.
+// A bot killed by the crack it blew was E4L11's first try.
+static bool Path_BlastTriggersCannotReach(int16_t blastSect, int32_t x, int32_t y, int32_t z, int16_t sect, bool margin)
+{
+    int32_t const hitag = BotNav_BreakHitag(blastSect);
+    for (int32_t i = 0; i < g_nav.numBreakTriggers; i++)
+    {
+        auto const t   = &g_nav.breakTriggers[i];
+        auto const spr = &sprite[t->sprite];
+        // The hitag check: a gone trigger's slot may hold another sprite now.
+        if (t->hitag == hitag && spr->statnum != MAXSTATUS && spr->hitag == hitag && (t->explosive || spr->xrepeat > 0)
+            && !Path_PipebombCannotReach(spr, x, y, z, sect, margin))
+            return false;
+    }
+    return true;
+}
+
+static bool Path_PipebombsSafe(int playerNum)
+{
+    auto const p  = g_player[playerNum].ps;
+    auto const me = &sprite[p->i];
+    for (int32_t i = headspritestat[STAT_ACTOR]; i >= 0; i = nextspritestat[i])
+        if (sprite[i].picnum == HEAVYHBOMB && sprite[i].owner == p->i && !Path_PipebombCannotReach(&sprite[i], me->x, me->y, me->z, me->sectnum))
+            return false;
+    return Path_BlastTriggersCannotReach(botPaths[playerNum].blastSect, me->x, me->y, me->z, me->sectnum, false);
+}
+
+// Is node n out of bomb b's blast, with room to spare: so are the nodes a
+// step away? A bot stopping at the edge of a rise, its centre over the drop,
+// sees what the node at the edge does not (E4L11's sealed crater).
+static bool Path_PipebombSafeAt(spritetype const *b, int16_t blastSect, int32_t node)
+{
+    auto const    n  = &g_nav.nodes[node];
+    int32_t const fz = Path_NodeFloorNow(n);
+    if (!Path_PipebombCannotReach(b, n->pos.x, n->pos.y, fz, n->sect, true) || !Path_BlastTriggersCannotReach(blastSect, n->pos.x, n->pos.y, fz, n->sect, true))
+        return false;
+    for (int32_t li = n->firstLink, le = li + n->numLinks; li < le; li++)
+    {
+        auto const    m   = &g_nav.nodes[g_nav.links[li].to];
+        int32_t const mfz = Path_NodeFloorNow(m);
+        if (Path_Dist2D(m->pos.x - n->pos.x, m->pos.y - n->pos.y) <= 192
+            && (!Path_PipebombCannotReach(b, m->pos.x, m->pos.y, mfz, m->sect)
+                || !Path_BlastTriggersCannotReach(blastSect, m->pos.x, m->pos.y, mfz, m->sect, false)))
+            return false;
+    }
+    return true;
+}
+
+// The node out of bomb's blast that is cheapest to get to, or -1.
+static int32_t Path_PipebombSafeNode(int playerNum, int32_t bomb, int32_t *outCost)
+{
+    if (!BotPath_CostField(playerNum, BOTPATH_MAXEXPAND / 2))
+        return -1;
+    auto const b    = &sprite[bomb];
+    int32_t    best = -1, bestCost = INT32_MAX;
+    for (int32_t i = 0; i < g_nav.numNodes; i++)
+    {
+        auto const n = &g_nav.nodes[i];
+        if (n->flags & (NNF_ORPHAN | NNF_UNDERWATER | NNF_HAZARD))
+            continue;
+        int32_t const cost = BotPath_CostToNode(i);
+        if (cost < 0 || cost >= bestCost || !Path_PipebombSafeAt(b, botPaths[playerNum].blastSect, i))
+            continue;
+        best = i, bestCost = cost;
+    }
+    *outCost = bestCost;
+    return best;
+}
+
+// Blowing a crack open with a pipebomb: throw one at it (a short press of
+// fire: held, the throw goes farther), get out of its blast at once, and set
+// it off with the detonator, which the game hands us after the throw. Returns
+// false to give up: no bombs left, nowhere safe, or the detonator put away in
+// a fight with bombs still in hand (the pipebomb key then gives a bomb, not
+// the detonator: P_CheckDetonatorSpecialCase).
+static bool Path_PipebombBlast(int playerNum, BotMove_t *out)
+{
+    auto const    bp      = &botPaths[playerNum];
+    auto const    p       = g_player[playerNum].ps;
+    auto const    trg     = &sprite[bp->blastSprite];
+    vec3_t const  aim     = { trg->x, trg->y, Path_SpriteCentreZ(bp->blastSprite) };
+    int32_t const kb      = p->kickback_pic;
+    bool const    holding = p->curr_weapon == HANDBOMB_WEAPON;
+    int32_t const tossAt  = aplWeaponHoldDelay[HANDBOMB_WEAPON][playerNum];
+
+    // Ours still out? (Gone: it went off, or someone picked it up.)
+    if (bp->blastBomb >= 0)
+    {
+        auto const b = &sprite[bp->blastBomb];
+        if (b->statnum != STAT_ACTOR || b->picnum != HEAVYHBOMB || b->owner != p->i)
+            bp->blastBomb = -1, bp->blastSafeNode = -1;
+    }
+    // Just thrown: the newest bomb of ours (sprites go in at the head of
+    // their list).
+    if (bp->blastBomb < 0 && holding && kb >= tossAt)
+        for (int32_t i = headspritestat[STAT_ACTOR]; i >= 0 && bp->blastBomb < 0; i = nextspritestat[i])
+            if (sprite[i].picnum == HEAVYHBOMB && sprite[i].owner == p->i)
+                bp->blastBomb = (int16_t)i;
+
+    if (bp->blastBomb < 0)
+    {
+        auto const    stand   = &g_nav.nodes[bp->blastNode];
+        int32_t const d       = Path_Dist2D(stand->pos.x - p->pos.x, stand->pos.y - p->pos.y);
+        bool const    winding = holding && kb > 0 && kb < tossAt;
+        if (!winding && p->ammo_amount[HANDBOMB_WEAPON] <= 0)
+            return false;
+        if (winding || d < 64)
+        {
+            // At the spot: face the crack, look level (looking down makes
+            // a shorter, lower throw) and press once; hold still until the
+            // bomb leaves the hand.
+            Path_ClearMove(out);
+            out->faceAngle   = getangle(aim.x - p->pos.x, aim.y - p->pos.y);
+            out->wantWeapon  = HANDBOMB_WEAPON;
+            out->aimSprite   = bp->blastSprite;
+            out->aimZ        = p->pos.z;
+            out->fire        = holding && kb == 0;
+            bp->progressTick = gameTick;
+            return true;
+        }
+        BotPath_MoveToInner(playerNum, &stand->pos, stand->sect, out);
+        out->wantWeapon = HANDBOMB_WEAPON;
+        out->aimSprite  = -1;
+        return true;
+    }
+
+    // Thrown: keep the weapon we have (the game swaps in the detonator when
+    // the throw is over); with no bombs left in hand, the pipebomb key gives
+    // the detonator back.
+    bool const timed  = Gv_GetVarByLabel("PIPEBOMB_CONTROL", PIPEBOMB_REMOTE, -1, playerNum) & PIPEBOMB_TIMER;
+    bool const remote = p->curr_weapon == HANDREMOTE_WEAPON;
+    if (!timed && !remote && !(holding && kb > 0) && p->ammo_amount[HANDBOMB_WEAPON] > 0)
+        return false;
+    int16_t const want = timed ? -1 : remote ? HANDREMOTE_WEAPON : HANDBOMB_WEAPON;
+
+    if (bp->blastSafeNode < 0)
+    {
+        int32_t cost      = 0;
+        bp->blastSafeNode = Path_PipebombSafeNode(playerNum, bp->blastBomb, &cost);
+        if (bot_debug)
+            OSD_Printf("BLAST p%d sector %d: pipebomb %d at %d %d (crack %d at %d %d), waiting at node %d (cost %d)\n", playerNum, bp->blastSect, bp->blastBomb,
+                       sprite[bp->blastBomb].x, sprite[bp->blastBomb].y, bp->blastSprite, trg->x, trg->y, bp->blastSafeNode, cost);
+        if (bp->blastSafeNode < 0)
+            return false;
+    }
+
+    // At the place chosen (not just out of sight for a moment, falling off
+    // a ledge on the way): set it off. Chosen while the bomb was still
+    // rolling: if it stopped in sight of the place, choose again, a few times.
+    auto const safe  = &g_nav.nodes[bp->blastSafeNode];
+    bool const there = Path_Dist2D(safe->pos.x - p->pos.x, safe->pos.y - p->pos.y) < 64 && p->on_ground;
+    if (there && Path_PipebombsSafe(playerNum))
+    {
+        if (bot_debug && !timed && (gameTick & 7) == 0)
+            OSD_Printf("BLAST p%d sector %d: setting off pipebomb %d from %d %d %d sect %d, weapon %d\n", playerNum, bp->blastSect, bp->blastBomb, p->pos.x,
+                       p->pos.y, p->pos.z, p->cursectnum, p->curr_weapon);
+        Path_ClearMove(out);
+        out->faceAngle   = -1;  // Keep facing as we are.
+        out->wantWeapon  = want;
+        out->detonate    = !timed;
+        bp->progressTick = gameTick;
+        return true;
+    }
+    if (there && sprite[bp->blastBomb].xvel == 0)
+    {
+        if (++bp->blastRepicks > 3)
+            return false;
+        bp->blastSafeNode = -1;
+    }
+    BotPath_MoveToInner(playerNum, &safe->pos, safe->sect, out);
+    out->wantWeapon = want;
+    out->aimSprite  = -1;
+    return true;
+}
+
+// Next link goes through a sealed breakable wall: set out to blow it open.
+// Also on a switch detour (E4L11's switch 514, buried in a crater).
+static void Path_StartBlast(int playerNum)
+{
+    auto const bp = &botPaths[playerNum];
+    if (!bp->valid || bp->cur >= bp->len || bp->blastSect >= 0)
+        return;
+    auto const wp = &bp->wp[bp->cur];
+    if (!(wp->linkFlags & NLF_BREAK) || !BotNav_BreakShut(wp->linkSect))
+        return;
+    // Next link goes through a sealed breakable wall: shoot it open,
+    // at whichever of its triggers is cheapest to get a shot at. The
+    // first in index order may be out of reach: E1L3's wall 233 has
+    // nine charges, three of them in the rooms behind it where bots
+    // spawn. Search as the detour will plan: no sealed breakable walls
+    // on the way.
+    int32_t weapon = -1, trigger = -1, minDist = 0, cost = 0, spot = -1;
+    bp->blastSect = wp->linkSect;
+    if (Path_BreakTrigger(playerNum, wp->linkSect, NULL) >= 0 && BotPath_CostField(playerNum, BOTPATH_MAXEXPAND / 2))
+    {
+        // A safe distance first; then closer, taking some blast damage.
+        for (int32_t close = 0; close < 2 && spot < 0; close++)
+        {
+            int32_t bestCost = INT32_MAX;
+            Path_ForEachBreakTrigger(playerNum, wp->linkSect,
+                                     [&](int32_t t, int32_t w)
+                                     {
+                                         int32_t const md = Path_BlastMinDist(t, w);
+                                         int32_t       c  = 0;
+                                         int32_t const s  = Path_BlastSpot(t, w, (close && w != HANDBOMB_WEAPON) ? 512 : md, &c);
+                                         if (s >= 0 && c < bestCost)
+                                             bestCost = c, spot = s, trigger = t, weapon = w, minDist = md, cost = c;
+                                         return false;
+                                     });
+        }
+    }
+    bp->blastSect = -1;
+
+    if (spot >= 0)
+    {
+        bp->blastSect    = wp->linkSect;
+        bp->blastSprite  = (int16_t)trigger;
+        bp->blastWeapon  = (int16_t)weapon;
+        bp->blastNode    = spot;
+        bp->blastMinDist = (Path_Dist2D(g_nav.nodes[spot].pos.x - sprite[trigger].x, g_nav.nodes[spot].pos.y - sprite[trigger].y) >= minDist) ? minDist : 512;
+        // Time to get there (twice the plan, fights on the way) and
+        // shoot; a pipebomb also has to be waited out from afar.
+        bp->blastUntil       = gameTick + 2 * cost / NAV_COST_SCALE + (weapon == HANDBOMB_WEAPON ? 30 : 15) * REALGAMETICSPERSEC;
+        bp->blastSafeNode    = -1;
+        bp->blastBomb        = -1;
+        bp->blastRepicks     = 0;
+        bp->blastSettleUntil = -1;
+        // On a switch detour (a switch buried in a crater): the detour
+        // waits for the blast.
+        if (bp->detourSwitch >= 0)
+            bp->detourUntil = max(bp->detourUntil, bp->blastUntil + 15 * REALGAMETICSPERSEC);
+        bp->valid = 0;
+        if (bot_debug)
+            OSD_Printf("BLAST p%d sector %d: shooting sprite %d (pic %d) with weapon %d from node %d\n", playerNum, wp->linkSect, trigger, sprite[trigger].picnum,
+                       weapon, spot);
+    }
+    else
+    {
+        if (bot_debug)
+            Path_DebugBlastNone(playerNum, wp->linkSect);
+        Path_BlastGiveUp(bp, wp->linkSect);  // Nowhere to shoot from.
+        bp->valid = 0;
+    }
+}
+
 static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goalSect, BotMove_t *out)
 {
     auto       bp = &botPaths[playerNum];
@@ -1881,9 +2193,34 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
         bool const lit     = trg->statnum != MAXSTATUS && trg->shade == -32;  // A charge counting down.
         bool const present = trg->statnum != MAXSTATUS;
 
-        if (!BotNav_BreakShut(bp->blastSect) || gameTick > bp->blastUntil || (!present && !lit))
+        bool end    = !BotNav_BreakShut(bp->blastSect) || gameTick > bp->blastUntil || (!present && !lit);
+        bool gaveUp = gameTick > bp->blastUntil || !present;
+
+        // The charge or crack went off: its blast sets off the others it
+        // reaches over the next few ticks. Stay out of their way a moment
+        // (E4L11: a bot walking on to the switch was killed by the next crack).
+        if (!present && gameTick <= bp->blastUntil)
         {
-            if (gameTick > bp->blastUntil || !present)
+            if (bp->blastSettleUntil < 0)
+                bp->blastSettleUntil = gameTick + REALGAMETICSPERSEC;
+            if (gameTick < bp->blastSettleUntil)
+            {
+                Path_ClearMove(out);
+                out->faceAngle   = -1;
+                bp->progressTick = gameTick;
+                return;
+            }
+        }
+        if (!end && bp->blastWeapon == HANDBOMB_WEAPON)
+        {
+            if (Path_PipebombBlast(playerNum, out))
+                return;
+            end = gaveUp = true;
+        }
+
+        if (end)
+        {
+            if (gaveUp)
             {
                 Path_BlastGiveUp(bp, bp->blastSect);  // Didn't work: leave it alone for a while.
             }
@@ -1903,7 +2240,7 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
 
             // At the spot, or anywhere in range that sees it: shoot.
             if (d < 64
-                || (range >= bp->blastMinDist && range <= Path_BlastMaxDist(bp->blastSprite)
+                || (range >= bp->blastMinDist && range <= Path_BlastMaxDist(bp->blastSprite, bp->blastWeapon)
                     && cansee(p->pos.x, p->pos.y, p->pos.z, p->cursectnum, aim.x, aim.y, aim.z, trg->sectnum)))
             {
                 Path_ClearMove(out);
@@ -2039,6 +2376,7 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
             }
 
             BotPath_MoveToInner(playerNum, &stand->pos, stand->sect, out);
+            Path_StartBlast(playerNum);
             // The cost check took a switch it could not rule out within its
             // node budget, and the full search finds no way there (E4L1: switch
             // 33 for sector 115 stands behind locked sectors 93 and 97). Give
@@ -2102,58 +2440,8 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
                                g_nav.switches[sw].keyBit);
             }
         }
-        else if ((wp->linkFlags & NLF_BREAK) && BotNav_BreakShut(wp->linkSect) && bp->blastSect < 0)
-        {
-            // Next link goes through a sealed breakable wall: shoot it open,
-            // at whichever of its triggers is cheapest to get a shot at. The
-            // first in index order may be out of reach: E1L3's wall 233 has
-            // nine charges, three of them in the rooms behind it where bots
-            // spawn. Search as the detour will plan: no sealed breakable walls
-            // on the way.
-            int32_t weapon = -1, trigger = -1, minDist = 0, cost = 0, spot = -1;
-            bp->blastSect = wp->linkSect;
-            if (Path_BreakTrigger(playerNum, wp->linkSect, NULL) >= 0 && BotPath_CostField(playerNum, BOTPATH_MAXEXPAND / 2))
-            {
-                // A safe distance first; then closer, taking some blast damage.
-                for (int32_t close = 0; close < 2 && spot < 0; close++)
-                {
-                    int32_t bestCost = INT32_MAX;
-                    Path_ForEachBreakTrigger(playerNum, wp->linkSect,
-                                             [&](int32_t t, int32_t w)
-                                             {
-                                                 int32_t const md = Path_BlastMinDist(t);
-                                                 int32_t       c  = 0;
-                                                 int32_t const s  = Path_BlastSpot(t, close ? 512 : md, &c);
-                                                 if (s >= 0 && c < bestCost)
-                                                     bestCost = c, spot = s, trigger = t, weapon = w, minDist = md, cost = c;
-                                                 return false;
-                                             });
-                }
-            }
-            bp->blastSect = -1;
-
-            if (spot >= 0)
-            {
-                bp->blastSect    = wp->linkSect;
-                bp->blastSprite  = (int16_t)trigger;
-                bp->blastWeapon  = (int16_t)weapon;
-                bp->blastNode    = spot;
-                bp->blastMinDist = (Path_Dist2D(g_nav.nodes[spot].pos.x - sprite[trigger].x, g_nav.nodes[spot].pos.y - sprite[trigger].y) >= minDist) ? minDist : 512;
-                // Time to get there (twice the plan, fights on the way) and shoot.
-                bp->blastUntil = gameTick + 2 * cost / NAV_COST_SCALE + 15 * REALGAMETICSPERSEC;
-                bp->valid        = 0;
-                if (bot_debug)
-                    OSD_Printf("BLAST p%d sector %d: shooting sprite %d (pic %d) with weapon %d from node %d\n", playerNum, wp->linkSect, trigger, sprite[trigger].picnum,
-                               weapon, spot);
-            }
-            else
-            {
-                if (bot_debug)
-                    Path_DebugBlastNone(playerNum, wp->linkSect);
-                Path_BlastGiveUp(bp, wp->linkSect);  // Nowhere to shoot from.
-                bp->valid = 0;
-            }
-        }
+        else
+            Path_StartBlast(playerNum);
     }
 }
 

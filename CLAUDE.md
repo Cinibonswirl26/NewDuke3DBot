@@ -46,7 +46,7 @@ decision code (`bot_debug.*` is exempt).
 |---|---|
 | `source/netduke32/src/bot_sim.*` | Side-effect-free replica of the player physics in `P_ProcessInput` |
 | `source/netduke32/src/bot_nav.*` | Nav graph: sampling, typed links, lifts, transports, switches and keys, jetpack links, reachability |
-| `source/netduke32/src/bot_path.*` | A*, cost fields, path following, link actions, lift and door use, switch detours, ledge guard, Use safety |
+| `source/netduke32/src/bot_path.*` | A*, cost fields, path following, link actions, lift and door use, switch detours, breakable-wall blasts (shot, or a thrown pipebomb), ledge guard, Use safety |
 | `source/netduke32/src/bot_debug.*` | Test harness and console commands (`bot_navtest`, `bot_trace`, `bot_physics`, `bot_turbo`, ...) |
 | `source/netduke32/src/dukebot.*` | The bot brain: item choice, navigation goals, the per-tick flow; also the original combat code, kept verbatim as the A/B baseline (`Baseline_*`) |
 | `source/netduke32/src/bot_combat.*` | Combat: noticing enemies (sight, hearing, being hit), aiming (lead, aim error, fire when lined up), weapon choice by range, splash safety, strafing and dodging, inventory |
@@ -114,7 +114,7 @@ python3 -I tools/bottest/sectsprites.py $DUKE3D_GRP E3L1 241             # every
 python3 -I tools/bottest/navquery.py navdump.txt sect 201 | comp 51 | node 123 | split | png 201 out.png  # graph around a spot / how a map falls apart; links show their door as walk[door]@176
 python3 -I tools/bottest/navquery.py old.nav diff new.nav   # two builds of one map: sectors that left/joined the main part, link changes
 python3 -I tools/bottest/clipsprites.py $DUKE3D_GRP tools/bottest/logs-s1   # which sprites block bots (STUCKC), by type and worst sprites
-python3 -I tools/bottest/plancut.py tools/bottest/logs-s1 [--maps E1L2,E4L7]   # why plans fail inside one component (PLANCUT lines: the cut links by reason)
+python3 -I tools/bottest/plancut.py tools/bottest/logs-s1 [--maps E1L2,E4L7] [--across]   # why plans fail (PLANCUT lines: the cut links by reason; --across: plans between components)
 DUMP=1 SEED=1 LOGOUT=/tmp/x JOBS=4 tools/bottest/logsweep.sh 9000 8 && python3 -I tools/bottest/splits.py /tmp/x $DUKE3D_GRP  # census of split regions, all maps
 SPLITS=1 SEED=1 LOGOUT=/tmp/y JOBS=4 tools/bottest/logsweep.sh 30 8 && python3 -I tools/bottest/borders.py /tmp/y  # why regions are cut off (border pairs tested both ways)
 ```
@@ -158,9 +158,10 @@ Things that will bite you:
   between seeds.
 - `bot_debug 1` log lines worth grepping: `STUCK*`, `REPATH`, `STUCK-LOOP`, `PLANFAIL`,
   `BLAST` (breakable-wall detours), `FAN` (shooting a fan in the way), `AIM`, `BREAKABLE`, `DEATH`, `AVOID` (feelers),
-  `PLANCUT` (after a `PLANFAIL` inside one component: which links A* refused at the edge of what it
+  `PLANCUT` (after every `PLANFAIL`: which links A* refused at the edge of what it
   reached, and why: locked, swing, bridge, break, pad, trap), `BLASTNONE` (a breakable with nowhere to shoot
-  a trigger from: each trigger, nodes in range the bot reaches, and how many see it). `bot_debug 2` adds `USEPROBE` (each
+  a trigger from: each trigger, nodes in range the bot reaches, and how many see it), `nav: switch ... no node
+  to stand on` (at the build). `bot_debug 2` adds `USEPROBE` (each
   switch press: the neartag hits at three heights and whether the activator is still moving).
 - Bots must never end the round: no exit sectors, exit switches or nuke buttons
   (`Path_SafeToUse`).
@@ -203,6 +204,13 @@ Things that will bite you:
   in (`Nav_DoorRank`; a reverse walk copy is re-tested when its door is one of its ends).
 - Use probes straight ahead (P_CheckSectors), so a bot must face a door or switch to press
   it: the path code sets `faceUse`, which beats combat aim.
+- An SE13 with angle 512 moves only the plane nearer its z, so a "sealed" breakable can be a
+  raised floor with a walkable top (E4L11's crater is a rock 76 units over the floor around it;
+  bots jump onto sector 211, raised only 12, and walk across). A crack (CRACK1-4) goes off with a
+  pipebomb's blast radius and sets off every other crack its blast reaches, a few ticks later.
+- Pipebomb blasts (`Path_PipebombBlast`): a short press throws a bomb about 1,270 units on
+  level ground; the game swaps in the detonator after the throw (PIPEBOMB_CONTROL remote).
+  Anyone not full picks up a resting bomb within 788 units, its owner too.
 - A 20-unit step (`PLAYER_STEP_HEIGHT`) only works with the eye exactly at its height, and the
   engine lets the eye rest up to 2 units low, so the build replays rises over about 18 units with
   the replica from a low eye (`NAV_EYE_SETTLE`) and makes them jumps when the walk fails.

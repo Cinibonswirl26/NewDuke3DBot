@@ -3486,6 +3486,19 @@ static uint8_t Nav_KeyBitForPal(int pal)
     return 0;
 }
 
+// Can Use find sprite switch spriteNum from the floor at fz? 0: no (over a
+// standing eye, or under the floor), 1: standing, 2: only crouching. As
+// Path_SwitchUseReach.
+static int32_t Nav_SpriteUseReach(int32_t spriteNum, int32_t fz)
+{
+    int32_t       height = 0;
+    int32_t const bottom = sprite[spriteNum].z + spriteheightofs(spriteNum, &height, 1);
+    int32_t const top    = bottom - height;
+    if (bottom < fz - NAV_EYE_STAND || top > fz - (2 << 8))
+        return 0;
+    return top <= fz - NAV_EYE_STAND + (16 << 8) ? 1 : 2;
+}
+
 static void Nav_AddSwitch(int16_t wallNum, int16_t spriteNum)
 {
     NavSwitch_t sw;
@@ -3537,6 +3550,25 @@ static void Nav_AddSwitch(int16_t wallNum, int16_t spriteNum)
     // Never stand inside a door: it may be the very door this switch opens.
     vec3_t standPos = { standXY.x, standXY.y, getflorzofslope(sect, standXY.x, standXY.y) };
     sw.standNode    = BotNav_NearestNodeEx(&standPos, sect, 384, false, sw.touch ? 0 : NNF_DOOR);
+    if (spriteNum >= 0 && !sw.touch)
+    {
+        // A sprite switch: Use finds it only within its height
+        // (Path_SwitchUseReach), so stand on a floor from which it does,
+        // upright if one will do. Its sector's floor may be raised for now
+        // (E4L11's switch 514, in a crater a pipebomb blows open: the
+        // nearest node by height was on the crater's rim, 52 units over it).
+        int32_t       near16[16];
+        int32_t const count = BotNav_NearestNodesEx(&standPos, sect, 384, false, NNF_DOOR, near16, 16);
+        int32_t       best = -1, bestReach = 0;
+        for (int32_t i = 0; i < count && bestReach != 1; i++)
+        {
+            int32_t const reach = Nav_SpriteUseReach(spriteNum, g_nav.nodes[near16[i]].pos.z);
+            if (reach && (!bestReach || reach < bestReach))
+                best = near16[i], bestReach = reach;
+        }
+        if (best >= 0)
+            sw.standNode = best;
+    }
     if (sw.standNode < 0 && !sw.touch)
     {
         // Switch in a niche too small to stand in: Use reaches 1280 units,
@@ -3550,7 +3582,12 @@ static void Nav_AddSwitch(int16_t wallNum, int16_t spriteNum)
         }
     }
     if (sw.standNode < 0)
+    {
+        if (bot_debug)
+            OSD_Printf("nav: switch %s %d (lotag %d) in sect %d at %d %d %d: no node to stand on\n", wallNum >= 0 ? "wall" : "sprite",
+                       wallNum >= 0 ? wallNum : spriteNum, sw.lotag, sect, standPos.x, standPos.y, standPos.z);
         return;
+    }
 
     auto const n = &g_nav.nodes[sw.standNode];
     sw.faceAngle = getangle(sw.pos.x - n->pos.x, sw.pos.y - n->pos.y);
@@ -3665,6 +3702,8 @@ static void Nav_IndexPuzzles(void)
     }
 }
 
+static bool Nav_BreakHasTrigger(int16_t sect);
+
 // A locked link is only worth planning through from where a switch that
 // opens it can be reached on foot without going through locked links (the
 // detour rule in bot_path.cpp). A subway door whose switches are all on one
@@ -3713,14 +3752,16 @@ static void Nav_IndexLockReach(void)
     }
 
     // Reverse links (CSR) over what a detour may use: no flights, no locks,
-    // and no breakable walls still sealed (a bot on a switch detour doesn't
-    // blast: Path_LinkUsable). E3L6: door 66's switch is outside; from inside,
-    // the only other way to it is the sealed wall of sector 81.
+    // and no sealed breakable walls with nothing to set them off. A bot on a
+    // switch detour blasts one on the way if it holds the weapon for it
+    // (Path_LinkUsable): E4L11's switch 514 is buried in a crater that a
+    // pipebomb opens; E3L6's door 66 has its switch outside, and from inside
+    // the only other way to it is through the sealed wall of sector 81.
     int32_t *start = (int32_t *)Xcalloc(n + 1, sizeof(int32_t));
     int32_t *from  = (int32_t *)Xmalloc(max(numLinks, 1) * sizeof(int32_t));
     auto     ok    = [](NavLink_t const *l)
     {
-        return l->type != NL_JETPACK && !(l->flags & NLF_LOCKED) && !((l->flags & NLF_BREAK) && BotNav_BreakShut(l->sect));
+        return l->type != NL_JETPACK && !(l->flags & NLF_LOCKED) && !((l->flags & NLF_BREAK) && BotNav_BreakShut(l->sect) && !Nav_BreakHasTrigger(l->sect));
     };
     for (int32_t l = 0; l < numLinks; l++)
         if (ok(&g_nav.links[l]))
@@ -4118,6 +4159,22 @@ static void Nav_IndexBreakTriggers(void)
         g_nav.breakTriggers = (NavBreakTrigger_t *)Xrealloc(g_nav.breakTriggers, (g_nav.numBreakTriggers + 1) * sizeof(NavBreakTrigger_t));
         g_nav.breakTriggers[g_nav.numBreakTriggers++] = { (int16_t)i, spr->hitag, (uint8_t)crack };
     }
+}
+
+// Something a bot might set off to open breakable sect: a crack, or a
+// charge it can see and hit (small charges spawn hidden: only a crack sets
+// them off).
+static bool Nav_BreakHasTrigger(int16_t sect)
+{
+    int32_t const hitag = BotNav_BreakHitag(sect);
+    for (int32_t i = 0; i < g_nav.numBreakTriggers; i++)
+    {
+        auto const t   = &g_nav.breakTriggers[i];
+        auto const spr = &sprite[t->sprite];
+        if (t->hitag == hitag && (t->explosive || (spr->xrepeat > 0 && !(spr->cstat & 32768) && (spr->cstat & CSTAT_SPRITE_BLOCK_HITSCAN))))
+            return true;
+    }
+    return false;
 }
 
 bool BotNav_IsBreakable(int16_t sect)
@@ -5483,10 +5540,10 @@ void BotNav_BuildForMap(void)
     Nav_ComputeComponents();
     Nav_IndexFrames();
     Nav_IndexPuzzles();
+    Nav_IndexBreakTriggers();  // Before the lock reach: breakables with a trigger may be blasted on a detour.
     Nav_IndexLockReach();
     Nav_ComputeTraps();  // After the puzzles: locks without a known switch are no way out.
     Nav_IndexSecrets();
-    Nav_IndexBreakTriggers();
     {
         int32_t bsect = 0, blinks = 0;
         for (int s = 0; s < numsectors; s++) bsect += BotNav_IsBreakable(s);
