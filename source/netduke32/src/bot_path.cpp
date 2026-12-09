@@ -288,6 +288,23 @@ static inline bool Path_IsSwingDoor(int16_t sect)
 // 0x8000, which is set while the door is opening or open). Pressing it again
 // while the door opens would shut it in our face: only press when it is not
 // already on its way open.
+// Is a door that opens by changing its heights too low to pass? Open means
+// standing height, or as far as the door goes when that is lower: a ceiling
+// door opens to the nearest neighbouring ceiling above its floor, which in a
+// crawl space is under standing height (E4L11 53 opens to 32 units). Counted
+// shut when open, it drew Use after Use, each one turning it back.
+static bool Path_HeightDoorLow(int16_t sect)
+{
+    int32_t need = 44 << 8;
+    if ((sector[sect].lotag & 0x3fff) == ST_20_CEILING_DOOR)
+    {
+        int const n = nextsectorneighborz(sect, sector[sect].floorz, -1, -1);
+        if (n >= 0)
+            need = min(need, sector[sect].floorz - sector[n].ceilingz);
+    }
+    return (sector[sect].floorz - sector[sect].ceilingz) < need;
+}
+
 static bool Path_DoorOpening(int16_t sect)
 {
     if ((unsigned)sect >= (unsigned)numsectors)
@@ -331,7 +348,7 @@ static inline bool Path_SectorLockedShut(int16_t sect)
     int32_t const lotag      = sector[sect].lotag & 0x3fff;
     bool const    heightDoor = (lotag == ST_20_CEILING_DOOR || lotag == ST_21_FLOOR_DOOR || lotag == ST_22_SPLITTING_DOOR || lotag == ST_29_TEETH_DOOR)
                           || BotNav_IsSEDoor(sect);
-    bool const    shut       = (sector[sect].floorz - sector[sect].ceilingz) < (44 << 8);
+    bool const shut = Path_HeightDoorLow(sect);
 
     // Star doors keep their heights: shut while their panels meet (an ST26
     // also splits its heights).
@@ -526,6 +543,18 @@ static inline int32_t Path_LockedPenalty(NavLink_t const *l, int32_t from)
 
 static int32_t astarFuel;  // Jetpack fuel of the bot we are planning for.
 
+// This bot gave up on the lock of sect lately: that sector, or another that
+// the same switches unlock (the two panels of a double door, E2L6 215/216;
+// giving up on one panel at a time sent a shut-in bot from one to the other).
+static bool Path_GaveUpOn(BotPath_t const *bp, int32_t sect)
+{
+    if (gameTick >= bp->giveUpUntil || (unsigned)bp->giveUpSect >= (unsigned)numsectors || (unsigned)sect >= (unsigned)numsectors)
+        return false;
+    if (bp->giveUpSect == sect)
+        return true;
+    return g_nav.sectLockLotag && g_nav.sectLockLotag[sect] != 0 && g_nav.sectLockLotag[sect] == g_nav.sectLockLotag[bp->giveUpSect];
+}
+
 static BotPath_t const *astarBot;           // Bot we are planning for (NULL: no per-bot state).
 static bool             astarIgnoreBlocks;  // Fallback search: shared failure blocks don't apply.
 static bool             astarHeld;          // The bot is held on a teleporter pad (transporter_hold).
@@ -635,7 +664,16 @@ static int32_t Path_NearestNodeIn(int16_t sect, int32_t x, int32_t y)
 // ---- Fans -------------------------------------------------------------------
 // A fan blocks until it is shot; broken, it no longer blocks (checkhitsprite
 // in sector.cpp). E1L1's roof vent is the only way off the roof. The graph is
-// built as if fans were broken, so a bot that runs into one shoots it.
+// built as if fans were broken, so a bot that runs into one shoots it. Vent
+// grates and panels break the same way at any hit (E1L1's vent has a panel
+// over its warp), so they count as fans here.
+static bool Path_IsFan(int32_t i)
+{
+    if ((unsigned)i >= MAXSPRITES || sprite[i].statnum == MAXSTATUS || !(sprite[i].cstat & CSTAT_SPRITE_BLOCK))
+        return false;
+    int32_t const pic = sprite[i].picnum;
+    return pic == FANSPRITE || pic == GRATE1 || pic == CIRCLEPANNEL || pic == PANNEL1 || pic == PANNEL2 || pic == PANNEL3;
+}
 
 // The fan that a player-sized move from here towards target runs into, or -1.
 static int32_t Path_BlockingFan(int playerNum, vec3_t const *target)
@@ -652,7 +690,20 @@ static int32_t Path_BlockingFan(int playerNum, vec3_t const *target)
     if ((r & 49152) != 49152)
         return -1;
     int32_t const i = r & (MAXSPRITES - 1);
-    return (sprite[i].picnum == FANSPRITE && (sprite[i].cstat & CSTAT_SPRITE_BLOCK)) ? i : -1;
+    return Path_IsFan(i) ? i : -1;
+}
+
+// The fan we stand on while the way goes on below it, or -1: a fan lying
+// flat over a pit is a floor too (E4L11 206: the teleporter at the bottom of
+// the pit; bots stood on the fan above it, jumping). The horizontal probe in
+// Path_BlockingFan never meets it, and a bot that keeps jumping never stalls.
+static int32_t Path_FanUnderfoot(int playerNum, vec3_t const *target)
+{
+    auto const p = g_player[playerNum].ps;
+    if (!p->spritebridge || (unsigned)p->sbs >= MAXSPRITES || !p->on_ground || target->z < actor[p->i].floorz + (24 << 8))
+        return -1;
+    int32_t const i = p->sbs;
+    return Path_IsFan(i) ? i : -1;
 }
 
 // A hitscan gun (no splash this close), or the boot.
@@ -935,7 +986,7 @@ static bool Path_LinkUsable(NavLink_t const *l, int32_t from)
         // inside an open door) walks off from where it is.
         int16_t const panel = g_nav.linkSwing[l - g_nav.links];
         if (panel >= 0 && BotNav_SwingInWay(panel) && !(from == astarStart && g_nav.nodes[from].sect == panel)
-            && (!Path_BridgeSwitchable(panel) || (astarBot && (astarBot->detourSwitch >= 0 || (astarBot->giveUpSect == panel && gameTick < astarBot->giveUpUntil)))))
+            && (!Path_BridgeSwitchable(panel) || (astarBot && (astarBot->detourSwitch >= 0 || Path_GaveUpOn(astarBot, panel)))))
             return false;
     }
 
@@ -951,7 +1002,7 @@ static bool Path_LinkUsable(NavLink_t const *l, int32_t from)
             return true;
         if (l->sect == astarAvoidSect)
             return false;
-        if (astarBot && (astarBot->detourSwitch >= 0 || (astarBot->giveUpSect == l->sect && gameTick < astarBot->giveUpUntil)))
+        if (astarBot && (astarBot->detourSwitch >= 0 || Path_GaveUpOn(astarBot, l->sect)))
             return false;
         if (!Path_HasLiveSwitch(l->sect))
             return false;  // Only spent touchplates opened it: it stays shut.
@@ -1449,7 +1500,7 @@ static void Path_DebugPlanCut(int playerNum, int32_t start)
             {
                 if (astarBot && astarBot->detourSwitch >= 0)
                     why = "locked-detour";
-                else if (astarBot && astarBot->giveUpSect == l->sect && gameTick < astarBot->giveUpUntil)
+                else if (astarBot && Path_GaveUpOn(astarBot, l->sect))
                     why = "locked-gaveup";
                 else if (!Path_HasLiveSwitch(l->sect))
                     why = "locked-spent";
@@ -1787,7 +1838,7 @@ static bool Path_DoorClosed(int16_t sect)
     // A flat stretch wall is in the way until it has pulled all the way back.
     if (BotNav_IsFlatStretch(sect) && BotNav_StretchSE(sect) >= 0)
         return !BotNav_StretchOut(sect);
-    return (sector[sect].floorz - sector[sect].ceilingz) < (44 << 8);
+    return Path_HeightDoorLow(sect);
 }
 
 // Swing doors: while a panel turns, a player within clipdist << 1 (128) of
@@ -2708,7 +2759,7 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
                 bp->giveUpUntil   = gameTick + 60 * REALGAMETICSPERSEC;
                 bp->detourRepeats = 0;
             }
-            bool const gaveUp = bp->giveUpSect == lockSect && gameTick < bp->giveUpUntil;
+            bool const gaveUp = Path_GaveUpOn(bp, lockSect);
             if (gaveUp)
                 bp->valid = 0;  // Plan around it (A* skips it while it is shut).
             int32_t const sw = (!gaveUp && bp->detourUntil < gameTick - 10 * REALGAMETICSPERSEC) ? Path_PickUnlockSwitch(playerNum, lockSect) : -1;
@@ -2941,15 +2992,30 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
             dist      = fromDist;
             // A warp that fires as we fall into its sector (E1L1's roof vent):
             // the start node is at the edge, so from there walk on into it.
-            if (wp->linkType == NL_TELEPORT && (unsigned)wp->linkSect < (unsigned)numsectors && fn->sect != wp->linkSect
-                && (fromDist < 128 || p->cursectnum == wp->linkSect))
+            // The same when we are in the warp sector well above the start
+            // node: held up at the rim by the floor beside it, or by a fan
+            // (E4L11 206: a shaft ringed by a ledge, its floor nodes under
+            // the warp and a fan over it).
+            bool const heldUp = fn->sect == wp->linkSect && p->cursectnum == wp->linkSect && Path_FeetZ(p) < fn->pos.z - (16 << 8);
+            if (wp->linkType == NL_TELEPORT && (unsigned)wp->linkSect < (unsigned)numsectors
+                && ((fn->sect != wp->linkSect && (fromDist < 128 || p->cursectnum == wp->linkSect)) || heldUp))
             {
                 int32_t const in = Path_NearestNodeIn(wp->linkSect, fn->pos.x, fn->pos.y);
                 if (in >= 0)
                 {
                     steerNode = in;
                     target    = g_nav.nodes[in].pos;
-                    dist      = Path_Dist2D(target.x - p->pos.x, target.y - p->pos.y);
+                    // Head for the warp itself: the node nearest the edge can
+                    // be within reach of the edge's floor, which holds a
+                    // player up at the lip (E1L1 269: bots stood there,
+                    // starting to fall and caught again, for minutes).
+                    for (int32_t i = headspritesect[wp->linkSect]; i >= 0; i = nextspritesect[i])
+                        if (sprite[i].picnum == SECTOREFFECTOR && sprite[i].lotag == SE_7_TELEPORT)
+                        {
+                            target.x = sprite[i].x, target.y = sprite[i].y;
+                            break;
+                        }
+                    dist = Path_Dist2D(target.x - p->pos.x, target.y - p->pos.y);
                 }
             }
             if ((unsigned)wp->linkSect < (unsigned)numsectors)
@@ -3297,9 +3363,15 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
                 break;
             }
         case NL_TELEPORT:
-            if (p->cursectnum == wp->linkSect && !p->on_ground)
-                bp->progressTick = gameTick;  // Falling to the warp.
-            if ((wp->linkFlags & NLF_PRESSJUMP) && p->cursectnum == wp->linkSect && p->on_ground)
+            // Falling to the warp, not a hop that lands where it started.
+            if (p->cursectnum == wp->linkSect && !p->on_ground && actor[p->i].floorz - Path_FeetZ(p) > (64 << 8))
+                bp->progressTick = gameTick;
+            // Jump up to the warp only from the start node's floor: held up
+            // over it (a ledge's rim, a fan), jumping lands us where we were,
+            // and the time in the air passed for falling to the warp. (Not
+            // Path_AtNodeHeight: at a rim the sector floor under us matches.)
+            if ((wp->linkFlags & NLF_PRESSJUMP) && p->cursectnum == wp->linkSect && p->on_ground
+                && Path_FeetZ(p) >= g_nav.nodes[bp->wp[max(bp->cur - 1, 0)].node].pos.z - (16 << 8))
                 bp->jumpHold = 10;
             if ((wp->linkFlags & NLF_PRESSCROUCH) && p->cursectnum == wp->linkSect)
                 out->bits |= BIT(SK_CROUCH);
@@ -3434,15 +3506,16 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
     // takes over).
     if (bp->fanUntil)
     {
-        auto const fan = &sprite[bp->fanSprite];
-        if (fan->statnum == MAXSTATUS || fan->picnum != FANSPRITE || !(fan->cstat & CSTAT_SPRITE_BLOCK))
+        if (!Path_IsFan(bp->fanSprite))
             bp->fanUntil = 0;  // Broken.
         else if (gameTick >= bp->fanUntil)
             bp->fanUntil = 0, bp->fanRestUntil = gameTick + 10 * REALGAMETICSPERSEC;
     }
-    if (!bp->fanUntil && gameTick >= bp->fanRestUntil && gameTick - bp->progressTick > REALGAMETICSPERSEC / 4)
+    if (!bp->fanUntil && gameTick >= bp->fanRestUntil)
     {
-        int32_t const fan = Path_BlockingFan(playerNum, &target);
+        int32_t fan = Path_FanUnderfoot(playerNum, &target);
+        if (fan < 0 && gameTick - bp->progressTick > REALGAMETICSPERSEC / 4)
+            fan = Path_BlockingFan(playerNum, &target);
         if (fan >= 0)
         {
             bp->fanSprite = (int16_t)fan;
@@ -3461,6 +3534,16 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
         out->aimSprite        = bp->fanSprite;
         out->aimZ             = Path_SpriteCentreZ(bp->fanSprite);
         out->wantWeapon       = Path_FanWeapon(playerNum);
+        if ((fan->cstat & 48) == 32)
+        {
+            // A flat fan: aim at its plane, but no steeper than a player can
+            // look down (HORIZ_MIN; the aim code fires only once lined up), and
+            // crouch over one under our feet, so the shot meets it closer.
+            int32_t const range = max(Path_Dist2D(fan->x - p->pos.x, fan->y - p->pos.y), 1);
+            out->aimZ           = min((int32_t)fan->z, p->pos.z + (180 * range) / 8);
+            if ((int32_t)fan->z > p->pos.z)
+                out->bits |= BIT(SK_CROUCH);
+        }
         bp->progressTick      = gameTick;  // Busy, not stuck.
     }
 

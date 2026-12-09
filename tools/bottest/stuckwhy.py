@@ -17,6 +17,8 @@ player would not make. This groups those lines by what the bot was doing:
   noway   (the last plan searched the graph and found no way)
     confined / item / roam / hunt: what the goal was
   path    (following a path and not getting anywhere)
+    respawn       on its last waypoint, at an item goal that is taken: waiting there
+                  (an item a player cannot stand on, by a wall: it keeps re-arriving)
     at-end        past the last waypoint (arrived near, not at, the goal)
     partial       the path ends short of the goal (budget, or unreached)
     following     an ordinary path: see the sectors
@@ -31,7 +33,8 @@ import sys
 LINE = re.compile(
     r"STUCKW p(\d+) (\w+) pos (-?\d+) (-?\d+) (-?\d+) sect (-?\d+) ctx (\d+) goal sect (-?\d+) node (-?\d+) valid (\d+) "
     r"wp (-?\d+)/(-?\d+) partial (\d+) unreached (\d+) noway (\d+) planned (-?\d+) ago, failgoal (-?\d+) for (-?\d+), "
-    r"detour (-?\d+), blast (-?\d+), roam (-?\d+), item (-?\d+) hidden (\d+), player (-?\d+), confined (\d+), giveup (-?\d+)")
+    r"detour (-?\d+), blast (-?\d+), roam (-?\d+), item (-?\d+) hidden (\d+), player (-?\d+), confined (\d+), giveup (-?\d+)"
+    r"(?:, on (-?\d+) pic (-?\d+) floor (-?\d+))?")
 CTX_ITEM, CTX_ROAM = 32, 64
 
 
@@ -54,6 +57,8 @@ def kind(d):
         if d["ctx"] & CTX_ROAM:
             return "roam"
         return "hunt"
+    if d["hidden"] and d["ctx"] & CTX_ITEM and d["len"] > 0 and d["cur"] >= d["len"] - 1:
+        return "respawn"
     if d["len"] > 0 and d["cur"] >= d["len"]:
         return "at-end"
     if d["partial"] or d["unreached"]:

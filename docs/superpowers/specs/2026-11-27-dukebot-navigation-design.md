@@ -1243,6 +1243,35 @@ All 41 maps, 2 seeds, against the build before:
 
 Fight stuck time fell too: bots waiting on an item fought from where they stood. Secrets found moved by −4, within the ±6 noise. `determinism.sh` identical on E1L1, E2L4, E4L2 and E2L6; the determinism-reviewer found no hazards. What is left of the dumb seconds is mostly path following (70%): bots on a path that gets nowhere (E4L11 206 and 111, E1L1 269), then short respawn waits (15%) and partial paths (11%).
 
+### Bots that stood still: double doors, crawl-space doors, fans and warps (2026-12-09)
+
+The `STUCKW` lines pointed at a handful of spots where bots stood on a path for minutes. Each turned out to be a general fault.
+
+- **Double doors given up one panel at a time.** A bot that fails to open a locked door gives up on that door's sector for a while (`giveUpSect`). E2L6's double door is two sectors with one lock (215 and 216, lotag 66). A bot that gave up on one panel planned through the other, failed there, and went back. The give-up now covers every sector with the same lock lotag (`Path_GaveUpOn`). E2L6 sectors 215/216: 27 and 20 dumb stuck seconds (2 seeds) → 1 and 1.
+- **Ceiling doors in crawl spaces.** An ST20 door opens only up to the nearest neighbouring ceiling above its floor (`nextsectorneighborz`). In a crawl space that is lower than the 44 units the follower took as open. So bots saw the open door as shut and pressed Use again, which shuts it (lotag bit 0x8000 toggles), over and over. There are 119 such doors on 33 maps. A ceiling door now counts as open once its headroom reaches that neighbouring ceiling (`Path_HeightDoorLow`). E4L11 sector 111: 77 and 88 dumb seconds → 0 and 6. On the four maps with the most such doors, path stuck time fell from 4.87 to 3.70 s/bot-min.
+- **Fans and vent covers underfoot.** A fan lying flat over a pit is a floor (E4L11 206 and 208). The graph is built as if fans were broken, and the probe that finds a fan in the way looks only ahead, never down. A bot standing on a blocking fan (`p->spritebridge`, `p->sbs`) whose next waypoint is 24 or more units below now shoots it. It aims as steeply as a player can look down (the aim code fires only once lined up) and crouches, so the shot meets the fan closer to its feet. Vent grates and panels that break at any hit (GRATE1, PANNEL1-3, CIRCLEPANNEL) count as fans too (`Path_IsFan`); E1L1's vent has a panel over its warp.
+- **Warps you fall into.** Within 163 units of an edge, getzrange holds a player up on the floor beside it.
+  - E1L1's roof vent (269): bots steered at the warp sector's node nearest the edge and stood at the lip.
+  - E4L11's shaft (206) and E2L9's pit (82): the warp's start nodes are on the pit floor, under the warp, so the link is a jump-up warp. Bots at the rim pressed jump, landed on the rim again, and the time in the air counted as falling to the warp, so no stuck event ever fired.
+
+  Now a bot in the warp sector held up above the start node steers for the SE7 itself. Jump is pressed only from the start node's floor, and only a real fall (the floor more than 64 units below) counts as progress. E1L1 269: 71 and 91 dumb seconds → 0 and 0. E4L11 206: 20 and 19 → 0 on four seeds. E2L9 82: 23 and 55 → 0 and 1.
+
+All 41 maps, 2 seeds, against the build before (a8760fa):
+
+| metric | before | after |
+|---|---|---|
+| stuck s /bot-min | 5.66 | 5.37 |
+| of which path | 2.88 | 2.55 |
+| of which door | 0.26 | 0.21 |
+| stuck events /bot-min | 1.28 | 1.29 |
+| items picked | 13,134 | 13,164 |
+| kills /bot-min | 4.98 | 4.98 |
+| rooms visited % | 80.1 | 80.4 |
+
+Stranded time rose on E2L11 and E4L8 by chance, not because of these changes. On E2L11 a bot spawned in sector 65, a crawl-space cubby behind ceiling door 66. There, the run-time walk test (`BotNav_CanWalkTo`, done standing) always fails for headroom. So the start node fell back to the nearest node, a dead one with no links out, and every plan failed. The graph is the same as before; the next change fixes it.
+
+`determinism.sh` identical on E1L1, E2L4, E4L2, E4L11 and E2L6; the determinism-reviewer found no hazards. `stuckwhy.py` now counts a bot re-arriving at a taken item it cannot stand on (an item by a wall) as a respawn wait, not path following.
+
 ### The browser build: watch the bots or play them (2026-12-09)
 
 The game and the bots build to WebAssembly with Emscripten (`tools/web/build.sh`), and `platform/web/index.html` is a page that runs them. It is published as a private artifact, "Bot Arena". The page carries no game data. The player picks the shareware's `emulator.zip` (archive.org item `3dduke13SW`, unzipped in the browser) or a full `DUKE3D.GRP`, which also opens episodes 2-4. The page keeps the file in IndexedDB. The artifact viewer's security policy (`connect-src 'self'`) stops a page fetching from other sites, and archive.org sends no CORS headers, so the page cannot download the shareware itself.

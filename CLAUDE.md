@@ -207,6 +207,9 @@ Things that will bite you:
   SE11 stops turning while any player is within 128 of a panel wall. Links across where a
   panel stands when open are in `g_nav.linkSwing` (A* skips them while it is open);
   `navquery.py` marks them.
+- ST20 ceiling doors open only up to the nearest neighbouring ceiling above their floor
+  (`nextsectorneighborz`); in a crawl space that is under a standing player's headroom, so open
+  means the headroom reached that ceiling (`Path_HeightDoorLow`). Use on an open one shuts it.
 - Sliding doors (ST25 + SE15) keep their heights too: open is lotag bit 0x8000, moving is
   the SE15's T5 (`BotNav_SlideMoving`). An ST25 sector without an SE15 is the doorway the
   panel slides out of; Use on it does nothing.

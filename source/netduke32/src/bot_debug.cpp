@@ -857,13 +857,21 @@ static void BotDebug_UpdateMetrics(void)
                         // had no plan or got nowhere (tools/bottest/stuckwhy.py).
                         auto const bp = &botPaths[i];
                         auto const ai = &botAI[i];
+                        // What holds the bot up: a sprite (its number), or -1.
+                        int32_t ceilZ, ceilHit, floorZ, floorHit;
+                        vec3_t  probe = p->pos;
+                        getzrange(&probe, p->cursectnum, &ceilZ, &ceilHit, &floorZ, &floorHit, 163L, CLIPMASK0);
+                        int32_t const on = ((floorHit & 49152) == 49152) ? (floorHit & (MAXSPRITES - 1)) : -1;
                         OSD_Printf("STUCKW p%d %s pos %d %d %d sect %d ctx %d goal sect %d node %d valid %d wp %d/%d partial %d unreached %d noway %d "
-                                   "planned %d ago, failgoal %d for %d, detour %d, blast %d, roam %d, item %d hidden %d, player %d, confined %d, giveup %d\n",
+                                   "planned %d ago, failgoal %d for %d, detour %d, blast %d, roam %d, item %d hidden %d, player %d, confined %d, giveup %d, on %d pic %d floor %d, ground %d jet %d velz %d hold %d actorfloor %d link %d lsect %d\n",
                                    i, stuckByName[why], p->pos.x, p->pos.y, p->pos.z, p->cursectnum, bp->dbgCtx, bp->goalSect, bp->goalNode, bp->valid, bp->cur,
                                    bp->len, bp->partial, bp->unreached, bp->noWay, gameTick - bp->planTick, bp->failGoalNode, max(bp->failUntil - gameTick, 0),
                                    bp->detourSwitch, bp->blastSect, ai->roamNode, ai->goalSprite,
                                    ai->goalSprite >= 0 && (sprite[ai->goalSprite].cstat & 32768), ai->goalPlayer, ai->confinedUntil > gameTick,
-                                   bp->giveUpUntil > gameTick ? bp->giveUpSect : -1);
+                                   bp->giveUpUntil > gameTick ? bp->giveUpSect : -1, on, on >= 0 ? (int)sprite[on].picnum : -1,
+                                   (unsigned)p->cursectnum < (unsigned)numsectors ? getflorzofslope(p->cursectnum, p->pos.x, p->pos.y) : 0, p->on_ground, p->jetpack_on,
+                                   p->vel.z, p->transporter_hold, (int32_t)actor[p->i].floorz, (bp->cur >= 0 && bp->cur < bp->len) ? bp->wp[bp->cur].linkType : -1,
+                                   (bp->cur >= 0 && bp->cur < bp->len) ? bp->wp[bp->cur].linkSect : -1);
                     }
                 }
             }
