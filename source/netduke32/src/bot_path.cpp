@@ -2560,7 +2560,19 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
                     out->bits |= BIT(SK_CROUCH);
                 break;
             }
-        case NL_CROUCH: out->bits |= BIT(SK_CROUCH); break;
+        case NL_CROUCH:
+            {
+                // A crouching eye (18 units up) is under clipmove's floor
+                // distance (20): it cannot cross into a sector whose floor is
+                // even 2 units higher. Below the crawl space's floor (at its
+                // mouth, held up by its edge after jumping in: E4L3 187 ->
+                // vent 326), stand: the eye rises to just under the ceiling
+                // and clears the edge.
+                int16_t const ns = g_nav.nodes[wp->node].sect;
+                if (ns == p->cursectnum || getflorzofslope(p->cursectnum, p->pos.x, p->pos.y) <= getflorzofslope(ns, p->pos.x, p->pos.y) + (1 << 8))
+                    out->bits |= BIT(SK_CROUCH);
+                break;
+            }
         case NL_DIVE:
             if (p->cursectnum == wp->linkSect || bp->cur > 0)
                 out->bits |= BIT(SK_CROUCH);

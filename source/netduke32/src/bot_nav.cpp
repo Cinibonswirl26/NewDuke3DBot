@@ -896,6 +896,36 @@ static void Nav_BreakOpenHeights(int16_t s, int32_t *ceilz, int32_t *floorz)
         }
 }
 
+// DOORSHOCK sprites (the arcs at the ends of E2's doors) are solid, and every
+// tick their actor stretches them from the door's floor to its ceiling
+// (actors.cpp). At map load they still stand where the editor put them (E2L5
+// door 99: 68 units under its floor), so the build never met them and bots
+// walked into them in open doorways. Place them as the actor will for the
+// doors as the build holds them; Nav_RestoreWorld puts them back.
+static int16_t navShockSprite[512];
+static int32_t navShockZ[512];
+static uint8_t navShockRepeat[512][2];
+static int32_t navNumShocks;
+
+static void Nav_PlaceDoorShocks(void)
+{
+    navNumShocks = 0;
+    for (int32_t i = 0; i < MAXSPRITES && navNumShocks < ARRAY_SSIZE(navShockSprite); i++)
+    {
+        auto const s = &sprite[i];
+        if (s->statnum == MAXSTATUS || s->picnum != DOORSHOCK || (unsigned)s->sectnum >= (unsigned)numsectors)
+            continue;
+        navShockSprite[navNumShocks]    = (int16_t)i;
+        navShockZ[navNumShocks]         = s->z;
+        navShockRepeat[navNumShocks][0] = s->xrepeat, navShockRepeat[navNumShocks][1] = s->yrepeat;
+        navNumShocks++;
+        auto const sec = &sector[s->sectnum];
+        s->yrepeat     = (uint8_t)min((klabs(sec->ceilingz - sec->floorz) >> 9) + 4, 255);
+        s->xrepeat     = 16;
+        s->z           = sec->floorz;
+    }
+}
+
 static void Nav_OpenDoors(void)
 {
     Nav_OpenWallDoors();
@@ -988,6 +1018,8 @@ static void Nav_OpenDoors(void)
                 }
         }
     }
+
+    Nav_PlaceDoorShocks();
 }
 
 static void Nav_HidePlayers(void)
@@ -1017,6 +1049,13 @@ static void Nav_HideFans(void)
 
 static void Nav_RestoreWorld(void)
 {
+    for (int32_t i = navNumShocks - 1; i >= 0; i--)
+    {
+        auto const s = &sprite[navShockSprite[i]];
+        s->z = navShockZ[i], s->xrepeat = navShockRepeat[i][0], s->yrepeat = navShockRepeat[i][1];
+    }
+    navNumShocks = 0;
+
     for (int i = navNumSavedSectors - 1; i >= 0; i--)
     {
         sector[navSavedSectors[i].sect].floorz   = navSavedSectors[i].floorz;
