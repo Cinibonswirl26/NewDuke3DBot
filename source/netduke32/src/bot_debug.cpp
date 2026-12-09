@@ -22,11 +22,30 @@ int32_t bot_turbo;
 
 // ---- Per-bot metrics ------------------------------------------------------
 
+// What a bot was doing in a stuck second (BotDebug_StuckWhy). Only the last
+// three are dumb moments; the others are stops a player makes too (nocall: combat
+// steered, so it depends on the fight).
+enum
+{
+    STUCKBY_FIGHT,   // An enemy in sight for a quarter of the second or more.
+    STUCKBY_LIFT,    // Calling, waiting for or riding a lift.
+    STUCKBY_DOOR,    // Keeping clear of a turning swing door.
+    STUCKBY_BLAST,   // Blowing a breakable wall open, or shooting a fan.
+    STUCKBY_NOCALL,  // The path follower did not run: combat moved the bot.
+    STUCKBY_NOPLAN,  // No path to follow (idle, or between goals).
+    STUCKBY_NOWAY,   // The last plan found no way to its goal.
+    STUCKBY_PATH,    // Following a path and not getting anywhere.
+    STUCKBY_NUM
+};
+static char const *const stuckByName[STUCKBY_NUM] = { "fight", "lift", "door", "blast", "nocall", "noplan", "noway", "path" };
+
 typedef struct
 {
     int64_t  distance;  // XY units travelled while alive (teleports excluded).
     int32_t  aliveTicks;
     int32_t  stuckSeconds;  // 1-second windows with < 256 units of progress.
+    int32_t  stuckBy[STUCKBY_NUM];  // The same, by what the bot was doing.
+    int32_t  windowSee;             // botAI statSeeTicks when the window began.
     int32_t  deaths;
     int32_t  fallDeaths;
     uint64_t thinkTicks;  // Performance-counter ticks spent in DukeBot_GetInput.
@@ -237,8 +256,26 @@ static void Explore_WriteJSON(FILE *f)
     for (int ALL_PLAYERS(i))
         if (g_player[i].isBot)
             bots++, sum += exploreBotArea[i], sumSect += exploreSectBotArea[i];
-    fprintf(f, "  \"exploreRooms\": {\"coverage\": %.1f, \"perBot\": %.1f},\n", exploreArea ? 100.0 * exploreSectSeenArea / exploreArea : 0.0,
+    fprintf(f, "  \"exploreRooms\": {\"coverage\": %.1f, \"perBot\": %.1f, \"unseen\": [", exploreArea ? 100.0 * exploreSectSeenArea / exploreArea : 0.0,
             (exploreArea && bots) ? 100.0 * sumSect / bots / exploreArea : 0.0);
+    // The largest rooms nobody went into: [sector, % of the explorable area].
+    int32_t shown[8], numShown = 0;
+    for (; exploreSectArea && exploreArea && numShown < 8; numShown++)
+    {
+        int32_t best = -1;
+        for (int32_t s = 0; s < numsectors; s++)
+        {
+            bool taken = false;
+            for (int32_t k = 0; k < numShown; k++) taken |= shown[k] == s;
+            if (!taken && !exploreSectSeen[s] && exploreSectArea[s] > 0 && (best < 0 || exploreSectArea[s] > exploreSectArea[best]))
+                best = s;
+        }
+        if (best < 0)
+            break;
+        shown[numShown] = best;
+        fprintf(f, "%s[%d, %.1f]", numShown ? ", " : "", best, 100.0 * exploreSectArea[best] / exploreArea);
+    }
+    fprintf(f, "]},\n");
 
     fprintf(f, "  \"explore\": {\"area\": %" PRId64 ", \"coverage\": %.1f, \"perBot\": %.1f, \"t50\": %d, \"t75\": %d, \"t90\": %d, \"at60\": %.1f, \"at120\": %.1f, \"at180\": %.1f",
             exploreArea, exploreArea ? 100.0 * exploreSeenArea / exploreArea : 0.0, (exploreArea && bots) ? 100.0 * sum / bots / exploreArea : 0.0,
@@ -653,6 +690,27 @@ void BotDebug_PlayerHit(int victim, int attackerSprite, int picnum, int damage)
         m->dmgByWeapon[weapon] += damage;
 }
 
+// What a bot that did not get anywhere this second was doing (STUCKBY_*).
+static int BotDebug_StuckWhy(int playerNum, int32_t seeTicks)
+{
+    auto const bp = &botPaths[playerNum];
+    if (seeTicks >= REALGAMETICSPERSEC / 4)
+        return STUCKBY_FIGHT;
+    if (bp->liftWaitLast > 0 && gameTick - bp->liftWaitLast <= REALGAMETICSPERSEC)
+        return STUCKBY_LIFT;
+    if (bp->swingWaitLast > 0 && gameTick - bp->swingWaitLast <= REALGAMETICSPERSEC)
+        return STUCKBY_DOOR;
+    if (bp->blastSect >= 0 || gameTick < bp->fanUntil)
+        return STUCKBY_BLAST;
+    if (bp->noWay)
+        return STUCKBY_NOWAY;
+    if (gameTick - bp->lastCallTick > REALGAMETICSPERSEC / 2)
+        return STUCKBY_NOCALL;
+    if (!bp->valid)
+        return STUCKBY_NOPLAN;
+    return STUCKBY_PATH;
+}
+
 static void BotDebug_UpdateMetrics(void)
 {
     for (int ALL_PLAYERS(i))
@@ -678,10 +736,12 @@ static void BotDebug_UpdateMetrics(void)
                     auto const bp = &botPaths[i];
                     auto const wp = (bp->valid && bp->cur < bp->len) ? &bp->wp[bp->cur] : NULL;
                     int const killer = ((unsigned)p->wackedbyactor < MAXSPRITES && sprite[p->wackedbyactor].picnum == APLAYER) ? sprite[p->wackedbyactor].yvel : -1;
-                    OSD_Printf("DEATH p%d pos %d %d %d sect %d (lotag %d floorpic %d) falling %d frag_ps %d wp link %d flags %d by p%d pic %d weapon %d\n", i, p->pos.x,
-                               p->pos.y, p->pos.z, p->cursectnum, p->cursectnum >= 0 ? (int)sector[p->cursectnum].lotag : -1,
-                               p->cursectnum >= 0 ? (int)sector[p->cursectnum].floorpicnum : -1, p->falling_counter, p->frag_ps, wp ? wp->linkType : -1,
-                               wp ? wp->linkFlags : -1, killer, (int)actor[p->i].htpicnum, killer >= 0 ? (int)g_player[killer].ps->curr_weapon : -1);
+                    OSD_Printf(
+                    "DEATH p%d pos %d %d %d sect %d (lotag %d floorpic %d) falling %d frag_ps %d wp link %d flags %d by p%d pic %d weapon %d air %d scuba %d\n", i,
+                    p->pos.x, p->pos.y, p->pos.z, p->cursectnum, p->cursectnum >= 0 ? (int)sector[p->cursectnum].lotag : -1,
+                    p->cursectnum >= 0 ? (int)sector[p->cursectnum].floorpicnum : -1, p->falling_counter, p->frag_ps, wp ? wp->linkType : -1,
+                    wp ? wp->linkFlags : -1, killer, (int)actor[p->i].htpicnum, killer >= 0 ? (int)g_player[killer].ps->curr_weapon : -1, (int)p->airleft,
+                    (int)p->inv_amount[GET_SCUBA]);
                 }
             }
             m->wasDead     = 1;
@@ -689,6 +749,7 @@ static void BotDebug_UpdateMetrics(void)
             m->lastPos     = p->pos;
             m->windowPos   = p->pos;
             m->windowTicks = 0;
+            m->windowSee   = botAI[i].statSeeTicks;
             continue;
         }
 
@@ -705,6 +766,7 @@ static void BotDebug_UpdateMetrics(void)
             m->wasDead   = 0;
             m->lastPos   = p->pos;
             m->windowPos = p->pos;
+            m->windowSee = botAI[i].statSeeTicks;
         }
 
         m->aliveTicks++;
@@ -719,9 +781,14 @@ static void BotDebug_UpdateMetrics(void)
         if (++m->windowTicks >= REALGAMETICSPERSEC)
         {
             if (ldist(&m->windowPos, &p->pos) < 256)
+            {
                 m->stuckSeconds++;
+                if (g_player[i].isBot)
+                    m->stuckBy[BotDebug_StuckWhy(i, botAI[i].statSeeTicks - m->windowSee)]++;
+            }
             m->windowPos   = p->pos;
             m->windowTicks = 0;
+            m->windowSee   = botAI[i].statSeeTicks;
         }
     }
 }
@@ -790,6 +857,9 @@ static void BotDebug_WriteReport(char const *fileName)
         fprintf(f, ", \"kills\": %d, \"suicides\": %d, \"dmgDealt\": %d, \"dmgTaken\": %d, \"dmgSelf\": %d, \"hits\": %d, \"seeTicks\": %d, \"fireTicks\": %d, \"ab\": %d",
                 p->frag, p->fraggedself, m->dmgDealt, m->dmgTaken, m->dmgSelf, m->hitsDealt, botAI[i].statSeeTicks, botAI[i].statFireTicks,
                 (bot_ab && numplayers < 2) ? (bot_ab == 2 || (i & 1)) : -1);
+        fprintf(f, ", \"stuckBy\": {");
+        for (int k = 0; k < STUCKBY_NUM; k++) fprintf(f, "%s\"%s\": %d", k ? ", " : "", stuckByName[k], m->stuckBy[k]);
+        fprintf(f, "}");
         fprintf(f, ", \"dmgW\": [");
         for (int w = 0; w < MAX_WEAPONS; w++) fprintf(f, "%s%d", w ? ", " : "", m->dmgByWeapon[w]);
         fprintf(f, "], \"victims\": [");

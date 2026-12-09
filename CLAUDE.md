@@ -104,7 +104,9 @@ python3 -I tools/bottest/render_nav.py botrun/navdump.txt out.png --links   # af
 JOBS=4 tools/bottest/logsweep.sh 9000 8                # all maps in parallel with bot_debug logs (~2 min)
 SEEDS="1 2" JOBS=4 tools/bottest/logsweep.sh 9000 8    # one sweep per bot_seed into logs-s1, logs-s2 (averaging cuts noise)
 python3 -I tools/bottest/summarize.py tools/bottest/logs-s1 tools/bottest/logs-s2  # per-seed headline numbers, mean, spread
-python3 -I tools/bottest/compare.py OLD-s1,OLD-s2 NEW-s1,NEW-s2 [--count REGEX] [--pairs]  # before/after: deltas, maps, stuck causes, stranded bots
+python3 -I tools/bottest/compare.py OLD-s1,OLD-s2 NEW-s1,NEW-s2 [--count REGEX] [--pairs] [--only E2L6,E4L4]  # before/after: deltas, maps, stuck causes, stranded bots
+OUT=/tmp/m JOBS=4 tools/bottest/mapab.sh HEAD~1 9000 8 E2L6 E4L4 -- --count 'PLANFAIL.*sect 324 '  # a few maps, 4 seeds, old build vs ./netduke32, in parallel
+BASE_WT=/tmp/b tools/bottest/basebuild.sh bf98a19                       # build any commit in a scratch worktree; prints the binary (NETDUKE32_BIN for logsweep/run.sh)
 python3 -I tools/bottest/stuckreport.py tools/bottest/logs --examples 5   # classify STUCK events
 python3 -I tools/bottest/stucklinks.py NAVDIR LOGDIR... [--maps E1L3] [--examples 5]  # STUCK events by link type and crouch nodes (NAVDIR: DUMP=1 dumps)
 python3 -I tools/bottest/doorstuck.py $DUKE3D_GRP LOGDIR... [--lotag 25] [--maps E2L5]  # STUCK events by the door type (sector lotag) of their link
@@ -159,7 +161,8 @@ Things that will bite you:
 - `bot_debug 1` log lines worth grepping: `STUCK*`, `REPATH`, `STUCK-LOOP`, `PLANFAIL`,
   `BLAST` (breakable-wall detours), `FAN` (shooting a fan in the way), `AIM`, `BREAKABLE`, `DEATH`, `AVOID` (feelers),
   `PLANCUT` (after every `PLANFAIL`: which links A* refused at the edge of what it
-  reached, and why: locked, swing, bridge, break, pad, trap), `BLASTNONE` (a breakable with nowhere to shoot
+  reached, and why: locked, swing, bridge, break, pad, trap), `CONFINED` (a bot shut in
+  behind locked doors picks a patrol spot among the nodes it can reach), `BLASTNONE` (a breakable with nowhere to shoot
   a trigger from: each trigger, nodes in range the bot reaches, and how many see it), `nav: switch ... no node
   to stand on` (at the build). `bot_debug 2` adds `USEPROBE` (each
   switch press: the neartag hits at three heights and whether the activator is still moving).
@@ -169,6 +172,10 @@ Things that will bite you:
   moves by about ±6 between runs, and rooms visited by about ±1.3 points between seeds (use
   `SEEDS="1 2 3 4"` for decisions that hinge on rooms). Compare reachability numbers (exact), and use
   per-map log counts (e.g. `STUCK` lines naming a link's sector) to tie a change to its effect.
+- "Stuck seconds" are one-second windows in which a live bot moved under 256 units, fair stops
+  included. Reports since 2026-12-09 split them (`stuckBy`; summarize.py and compare.py print
+  "of which ..."): fight, lift, door and blast are stops a player makes too; nocall means combat
+  steered (no enemy in sight); noplan, noway and path are the dumb ones. `exploreRooms.unseen` lists the largest rooms no bot went into.
 - `PLANFAIL` lines whose start and goal `comp` differ mean a bot is stranded with no
   way out in the graph. Trap nodes (`g_nav.nodeTrap`: no way back to the main component
   without flying) are never entered by A*; the report's stranded seconds count bots on them.

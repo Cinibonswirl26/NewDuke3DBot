@@ -46,6 +46,9 @@ def map_row(rep):
         "sectors": rep.get("numsectors", 0),
         "speed": sum(b["distance"] for b in bots) / (alive / TICKS_PER_SEC),
         "stuck_per_min": sum(b["stuckSeconds"] for b in bots) / alive_min,
+        # Stuck seconds by what the bot was doing (reports since 2026-12-09).
+        **{"stuck_%s_per_min" % k: sum(b["stuckBy"][k] for b in bots) / alive_min
+           for k in STUCK_BY if bots and all(k in b.get("stuckBy", {}) for b in bots)},
         "stuck_ev_per_min": sum(b.get("stuckEvents", 0) for b in bots) / alive_min,
         "repaths_per_min": sum(b.get("repaths", 0) for b in bots) / alive_min,
         "stranded_per_min": sum(b.get("strandedTicks", 0) for b in bots) / TICKS_PER_SEC / alive_min,
@@ -119,6 +122,7 @@ def totals(rows):
     avg = lambda k: sum(r[k] for r in ok) / len(ok)
     t.update({
         "speed": avg("speed"), "stuck_s": avg("stuck_per_min"), "stuck_ev": avg("stuck_ev_per_min"),
+        **{"stuck_" + k: sum(r["stuck_%s_per_min" % k] for r in ok) / len(ok) for k in STUCK_BY if all("stuck_%s_per_min" % k in r for r in ok)},
         "repaths": avg("repaths_per_min"), "stranded": avg("stranded_per_min"), "avoids": avg("avoids_per_min"), "item_reach": sum(r.get("item_reach") or 0 for r in ok) / len(ok),
         "items": sum(r["items"] for r in ok), "think_us": max(r["us_think"] for r in ok),
         "falls": sum(r["fall_deaths"] for r in ok), "deaths": sum(r["deaths"] for r in ok),
@@ -164,7 +168,10 @@ def totals(rows):
 
 
 # Order and format of the headline numbers in multi-folder output.
-HEADLINE = [("stuck_ev", "stuck events /bot-min", ".2f"), ("stuck_s", "stuck s /bot-min", ".2f"),
+STUCK_BY = ["fight", "lift", "door", "blast", "nocall", "noplan", "noway", "path"]  # bot_debug.cpp STUCKBY_*.
+
+HEADLINE = [("stuck_ev", "stuck events /bot-min", ".2f"), ("stuck_s", "stuck s /bot-min", ".2f")] + \
+           [("stuck_" + k, "  of which " + k, ".2f") for k in STUCK_BY] + [
             ("repaths", "repaths /bot-min", ".2f"), ("stranded", "stranded s /bot-min", ".2f"), ("avoids", "feeler avoids /bot-min", ".2f"), ("rooms", "rooms visited %", ".1f"),
             ("coverage", "coverage %", ".1f"), ("item_reach", "item reach %", ".1f"), ("items", "items picked", ".0f"),
             ("sec_found", "secrets found", ".0f"), ("sec_reach", "secrets reachable", ".0f"),

@@ -1164,11 +1164,17 @@ On E2L6, sector 324 holds a spawn in a region of about 1,535 nodes. Its exits ar
 
 First measurement: an earlier version had no 30-second hold and no secrets. Against the previous commit on E2L6, 2 seeds, it cut failed goals from 56 to 24 and failed plans from 48/62 to 25/21. Rooms visited came out at 81.3/69.2 % against 82.5/84.0 %. The 69.2 % is the lowest E2L6 has scored since the graph matured; the confined bot behaved the same in both runs, so it looks like chance.
 
-**Not yet done for the committed version.** The 30-second hold and the secrets were not measured. It was committed at the end of a session after a `determinism.sh` run on E2L6 only, without the determinism-reviewer. Next session:
-1. Run the reviewer on this commit.
-2. Run `determinism.sh` on the default maps.
-3. Run E2L6 on seeds 1-4 against bf98a19 (the scratchpad worktree `wt48` was meant to hold that build), then a 2-seed sweep of all maps against the osN sweep.
-4. If rooms visited really falls, drop the hold.
+**The committed version (7bf6748), checked afterwards:**
+- **Determinism.** The determinism-reviewer found no hazards.
+- **E2L6 against bf98a19, seeds 1-4** (`mapab.sh`):
+  - Failed goals 55 → 19, items picked 222 → 234, stuck events 1.37 → 1.23 per bot-minute.
+  - Rooms visited 83.4 → 80.5 %. Every seed but one was in the old range (85.4/82.5/84.1 against 81.5-85.7); seed 3 came out at 70.1 %.
+- **Seed 3, replayed** with the largest unvisited rooms in the report (`exploreRooms.unseen`) and a `CONFINED` log line per confined pick:
+  - The rooms nobody entered are E2L6's underwater area (sectors 281, 4, 5, 7, 280, surface 292), about 10 % of the map's area. It is reached only by diving from sectors 117/118/120, which hurt and which bots barely visit in any run.
+  - No confined pick went near it. All of them were in the locked region (sectors 81, 95-97, 195, 205, 215/216, 282-286, 334, 336); E2L6 also has a second small one, sectors 11-13, 337 nodes.
+  - So E2L6's room score is two-valued: it depends on whether some bot happens to wander into the water.
+- **Next:** bots should go for rooms they have never been in on purpose, not by the chance of a random node landing there.
+- **Reviewer's note:** on maps whose main area fits in one cost field (under 20,000 nodes), a bot in the main area whose plan failed also patrols this way for 30 s. Its candidates are then still the whole area it can reach.
 
 Next targets after that:
 - **Time stuck.** It has not moved: 8.9 s per bot-minute, while stuck events fell from 3.59 to 1.22 since 2026-12-08, so the stucks that remain last longer.

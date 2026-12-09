@@ -542,6 +542,9 @@ static int32_t DukeBot_ChoosePatrol(int snum)
             if ((!jet || canFly) && BotPath_CostToNode(node) >= 0)
                 consider(node, true, jet, 256);
         }
+        if (bot_debug)
+            OSD_Printf("CONFINED p%d sect %d reached %d noWay %d -> node %d sect %d\n", snum, g_player[snum].ps->cursectnum, reached, botPaths[snum].noWay, best,
+                       best >= 0 ? g_nav.nodes[best].sect : -1);
         return best;
     }
 
