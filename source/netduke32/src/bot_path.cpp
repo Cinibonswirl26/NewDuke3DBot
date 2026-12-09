@@ -341,25 +341,64 @@ static inline bool Path_SwitchSpent(NavSwitch_t const *sw)
     return sw->touch && (unsigned)sw->spriteNum < MAXSPRITES && actor[sw->spriteNum].t_data[5] == 1;
 }
 
+// A sprite switch is a face to neartag (try_facespr_intersect): a Use probe
+// finds it only at a height within the sprite. P_CheckSectors probes at the
+// eye and 8 and 16 units under it, and the eye rests about 40 units over the
+// floor standing, 18 crouching. Wall switches are found in 2D at any height.
+static inline void Path_SpriteSpanZ(int32_t spriteNum, int32_t *top, int32_t *bottom)
+{
+    int32_t height = 0;
+    *bottom        = sprite[spriteNum].z + spriteheightofs(spriteNum, &height, 1);
+    *top           = *bottom - height;
+}
+
+// Can Use find switch sw from the floor at fz? 0: no, 1: standing, 2: only
+// crouching (E4L6 sprite 27, 4 to 12 units over the floor).
+static int32_t Path_SwitchUseReach(NavSwitch_t const *sw, int32_t fz)
+{
+    if (sw->spriteNum < 0 || sw->touch)
+        return 1;
+    if (sprite[sw->spriteNum].statnum == MAXSTATUS)
+        return 0;  // Gone.
+    int32_t top, bottom;
+    Path_SpriteSpanZ(sw->spriteNum, &top, &bottom);
+    // Over a standing eye, or under the floor (E4L11 sprite 514, buried
+    // under a crater's raised floor until its C-9 charges go off).
+    if (bottom < fz - NAV_EYE_STAND || top > fz - (2 << 8))
+        return 0;
+    return top <= fz - NAV_EYE_STAND + (16 << 8) ? 1 : 2;
+}
+
+// Can a bot press sw now? Not a spent touchplate, and Use reaches it from
+// its stand node's floor as it is now.
+static bool Path_SwitchLive(NavSwitch_t const *sw)
+{
+    if (sw->standNode < 0 || Path_SwitchSpent(sw))
+        return false;
+    auto const n = &g_nav.nodes[sw->standNode];
+    return Path_SwitchUseReach(sw, getflorzofslope(n->sect, n->pos.x, n->pos.y)) != 0;
+}
+
 // May a detour for sect use switch sw? A remote door's switches or
 // touchplates with its lotag, or a locked door's switches with its activator's
 // lotag; access switches with the card (in dukematch everyone has every card
-// from the start). Spent touchplates never.
+// from the start). Spent touchplates and switches out of Use's reach never.
 static bool Path_SwitchOpens(NavSwitch_t const *sw, int16_t sect)
 {
-    if (sw->standNode < 0 || Path_SwitchSpent(sw) || (sw->keyBit && !(ud.got_access & sw->keyBit)))
+    if (!Path_SwitchLive(sw) || (sw->keyBit && !(ud.got_access & sw->keyBit)))
         return false;
     int32_t const lotag = BotNav_RemoteLotag(sect);
     int32_t const lock  = lotag ? 0 : BotNav_LockLotag(sect);
     return (lotag && sw->lotag == lotag) || (lock && sw->lotag == lock);
 }
 
-// Is there a switch that opens sect, other than a spent touchplate? (E1L4's
-// water sector 540 rises once, at a touchplate with hitag 1.)
+// Is there a switch that opens sect, other than a spent touchplate or one
+// Use cannot reach? (E1L4's water sector 540 rises once, at a touchplate with
+// hitag 1.)
 static bool Path_HasLiveSwitch(int16_t sect)
 {
     int32_t const known = BotNav_UnlockSwitch(sect);
-    if (known >= 0 && !Path_SwitchSpent(&g_nav.switches[known]))
+    if (known >= 0 && Path_SwitchLive(&g_nav.switches[known]))
         return true;
     if (!BotNav_RemoteLotag(sect) && !BotNav_LockLotag(sect))
         return false;
@@ -1748,7 +1787,7 @@ static int32_t Path_DetourCost(int playerNum, int32_t sw)
 static int32_t Path_PickUnlockSwitch(int playerNum, int16_t sect)
 {
     int32_t fallback = BotNav_UnlockSwitch(sect);
-    if (fallback >= 0 && Path_SwitchSpent(&g_nav.switches[fallback]))
+    if (fallback >= 0 && !Path_SwitchLive(&g_nav.switches[fallback]))
         fallback = -1;
 
     int32_t candidates = 0, only = -1;
@@ -1933,12 +1972,23 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
             if (d < 96)
             {
                 // At the switch: face it (even in a fight) and press Use
-                // (fresh presses only).
+                // (fresh presses only). A switch low on the wall is under a
+                // standing eye's probes: crouch, and press once the lowest
+                // probe is down to it.
                 Path_ClearMove(out);
-                out->faceAngle      = sw->faceAngle;
-                out->faceUse        = 1;
+                out->faceAngle = sw->faceAngle;
+                out->faceUse   = 1;
+                bool eyeLow    = true;
+                if (sw->spriteNum >= 0 && !sw->touch && (unsigned)p->cursectnum < (unsigned)numsectors
+                    && Path_SwitchUseReach(sw, getflorzofslope(p->cursectnum, p->pos.x, p->pos.y)) == 2)
+                {
+                    int32_t top, bottom;
+                    Path_SpriteSpanZ(sw->spriteNum, &top, &bottom);
+                    out->bits |= BIT(SK_CROUCH);
+                    eyeLow = p->pos.z + (16 << 8) >= top;
+                }
                 int32_t const delta = G_GetAngleDelta(fix16_to_int(p->q16ang), sw->faceAngle);
-                if (klabs(delta) < 96 && bp->useCooldown <= 0)
+                if (klabs(delta) < 96 && bp->useCooldown <= 0 && eyeLow)
                 {
                     out->bits |= BIT(SK_OPEN);
                     bp->useCooldown = 20;
