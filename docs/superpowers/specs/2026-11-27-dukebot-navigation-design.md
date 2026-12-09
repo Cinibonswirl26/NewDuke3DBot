@@ -1002,7 +1002,34 @@ Completed trips fell from 5,432 to 4,936, nearly all on E2L5 (−483): bots now 
 - **E4L7's river.** Sector 217 is a shallow-water channel (lotag 1, with SE24 currents) 240 units below the main floor (212) and 28 units below the bank on either side (215, 216). Every way into the region beyond it (83 sectors) leads down into the river, and no link climbs out. In shallow water the step height is 4 units and the jump is cut short (`jumping_counter > 768`), but the replica still rises about 39 units, enough to reach the bank. It then stands on the bank's edge with its centre still over the water, and `clipmove` will not move it into 216: it returns no hit and moves it a few units a tick. Whether a player can climb out there in the real game is not settled.
 - **E1L3's breakable 233.** Its three visible charges (570 to 572, in sectors 336 and 337) are seen from no node the bots behind it can reach; the charges those bots can see (in 210 and 212) are hidden ones that only go off in the chain. Only a bot outside can open it.
 - **E3L1's breakable 74:** no trigger at all (`break-notrigger`).
-- **20-unit steps.** The build replays only rises of more than a step (`rise > PLAYER_STEP_HEIGHT`) with the physics replica, and starts the replica's eye exactly 40 units above the floor. In the game the eye settles within 2 units of that height, often below it, and a 20-unit step then blocks. 325 STUCK events in the two seeds are against a node exactly 20 units up (39 at 19 units, 11 at 21).
+- **20-unit steps** (fixed in the next section). The build replays only rises of more than a step (`rise > PLAYER_STEP_HEIGHT`) with the physics replica, and starts the replica's eye exactly 40 units above the floor. In the game the eye settles within 2 units of that height, often below it, and a 20-unit step then blocks. 325 STUCK events in the two seeds are against a node exactly 20 units up (39 at 19 units, 11 at 21).
 - E4L3's door 150, a swing door locked by four dip switches; E2L6's region behind the red-key sliding doors 319 and 320 (1,501 nodes with a spawn, the only switch outside).
 
 Determinism: `determinism.sh` identical on E1L1, E2L4, E4L2, E4L8, E1L3, E2L5, E4L7 and E1L2 (seed 1, 4,000 ticks, 8 bots); E1L1 again with the final binary (a bounded log buffer).
+
+### 20-unit steps and standing on a panel (2026-12-09)
+
+**Fixed.**
+- **Steps of a full step height.** The engine eases the eye toward 40 units above the floor and stops when half the gap is under 256, so the eye rests up to 511 z units (2 units) off that height. After a step up it rests below it. `clipmove` lets a player up a red wall only if the eye is at least `PLAYER_STEP_HEIGHT` (20 units) above the next floor, so a 20-unit step needs the eye at its height exactly or above, and usually blocks. Rises between 18 and 20 units were never replayed with the physics replica (only rises of more than a step were), and passed as walks. The build now replays every rise above `PLAYER_STEP_HEIGHT - NAV_EYE_SETTLE` (about 18 units), starting the replica's eye 511 below its height. A walk that fails becomes a jump link where the jump test passes. Across the 41 maps, 12,539 links changed type (11,455 of them rises of exactly 20 units, most walk to jump; 43 jumps became walks, because the lower eye clears a ceiling), and 18 were lost, where neither works. Main components are unchanged on every map; E2L3 has one more trap node. E4L7's ceiling door 241 was one such spot: nodes beside the corridor behind it take the corridor's floor from `getzrange` (20 units up), and bots on the room's floor pushed into the step.
+- **Standing on a turned-out bridge or in an open door.** A* skips links with an end on a turned-out bridge, and links across an open swing door's panels. A bot already standing in that sector (it rode the bridge out, or stood in the doorway as the door opened) had no usable link out: on E3L11 in seed 2, two bots stood on bridge 223 for minutes, 569 failed plans. A link from the search's start node is no longer blocked by the panel of the sector that node is in (`astarStart`), and the follower does not drop such a path either.
+
+**Results, 2 seeds, all 41 maps, against the plan-cut commit:**
+
+| | Before | After |
+|---|---|---|
+| Stuck events per bot-minute | 1.71 | 1.62 |
+| Stuck seconds per bot-minute | 9.66 | 9.77 |
+| Repaths per bot-minute | 2.68 | 2.54 |
+| Stranded seconds per bot-minute | 3.19 | 3.35 |
+| Feeler avoids per bot-minute | 2.85 | 2.60 |
+| Rooms visited | 76.1% | 75.9% |
+| Items picked | 11,716 | 11,617 |
+| Item reach | 81.0% | 81.0% |
+| Failed goals | 896 | 882 |
+| Failed plans within one component | 1,284 | 1,280 |
+| Self-damage per bot-minute | 8.89 | 8.62 |
+| Kills per bot-minute | 4.69 | 4.65 |
+
+STUCK events against a node exactly 20 units up: 325 → 110. Pushing-wall stuck events 346 → 274, door 156 → 132. Failed plans cut by a panel or bridge within 5 nodes of the start: 23 → 3. Stuck events fell most on E4L7 (−68), E2L3 (−42), E4L5 (−41) and E3L1 (−40). Jump-link stuck events did not rise (237 → 222). Stuck seconds rose by 1.2% while stuck events fell by 5%; the maps with more stuck seconds (E4L11, E3L11, E3L10, E3L6) have no more jump-link stuck events than before. The extra stranded time is on E1L3, E4L7 and E4L8, in trap regions that did not change.
+
+Determinism: `determinism.sh` identical on E1L1, E3L11, E4L5, E4L7, E3L7 and E2L3 (seed 1, 4,000 ticks, 8 bots).

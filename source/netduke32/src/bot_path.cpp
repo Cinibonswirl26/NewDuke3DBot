@@ -383,6 +383,7 @@ static inline int32_t Path_LockedPenalty(NavLink_t const *l)
 static int32_t astarFuel;  // Jetpack fuel of the bot we are planning for.
 
 static BotPath_t const *astarBot;           // Bot we are planning for (NULL: no per-bot state).
+static int32_t          astarStart = -1;    // Node the search starts from (where the bot stands).
 static bool             astarIgnoreBlocks;  // Fallback search: shared failure blocks don't apply.
 static bool             astarHeld;          // The bot is held on a teleporter pad (transporter_hold).
 
@@ -743,8 +744,10 @@ static bool Path_LinkUsable(NavLink_t const *l, int32_t from)
     // not on the way to a switch, nor where this bot gave up on it.
     if (g_nav.linkSwing)
     {
+        // A bot standing in the panel's own sector (on a turned-out bridge,
+        // inside an open door) walks off from where it is.
         int16_t const panel = g_nav.linkSwing[l - g_nav.links];
-        if (panel >= 0 && BotNav_SwingInWay(panel)
+        if (panel >= 0 && BotNav_SwingInWay(panel) && !(from == astarStart && g_nav.nodes[from].sect == panel)
             && (!Path_BridgeSwitchable(panel) || (astarBot && (astarBot->detourSwitch >= 0 || (astarBot->giveUpSect == panel && gameTick < astarBot->giveUpUntil)))))
             return false;
     }
@@ -1005,6 +1008,7 @@ static int32_t AStar_Search(BotPath_t const *bp, int32_t start, int32_t goalNode
         astarFuel        = (pn >= 0 && g_player[pn].ps) ? g_player[pn].ps->inv_amount[GET_JETPACK] : 0;
         astarHeld        = (pn >= 0 && g_player[pn].ps) ? g_player[pn].ps->transporter_hold != 0 : false;
         astarBot         = bp;
+        astarStart       = start;
     }
 
     if (++astarGen >= 0x7fffffff)
@@ -1116,6 +1120,7 @@ static bool Path_NodeHasWayOut(int playerNum, int32_t node)
     astarFuel    = p->inv_amount[GET_JETPACK];
     astarHeld    = p->transporter_hold != 0;
     astarBot     = &botPaths[playerNum];
+    astarStart   = node;
     auto const n = &g_nav.nodes[node];
     for (int32_t l = n->firstLink, le = l + n->numLinks; l < le; l++)
         if (Path_LinkUsable(&g_nav.links[l], node))
@@ -1440,8 +1445,9 @@ bool BotPath_CostField(int playerNum, int32_t maxExpand)
 
     AStar_Reserve();
     astarFuel = g_player[playerNum].ps->inv_amount[GET_JETPACK];
-    astarHeld = g_player[playerNum].ps->transporter_hold != 0;
-    astarBot  = &botPaths[playerNum];
+    astarHeld  = g_player[playerNum].ps->transporter_hold != 0;
+    astarBot   = &botPaths[playerNum];
+    astarStart = start;
     if (++astarGen >= 0x7fffffff)
     {
         Bmemset(astarStamp, 0, astarCap * sizeof(uint32_t));
@@ -2018,7 +2024,10 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
         for (int32_t k = max(bp->cur, 1); k < min(bp->cur + 2, bp->len); k++)
         {
             int16_t const panel = BotNav_LinkSwing(Path_FindLink(bp->wp[k - 1].node, bp->wp[k].node));
-            if (panel >= 0 && BotNav_SwingInWay(panel) && !Path_BridgeSwitchable(panel))
+            // Not when leaving the panel's own sector from inside it (A* lets
+            // a bot standing there walk off, Path_LinkUsable).
+            bool const leaving = p->cursectnum == panel && g_nav.nodes[bp->wp[k - 1].node].sect == panel;
+            if (panel >= 0 && BotNav_SwingInWay(panel) && !Path_BridgeSwitchable(panel) && !leaving)
             {
                 bp->valid = 0;
                 break;

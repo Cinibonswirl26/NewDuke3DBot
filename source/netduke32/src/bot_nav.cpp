@@ -1791,15 +1791,22 @@ static int32_t Nav_TestJumpInner(NavNode_t const *a, NavNode_t const *b, int32_t
     return 0;
 }
 
+// The engine eases the eye toward its height above the floor and stops when
+// half the gap is under 256, so the eye rests up to 511 off, often below it
+// after a step up. A step of PLAYER_STEP_HEIGHT needs the eye at its height or
+// above: from a settled eye, rises within this of a step block.
+#define NAV_EYE_SETTLE ((2 << 8) - 1)
+
 // The sweep in Nav_TestMove follows getzrange, which near a ledge reports the
 // ledge's floor and lets the sweep "climb" it. Real movement only steps up
-// PLAYER_STEP_HEIGHT. Walks that rise more than a step are replayed with the
-// physics replica; returns true if walking (no jump) really gets onto B.
+// PLAYER_STEP_HEIGHT. Walks that rise nearly a step or more are replayed with
+// the physics replica, from an eye settled low; returns true if walking (no
+// jump) really gets onto B.
 static bool Nav_TestWalkSim(NavNode_t const *a, NavNode_t const *b)
 {
     BotSimState st;
     Bmemset(&st, 0, sizeof(st));
-    st.pos       = { a->pos.x, a->pos.y, a->pos.z - Nav_EyeOffset(a->sect, false) };
+    st.pos       = { a->pos.x, a->pos.y, a->pos.z - Nav_EyeOffset(a->sect, false) + NAV_EYE_SETTLE };
     st.sect      = a->sect;
     st.runspeed  = g_playerFriction;
     st.on_ground = 1;
@@ -1912,9 +1919,10 @@ static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
     bool                walkOk   = Nav_TestMove(a, b, false, &info);
     NavMoveInfo_t const walkInfo = info;  // Why the walk failed, for the jump check below.
 
-    // Rises more than a step: the sweep can be fooled near ledges (see
-    // Nav_TestWalkSim). If walking does not really get up, try a jump.
-    bool const tallRise = !((a->flags | b->flags) & (NNF_UNDERWATER | NNF_WATER)) && rise > PLAYER_STEP_HEIGHT;
+    // Rises of nearly a step or more: the sweep can be fooled near ledges, and
+    // a settled eye can be too low for a full step (see Nav_TestWalkSim). If
+    // walking does not really get up, try a jump.
+    bool const tallRise = !((a->flags | b->flags) & (NNF_UNDERWATER | NNF_WATER)) && rise > PLAYER_STEP_HEIGHT - NAV_EYE_SETTLE;
     bool       simFail  = false;
     if (walkOk && tallRise && !Nav_TestWalkSim(a, b))
         walkOk = false, simFail = true;

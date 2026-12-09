@@ -190,6 +190,9 @@ Things that will bite you:
   back (`BotNav_BridgeAtRest`). Touchplates with a hitag fire that many times, then never.
 - Use probes straight ahead (P_CheckSectors), so a bot must face a door or switch to press
   it: the path code sets `faceUse`, which beats combat aim.
+- A 20-unit step (`PLAYER_STEP_HEIGHT`) only works with the eye exactly at its height, and the
+  engine lets the eye rest up to 2 units low, so the build replays rises over about 18 units with
+  the replica from a low eye (`NAV_EYE_SETTLE`) and makes them jumps when the walk fails.
 - Windows headers define `near` and `far` as macros: don't use them as names (the Windows
   CI build catches this).
 
