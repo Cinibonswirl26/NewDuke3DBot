@@ -27,6 +27,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "duke3d.h"
 #include "osd.h"
 #include "gamedef.h"
+#ifdef __EMSCRIPTEN__
+#include "web.h"
+#endif
 
 int g_currentweapon;
 int g_gun_pos;
@@ -1424,6 +1427,9 @@ void P_GetInput(int snum, bool uncapped)
 
     CONTROL_ProcessBinds();
     CONTROL_GetInput(&info);
+#ifdef __EMSCRIPTEN__
+    Web_AddInput(&info);  // Browser build: the page's touch controls.
+#endif
 
     static int32_t turnheldtime;
     static int32_t lastcontroltime;

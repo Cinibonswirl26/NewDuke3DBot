@@ -95,6 +95,10 @@ void G_InterpolateLights(int smoothratio);
 void G_AddGameLight(int spriteNum, int sectNum, vec3_t const& offset, int lightRange, int lightRadius, int lightHoriz, uint32_t lightColor, int lightPrio);
 #endif
 
+#ifndef RGB_TO_INT
+#define RGB_TO_INT(r,g,b) (r + (g << 8) + (b << 16)) // Also used without Polymer (gamevars.cpp).
+#endif
+
 void G_BackupInterpolations(void);
 void G_UpdateInterpolations(void);
 int G_SetInterpolation(int32_t* const posptr);

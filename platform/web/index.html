@@ -1,0 +1,477 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Bot Arena</title>
+<meta name="claude:search" content="A deathmatch bot arena running the NetDuke32 engine in the browser, with a game file the viewer supplies (the free shareware episode or a full-version GRP). Watch up to seven bots fight and find their way around a level, follow any one of them, or switch to a top-down map that draws every bot's planned path; or play against them with keyboard and mouse or on-screen touch controls. Looks like an arcade cabinet: the game screen on top, a control panel and live scoreboard beside it.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bungee&family=Barlow:wght@400;600;700&display=swap">
+<style>
+/* VOICE: a LAN-party arcade cabinet: loud marquee, quiet tidy control panel.
+   IDEA: the page is the cabinet: bezel around the screen, control deck below or beside it.
+   PICTURE: the live game screen, 4:3, the largest thing on the page.
+   COLOUR and TYPE: brick red #3a120d field, concrete #b9b2a7, radiation yellow #f2d20a accent; Bungee marquee, Barlow text.
+   LAYOUT: marquee strip, screen + deck side by side above 980px, stacked below. */
+:root{color-scheme:dark;--bg:#1d0b08;--field:#3a120d;--panel:#26110d;--line:#5a2a21;--ink:#efe9e1;--dim:#b9b2a7;--hot:#f2d20a;--red:#e0442b}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Barlow,system-ui,sans-serif;overflow-x:clip}
+.marquee{background:linear-gradient(180deg,#4d1810,#2c0e0a);border-bottom:3px solid var(--hot);padding:10px max(4vw,14px) 9px;padding-top:max(10px,env(safe-area-inset-top));display:flex;flex-wrap:wrap;gap:4px 18px;align-items:baseline}
+.marquee h1{font:400 clamp(26px,4vw,40px)/1.05 Bungee,Impact,sans-serif;margin:0;color:var(--hot);text-shadow:0 3px 0 #7a1b0f}
+.marquee p{margin:0;color:var(--dim);font-size:15px}
+.wrap{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;padding:16px max(4vw,12px) 28px;max-width:1500px;margin:auto}
+@media(min-width:980px){.wrap{grid-template-columns:minmax(0,1fr) 340px}}
+.bezel{position:relative;align-self:start;background:#120705;border:2px solid var(--line);border-radius:14px;padding:10px;box-shadow:inset 0 0 0 6px #1a0a07,0 10px 30px #0008}
+.screen{position:relative;aspect-ratio:4/3;width:min(100%,calc((100dvh - 110px) * 4 / 3));margin:auto;background:#000;border-radius:6px;overflow:hidden}
+.bezel:fullscreen{display:grid;place-items:center;padding:0;border:0;border-radius:0;background:#000}
+.bezel:fullscreen .screen{width:min(100vw,calc(100vh * 4 / 3));border-radius:0}
+/* Short landscape screens (phones) while a match runs: the screen gets the whole height. */
+@media (max-height:520px) and (orientation:landscape){
+  body.inmatch .marquee{display:none}
+  body.inmatch .wrap{padding:0 0 16px;gap:12px}
+  body.inmatch .bezel{padding:0;border:0;border-radius:0;height:100dvh;display:grid;place-items:center}
+  body.inmatch .screen{width:min(100%,calc(100dvh * 4 / 3));border-radius:0}
+}
+body.watching #canvas{cursor:default!important}
+#canvas{position:absolute;inset:0;width:100%!important;height:100%!important;image-rendering:pixelated;display:block;outline:none}
+.card{position:absolute;inset:0;display:grid;place-items:center;padding:16px;background:radial-gradient(ellipse at 50% 35%,#4a170f,#140604 70%);overflow:auto}
+.card[hidden]{display:none}
+body:not(.inmatch) .live{display:none}
+/* Before a match the setup form sets the height; the 4:3 screen starts with the match. */
+body:not(.inmatch) .screen{aspect-ratio:auto;width:100%}
+body:not(.inmatch) #start{position:relative;inset:auto;min-height:min(560px,75vw)}
+.file{border:2px dashed var(--line);border-radius:10px;padding:10px 12px;display:grid;gap:8px}
+.file.over{border-color:var(--hot)}
+.file.ok{border-style:solid;border-color:#6b5a0a}
+.file p{margin:0;font-size:15px}
+.file a{color:var(--hot)}
+.pick{display:block}
+.pick input{position:absolute;opacity:0;width:1px;height:1px}
+.pick span{display:grid;place-items:center;min-height:44px;border:2px solid var(--line);border-radius:9px;background:var(--field);font-weight:700;cursor:pointer}
+.pick input:focus-visible+span{outline:3px solid var(--hot);outline-offset:2px}
+button:disabled{opacity:.45;cursor:not-allowed}
+.form{width:min(460px,100%);display:grid;gap:14px}
+.form h2{font:400 24px/1.1 Bungee,Impact,sans-serif;margin:0;color:var(--hot)}
+.seg{display:grid;grid-template-columns:1fr 1fr;border:2px solid var(--line);border-radius:10px;overflow:hidden}
+.seg button{border:0;border-radius:0;background:var(--panel)}
+.seg button[aria-pressed=true]{background:var(--hot);color:#1d0b08}
+label{display:grid;gap:4px;font-weight:600;font-size:15px}
+select,input[type=range]{font:16px Barlow,sans-serif;width:100%;accent-color:var(--hot)}
+select{min-height:44px;background:var(--panel);color:var(--ink);border:2px solid var(--line);border-radius:8px;padding:0 10px}
+button{font:700 16px Barlow,sans-serif;min-height:44px;padding:0 14px;border-radius:9px;border:2px solid var(--line);background:var(--field);color:var(--ink);cursor:pointer;touch-action:manipulation}
+button:hover{border-color:var(--dim)}
+button:focus-visible,select:focus-visible{outline:3px solid var(--hot);outline-offset:2px}
+button.go{background:var(--hot);color:#1d0b08;border-color:var(--hot);font-size:19px;min-height:52px}
+button[aria-pressed=true]{background:#5b4a06;border-color:var(--hot)}
+.small{font-size:13px;color:var(--dim);margin:0}
+.bar{height:10px;background:#000;border-radius:5px;overflow:hidden;border:1px solid var(--line)}
+.bar i{display:block;height:100%;width:0;background:var(--hot);transition:width .2s}
+.deck{display:grid;gap:12px;align-content:start}
+.box{background:var(--panel);border:2px solid var(--line);border-radius:12px;padding:12px 14px}
+.box h3{margin:0 0 8px;font-size:15px;color:var(--dim);font-weight:600}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.row button{flex:1 1 auto}
+.who{font:400 22px/1.1 Bungee,Impact,sans-serif;color:var(--hot);overflow-wrap:anywhere}
+.doing{min-height:1.5em;color:var(--ink)}
+table{width:100%;border-collapse:collapse;font-size:15px}
+td,th{padding:5px 4px;border-bottom:1px solid var(--line);text-align:left}
+th{color:var(--dim);font-weight:600}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+tr.view td{color:var(--hot)}
+tbody tr{cursor:pointer}
+kbd{font:600 13px Barlow,sans-serif;border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;padding:0 5px;background:#1a0a07}
+.keys{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;font-size:15px}
+footer{padding:0 max(4vw,12px) 24px;max-width:1500px;margin:auto;color:var(--dim);font-size:13px}
+footer a{color:var(--dim)}
+/* Touch controls, over the whole bezel: on a wide phone the thumbs sit beside the picture. */
+.touch{position:absolute;inset:0;display:none;touch-action:none;user-select:none;-webkit-user-select:none}
+.touch.on{display:block}
+.zone{position:absolute;top:0;bottom:0}
+.zl{left:0;width:45%}.zr{right:0;width:55%}
+.stick{position:absolute;width:120px;height:120px;margin:-60px 0 0 -60px;border-radius:50%;border:2px solid #fff6;background:#0003;display:none;pointer-events:none}
+.stick i{position:absolute;left:50%;top:50%;width:52px;height:52px;margin:-26px;border-radius:50%;background:#f2d20a99}
+.tb{position:absolute;border-radius:50%;border:2px solid #fff8;background:#0006;color:#fff;font:700 13px Barlow,sans-serif;display:grid;place-items:center;padding:0;min-height:0;width:58px;height:58px}
+.tb.held{background:#f2d20acc;color:#000}
+.tb.fire{width:84px;height:84px;right:16px;bottom:16px;border-color:var(--red);font-size:15px}
+.tb.jump{right:110px;bottom:20px}.tb.duck{right:116px;bottom:90px;width:50px;height:50px}
+.tb.use{right:30px;bottom:112px}
+.tt{position:absolute;top:8px;display:flex;flex-direction:column;gap:6px}
+.tt button{min-height:40px;padding:0 10px;background:#0007;border-color:#fff6;font-size:14px}
+.tt.l{left:8px}.tt.r{right:8px}
+.hint{position:absolute;left:50%;bottom:10px;z-index:2;transform:translateX(-50%);background:#000b;padding:4px 10px;border-radius:6px;font-size:14px;pointer-events:none;white-space:nowrap}
+@media (prefers-reduced-motion:reduce){.bar i{transition:none}}
+</style>
+</head>
+<body>
+<header class="marquee">
+  <h1>Bot Arena</h1>
+  <p>Deathmatch bots on the NetDuke32 engine. Watch them fight and find their way, or play against them.</p>
+</header>
+
+<main class="wrap">
+  <section class="bezel" id="bezel">
+    <div class="screen" id="screen">
+      <canvas id="canvas" tabindex="0" oncontextmenu="event.preventDefault()"></canvas>
+      <div class="card" id="start">
+        <form class="form" id="setup">
+          <h2>New match</h2>
+          <div class="file" id="drop">
+            <p id="fileS">First, the game file. The free shareware works: on its <a href="https://archive.org/details/3dduke13SW">archive.org page</a> download <b>emulator.zip</b> and choose it here. Your own full-version DUKE3D.GRP works too and adds episodes 2 to 4.</p>
+            <label class="pick"><input type="file" id="file" accept=".zip,.grp,.GRP,.ZIP"><span>Choose the game file</span></label>
+          </div>
+          <div class="seg" role="group" aria-label="Mode">
+            <button type="button" id="mWatch" aria-pressed="true">Watch the bots</button>
+            <button type="button" id="mPlay" aria-pressed="false">Play against them</button>
+          </div>
+          <label>Level
+            <select id="map"><option>Choose the game file first</option></select>
+          </label>
+          <label>Bots: <span id="botsN">7</span>
+            <input type="range" id="bots" min="1" max="7" value="7">
+          </label>
+          <div class="row">
+            <button type="button" id="snd" aria-pressed="true">Sound on</button>
+            <button type="button" id="tch" aria-pressed="false">Touch controls off</button>
+          </div>
+          <button class="go" type="submit" id="go" disabled>Start</button>
+          <p class="small">The engine is a 4 MB download. The game file stays in this browser, so you choose it once. At the start the bots map the level, which takes 5 to 15 seconds.</p>
+        </form>
+      </div>
+      <div class="card" id="load" hidden>
+        <div class="form">
+          <h2 id="loadT">Loading</h2>
+          <div class="bar"><i id="loadBar"></i></div>
+          <p class="small" id="loadS">Starting</p>
+        </div>
+      </div>
+      <div class="hint" id="hint" hidden>Click the screen to aim with the mouse</div>
+    </div>
+    <div class="touch" id="touch">
+      <div class="zone zl" id="zl"><div class="stick" id="stick"><i></i></div></div>
+      <div class="zone zr" id="zr">
+        <button class="tb fire" data-b="0">FIRE</button>
+        <button class="tb jump" data-b="1">JUMP</button>
+        <button class="tb duck" data-b="2">DUCK</button>
+        <button class="tb use" data-b="3">USE</button>
+      </div>
+      <div class="tt l"><button data-p="5" aria-label="Previous weapon">◀ gun</button><button data-p="4" aria-label="Next weapon">gun ▶</button></div>
+      <div class="tt r"><button data-p="6">kick</button><button data-p="7">medkit</button><button id="tmap">map</button></div>
+    </div>
+  </section>
+
+  <aside class="deck">
+    <div class="box" id="viewBox">
+      <h3 id="viewH">In view</h3>
+      <div class="who" id="who">No match yet</div>
+      <div class="doing" id="doing">Pick a mode and a level, then press Start.</div>
+      <div class="row live" id="watchNav" style="margin-top:10px">
+        <button id="prev" aria-label="Previous player">◀ Prev</button>
+        <button id="next" aria-label="Next player">Next ▶</button>
+        <button id="auto" aria-pressed="true">Auto-follow</button>
+      </div>
+    </div>
+    <div class="box live">
+      <h3>View</h3>
+      <div class="row">
+        <button id="v0" aria-pressed="true">Eyes</button>
+        <button id="v2" aria-pressed="false">Top-down map</button>
+        <button id="v1" aria-pressed="false">Both</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button id="zo" aria-label="Zoom map out">Map −</button>
+        <button id="zi" aria-label="Zoom map in">Map +</button>
+        <button id="paths" aria-pressed="true">Paths</button>
+        <button id="graph" aria-pressed="false">Nav graph</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button id="take">Take over this player</button>
+        <button id="fs">Full screen</button>
+      </div>
+      <p class="small" id="viewNote" style="margin-top:8px">The map draws each bot's planned route: the bright line is the next leg.</p>
+    </div>
+    <div class="box">
+      <h3>Scores</h3>
+      <table><thead><tr><th>Player</th><th class="n">Frags</th><th class="n">Health</th></tr></thead><tbody id="score"><tr><td colspan="3" class="small">The scoreboard fills in when the match starts.</td></tr></tbody></table>
+    </div>
+    <div class="box" id="keysBox">
+      <h3>Keyboard and mouse</h3>
+      <div class="keys">
+        <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span><span>move</span>
+        <span>mouse</span><span>look (click the screen first)</span>
+        <span>click</span><span>fire</span>
+        <span><kbd>Space</kbd> <kbd>Ctrl</kbd></span><span>jump, crouch</span>
+        <span><kbd>E</kbd></span><span>use, open doors, respawn</span>
+        <span><kbd>1</kbd>–<kbd>0</kbd>, wheel</span><span>weapons</span>
+        <span><kbd>Tab</kbd> <kbd>Esc</kbd></span><span>map, menu</span>
+      </div>
+    </div>
+  </aside>
+</main>
+<footer>
+  Engine: NetDuke32 (GPL-2.0) with the NewDuke3DBot deathmatch bots, compiled to WebAssembly. No game data is included: the page reads the DUKE3D.GRP you choose (Duke Nukem 3D © 3D Realms; the shareware episode is free to share under its own licence) and keeps it only in this browser. Monsters are off; items respawn.
+</footer>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const LEVELS = [
+  ['Hollywood Holocaust', 'Red Light District', 'Death Row', 'Toxic Dump', 'The Abyss', 'Launch Facility', 'Faces of Death'],
+  ['Spaceport', 'Incubator', 'Warp Factor', 'Fusion Station', 'Occupied Territory', 'Tiberius Station', 'Lunar Reactor', 'Dark Side', 'Overlord', 'Spin Cycle', 'Lunatic Fringe'],
+  ['Raw Meat', 'Bank Roll', 'Flood Zone', 'L.A. Rumble', 'Movie Set', 'Rabid Transit', 'Fahrenheit', 'Hotel Hell', 'Stadium', 'Tier Drops', 'Freeway'],
+  ['It\'s Impossible', 'Duke-Burger', 'Shop-N-Bag', 'Babe Land', 'Pigsty', 'Going Postal', 'XXX-Stacy', 'Critical Mass', 'Derelict', 'The Queen', 'Area 51'],
+];
+let grp = null; // { name, size, blob }
+const isTouch = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
+let mode = 'watch', sound = true, touchOn = isTouch, running = false, ready = false, st = {};
+const store = { get(k) { try { return localStorage.getItem('botarena.' + k); } catch (e) { return null; } },
+                set(k, v) { try { localStorage.setItem('botarena.' + k, v); } catch (e) {} } };
+
+function press(btn, on) { btn.setAttribute('aria-pressed', on ? 'true' : 'false'); }
+function setMode(m) { mode = m; press($('mWatch'), m === 'watch'); press($('mPlay'), m === 'play'); }
+function setTouch(on) { touchOn = on; press($('tch'), on); $('tch').textContent = on ? 'Touch controls on' : 'Touch controls off'; }
+$('mWatch').onclick = () => setMode('watch');
+$('mPlay').onclick = () => setMode('play');
+$('snd').onclick = () => { sound = !sound; press($('snd'), sound); $('snd').textContent = sound ? 'Sound on' : 'Sound off'; };
+$('tch').onclick = () => setTouch(!touchOn);
+$('bots').oninput = () => { $('botsN').textContent = $('bots').value; };
+if (store.get('bots')) { $('bots').value = store.get('bots'); $('botsN').textContent = store.get('bots'); }
+if (store.get('mode')) setMode(store.get('mode'));
+setTouch(isTouch);
+
+// ---- The game file: chosen once, kept in this browser (IndexedDB) ----
+function idb() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open('botarena', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('files');
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
+}
+async function idbGet(k) { const db = await idb(); return new Promise(res => { const r = db.transaction('files').objectStore('files').get(k); r.onsuccess = () => res(r.result); r.onerror = () => res(null); }); }
+async function idbPut(k, v) { const db = await idb(); return new Promise(res => { const t = db.transaction('files', 'readwrite'); t.objectStore('files').put(v, k); t.oncomplete = res; t.onerror = res; }); }
+
+// DUKE3D.GRP out of a zip (archive.org's emulator.zip), with the browser's own inflate.
+async function grpFromZip(file) {
+  const buf = new Uint8Array(await file.arrayBuffer()), dv = new DataView(buf.buffer);
+  let e = buf.length - 22;
+  while (e >= 0 && dv.getUint32(e, true) !== 0x06054b50) e--;
+  if (e < 0) throw new Error('This file is not a zip.');
+  let o = dv.getUint32(e + 16, true);
+  for (let i = 0, n = dv.getUint16(e + 10, true); i < n; i++) {
+    const method = dv.getUint16(o + 10, true), csize = dv.getUint32(o + 20, true), usize = dv.getUint32(o + 24, true);
+    const nlen = dv.getUint16(o + 28, true), xlen = dv.getUint16(o + 30, true), clen = dv.getUint16(o + 32, true), local = dv.getUint32(o + 42, true);
+    const name = new TextDecoder().decode(buf.subarray(o + 46, o + 46 + nlen));
+    o += 46 + nlen + xlen + clen;
+    if (!/(^|\/)duke3d\.grp$/i.test(name)) continue;
+    const start = local + 30 + dv.getUint16(local + 26, true) + dv.getUint16(local + 28, true), raw = buf.subarray(start, start + csize);
+    if (method === 0) return new Blob([raw]);
+    if (method !== 8 || typeof DecompressionStream === 'undefined') throw new Error('This browser cannot unpack the zip: unzip it and choose DUKE3D.GRP instead.');
+    const out = await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).blob();
+    if (out.size !== usize) throw new Error('The zip did not unpack cleanly.');
+    return out;
+  }
+  throw new Error('This zip has no DUKE3D.GRP in it. On the archive.org page, take emulator.zip.');
+}
+async function useFile(file) {
+  $('fileS').textContent = 'Reading ' + file.name + '…';
+  try {
+    const blob = /\.zip$/i.test(file.name) ? await grpFromZip(file) : file;
+    const head = new TextDecoder().decode(new Uint8Array(await blob.slice(0, 12).arrayBuffer()));
+    if (head !== 'KenSilverman') throw new Error('That is not a DUKE3D.GRP.');
+    grp = { name: 'DUKE3D.GRP', size: blob.size, blob };
+    try { await idbPut('grp', grp); } catch (e) {}
+    showGrp();
+  } catch (err) { grp = null; $('fileS').textContent = String(err.message || err); $('drop').classList.remove('ok'); $('go').disabled = true; }
+}
+function showGrp() {
+  const full = grp.size > 20e6;
+  $('fileS').textContent = `Game file ready: ${full ? 'full version, four episodes' : 'shareware, episode 1'} (${mb(grp.size)}). Choose another to change it.`;
+  $('drop').classList.add('ok');
+  $('go').disabled = false;
+  const want = store.get('map') || '1-1', opts = [];
+  LEVELS.forEach((names, v) => {
+    if (v > 0 && !full) return;
+    names.forEach((n, l) => { if (full || l < 6) opts.push(`<option value="${v + 1}-${l + 1}">E${v + 1}L${l + 1} ${esc(n)}</option>`); });
+  });
+  $('map').innerHTML = opts.join('');
+  if ([...$('map').options].some(o => o.value === want)) $('map').value = want;
+}
+$('file').onchange = () => { if ($('file').files[0]) useFile($('file').files[0]); };
+$('start').addEventListener('dragover', e => { e.preventDefault(); $('drop').classList.add('over'); });
+$('start').addEventListener('dragleave', () => $('drop').classList.remove('over'));
+$('start').addEventListener('drop', e => { e.preventDefault(); $('drop').classList.remove('over'); if (e.dataTransfer.files[0]) useFile(e.dataTransfer.files[0]); });
+idbGet('grp').then(g => { if (g && g.blob && !grp) { grp = g; showGrp(); } }).catch(() => {});
+
+function cmd(c) { if (ready) Module.ccall('web_command', null, ['string'], [c]); }
+
+// ---- Loading ----
+function progress(title, frac, text) {
+  $('loadT').textContent = title;
+  $('loadBar').style.width = Math.round(Math.min(1, frac) * 100) + '%';
+  $('loadS').textContent = text;
+}
+const mb = n => (n / 1048576).toFixed(1) + ' MB';
+
+window.Module = {
+  canvas: $('canvas'),
+  noInitialRun: true,
+  print: t => console.log(t),
+  printErr: t => {
+    console.log(t);
+    if (/BotNav: \d+ nodes/.test(t)) $('loadS').textContent = t.replace(/^.*BotNav: /, 'Navigation graph: ');
+    if (/INFO\| E\dL\d+: /.test(t) && !$('load').hidden) { $('load').hidden = true; startHud(); }
+  },
+  onAbort: t => { $('load').hidden = false; progress('Stopped', 1, 'The game stopped: ' + t); },
+};
+
+$('setup').onsubmit = async e => {
+  e.preventDefault();
+  if (running || !grp) return;
+  running = true;
+  store.set('map', $('map').value); store.set('bots', $('bots').value); store.set('mode', mode);
+  document.body.classList.add('inmatch');
+  $('start').hidden = true; $('load').hidden = false;
+  try {
+    progress('Loading the engine', 0, 'Starting');
+    const engineDone = new Promise(res => { Module.onRuntimeInitialized = res; });
+    const s = document.createElement('script'); s.src = 'netduke32.js'; document.body.appendChild(s);
+    const data = new Uint8Array(await grp.blob.arrayBuffer());
+    progress('Loading the engine', 0.5, 'Downloading and compiling (4 MB)');
+    await engineDone;
+    const FS = Module.FS;
+    FS.mkdir('/game');
+    FS.writeFile('/game/DUKE3D.GRP', data);
+    FS.writeFile('/game/netduke32.cfg', '[Setup]\nConfigVersion = 192\nForceSetup = 0\n\n[Screen Setup]\nScreenMode = 0\nScreenWidth = 640\nScreenHeight = 480\nScreenBPP = 8\n');
+    const ac = ['r_maxfps 60', 'bot_path_show 1', 'bot_nav_show 0'];
+    if (mode === 'watch') ac.push('bot_watch 1', 'bot_view auto 1');
+    FS.writeFile('/game/autoexec.cfg', ac.join('\n') + '\n');
+    FS.chdir('/game');
+    progress('Mapping the level', 1, 'The bots are working out where they can walk, jump and ride. This takes a few seconds.');
+    ready = true;
+    const [vol, lev] = $('map').value.split('-');
+    const n = +$('bots').value + 1, args = ['-usecwd', '-nosetup', '-nologo', '-cachesize', grp.size > 20e6 ? '65536' : '32768', '-m', '-q' + n, '-a', '-v' + vol, '-l' + lev];
+    if (!sound) args.push('-ns', '-nm');
+    setTimeout(() => Module.callMain(args), 30);
+  } catch (err) {
+    progress('Could not load', 1, String(err.message || err));
+  }
+};
+
+// ---- HUD: status from the game, view controls ----
+function startHud() {
+  document.body.classList.add('inmatch');
+  document.body.classList.toggle('watching', mode === 'watch');
+  $('touch').classList.toggle('on', touchOn && mode === 'play');
+  $('keysBox').hidden = mode === 'watch';
+  syncTake();
+  setInterval(poll, 250);
+  poll();
+  if (mode === 'play') $('canvas').focus();
+}
+function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]); }
+function poll() {
+  let s;
+  try { s = JSON.parse(Module.UTF8ToString(Module.ccall('web_status', 'number', [], []))); } catch (e) { return; }
+  if (!s.players) return;
+  st = s;
+  const v = s.players.find(p => p.n === s.view) || s.players[0];
+  const me = v && v.n === s.me && !s.watch;
+  $('who').textContent = me ? 'You' : v ? v.name.replace(/^\*/, '') : '';
+  $('doing').textContent = me ? `${+v.frags} frags, ${Math.max(0, +v.hp)} health` : s.doing;
+  $('watchNav').hidden = !s.watch;
+  $('viewH').textContent = s.watch ? 'In view' : (s.view === s.me ? 'You' : 'In view');
+  [0, 1, 2].forEach(m => press($('v' + m), s.map === m));
+  const rows = s.players.slice().sort((a, b) => b.frags - a.frags).map(p =>
+    `<tr data-n="${+p.n}" class="${p.n === s.view ? 'view' : ''}"><td>${esc(p.name.replace(/^\*/, ''))}${p.bot ? '' : ' (you)'}</td><td class="n">${+p.frags}</td><td class="n">${Math.max(0, +p.hp)}</td></tr>`).join('');
+  $('score').innerHTML = rows;
+  syncTake();
+}
+$('score').onclick = e => { const tr = e.target.closest('tr[data-n]'); if (tr) cmd('bot_view ' + tr.dataset.n); };
+$('prev').onclick = () => cmd('bot_view prev');
+$('next').onclick = () => cmd('bot_view next');
+let autoOn = true;
+$('auto').onclick = () => { autoOn = !autoOn; press($('auto'), autoOn); cmd('bot_view auto ' + (autoOn ? 1 : 0)); };
+[0, 1, 2].forEach(m => { $('v' + m).onclick = () => cmd('bot_view map ' + m); });
+$('tmap').onclick = () => cmd('bot_view map ' + ((st.map || 0) === 0 ? 2 : 0));
+$('zi').onclick = () => cmd('bot_view zoom 16');
+$('zo').onclick = () => cmd('bot_view zoom -16');
+let pathsOn = true, graph = 0;
+$('paths').onclick = () => { pathsOn = !pathsOn; press($('paths'), pathsOn); cmd('bot_path_show ' + (pathsOn ? 1 : 0)); };
+$('graph').onclick = () => { graph = (graph + 1) % 3; press($('graph'), graph > 0); $('graph').textContent = ['Nav graph', 'Nav nodes', 'Nav links'][graph]; cmd('bot_nav_show ' + graph); };
+function syncTake() {
+  const watching = st.watch === undefined ? mode === 'watch' : !!st.watch;
+  $('take').textContent = watching ? 'Take over player 1' : 'Hand back to the bot';
+}
+$('take').onclick = () => {
+  if (!ready) return;
+  const watching = st.watch === undefined ? mode === 'watch' : !!st.watch;
+  cmd('bot_watch ' + (watching ? 0 : 1));
+  document.body.classList.toggle('watching', !watching);
+  if (watching) { mode = 'play'; autoOn = false; press($('auto'), false); cmd('bot_view auto 0'); $('keysBox').hidden = false; $('touch').classList.toggle('on', touchOn); $('canvas').focus(); }
+  else { mode = 'watch'; $('touch').classList.remove('on'); }
+};
+$('fs').onclick = () => { const el = $('bezel'); (el.requestFullscreen ? el.requestFullscreen() : Promise.reject()).catch(() => {}); };
+
+function syncHint() { $('hint').hidden = !(mode === 'play' && !touchOn && document.pointerLockElement !== $('canvas') && ready); }
+document.addEventListener('pointerlockchange', syncHint);
+setInterval(syncHint, 500);
+
+// The game asks for pointer lock as soon as it starts, and the browser would
+// grant it on the next click anywhere on the page. Grant it only for a click
+// on the screen in play mode; watching never grabs the mouse.
+let downOnCanvas = false;
+document.addEventListener('mousedown', e => { downOnCanvas = e.target === $('canvas'); }, true);
+const lockReal = HTMLCanvasElement.prototype.requestPointerLock;
+$('canvas').requestPointerLock = function (...a) { if (mode === 'play' && downOnCanvas) return lockReal.apply(this, a); };
+$('screen').addEventListener('mousedown', e => { if (mode === 'watch' && e.target === $('canvas')) e.stopPropagation(); }, true);
+
+// ---- Touch controls ----
+const TURN = 44, LOOK = 30; // mouse units per CSS pixel of drag
+let fwd = 0, strafe = 0, dTurn = 0, dLook = 0, held = 0, stickId = null, lookId = null, lx = 0, ly = 0, sx = 0, sy = 0;
+const stick = $('stick'), knob = stick.firstElementChild;
+$('zl').addEventListener('pointerdown', e => {
+  if (stickId !== null) return;
+  stickId = e.pointerId; $('zl').setPointerCapture(e.pointerId);
+  const r = $('touch').getBoundingClientRect();
+  sx = e.clientX; sy = e.clientY;
+  stick.style.left = (e.clientX - r.left - $('zl').offsetLeft) + 'px'; stick.style.top = (e.clientY - r.top) + 'px'; stick.style.display = 'block';
+});
+$('zl').addEventListener('pointermove', e => {
+  if (e.pointerId !== stickId) return;
+  let dx = e.clientX - sx, dy = e.clientY - sy; const d = Math.hypot(dx, dy), R = 50;
+  if (d > R) { dx *= R / d; dy *= R / d; }
+  knob.style.transform = `translate(${dx}px,${dy}px)`;
+  strafe = Math.round(dx / R * 127); fwd = Math.round(-dy / R * 127);
+});
+const stickUp = e => { if (e.pointerId !== stickId) return; stickId = null; fwd = strafe = 0; stick.style.display = 'none'; knob.style.transform = ''; };
+$('zl').addEventListener('pointerup', stickUp); $('zl').addEventListener('pointercancel', stickUp);
+$('zr').addEventListener('pointerdown', e => {
+  if (e.target.closest('button') || lookId !== null) return;
+  lookId = e.pointerId; $('zr').setPointerCapture(e.pointerId); lx = e.clientX; ly = e.clientY;
+});
+$('zr').addEventListener('pointermove', e => {
+  if (e.pointerId !== lookId) return;
+  dTurn += (e.clientX - lx) * TURN; dLook += (e.clientY - ly) * LOOK; lx = e.clientX; ly = e.clientY;
+});
+const lookUp = e => { if (e.pointerId === lookId) lookId = null; };
+$('zr').addEventListener('pointerup', lookUp); $('zr').addEventListener('pointercancel', lookUp);
+for (const b of document.querySelectorAll('.tb')) {
+  const bit = 1 << +b.dataset.b;
+  const down = e => { e.preventDefault(); b.setPointerCapture(e.pointerId); held |= bit; b.classList.add('held'); };
+  const up = () => { held &= ~bit; b.classList.remove('held'); };
+  b.addEventListener('pointerdown', down); b.addEventListener('pointerup', up); b.addEventListener('pointercancel', up);
+}
+for (const b of document.querySelectorAll('[data-p]')) b.addEventListener('click', () => { if (ready) Module.ccall('web_press', null, ['number'], [+b.dataset.p]); });
+function touchFrame() {
+  if (ready && touchOn && mode === 'play' && (fwd || strafe || dTurn || dLook || held || touchFrame.last)) {
+    Module.ccall('web_touch', null, ['number', 'number', 'number', 'number', 'number'], [fwd, strafe, Math.round(dTurn), Math.round(dLook), held]);
+    touchFrame.last = fwd || strafe || held;
+    dTurn = dLook = 0;
+  }
+  requestAnimationFrame(touchFrame);
+}
+requestAnimationFrame(touchFrame);
+}
+</script>
+</body>
+</html>

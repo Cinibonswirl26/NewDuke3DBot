@@ -47,6 +47,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "al_midi.h"
 #include "colmatch.h"
 #include "renderlayer.h"
+#ifdef __EMSCRIPTEN__
+#include "web.h"
+#endif
 
 #ifdef DISCORD_RPC
 #include "discord.h"
@@ -2938,7 +2941,9 @@ void G_DrawRooms(int snum,int smoothratio)
     G_DoInterpolations(smoothratio);
     G_AnimateCamSprite(smoothratio);
     G_DoConveyorInterp(smoothratio);
+#ifdef POLYMER
     G_InterpolateLights(smoothratio);
+#endif
 
     if (ud.camerasprite >= 0)
     {
@@ -7098,7 +7103,7 @@ static void G_HandleLocalKeys(void)
 
     if (g_player[myconnectindex].ps->cheat_phase == 1 || (ud.gm&(MODE_MENU|MODE_TYPE))) return;
 
-    if (BUTTON(gamefunc_See_Coop_View) && (GTFLAGS(GAMETYPE_COOPVIEW) || ud.recstat == 2))
+    if (BUTTON(gamefunc_See_Coop_View) && (GTFLAGS(GAMETYPE_COOPVIEW) || ud.recstat == 2 || BotDebug_Watching()))
     {
         CONTROL_ClearButton(gamefunc_See_Coop_View);
         screenpeek = G_GetNextPlayer(screenpeek);
@@ -8967,6 +8972,9 @@ MAIN_LOOP_RESTART:
         // Headless bot testing: run the simulation faster than real time. Offline only.
         if (bot_turbo > 0 && numplayers < 2)
             totalclock += TICSPERFRAME * bot_turbo;
+#ifdef __EMSCRIPTEN__
+        Web_Frame();  // Browser build: commands from the page's buttons.
+#endif
 
         if (gameHandleEvents() && quitevent)
         {

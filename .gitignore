@@ -92,6 +92,8 @@ project.xcworkspace/
 
 # NewDuke3DBot
 /netduke32
+/netduke32.js
+/netduke32.wasm
 *.grp
 *.GRP
 *.rar

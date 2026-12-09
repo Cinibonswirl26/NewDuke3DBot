@@ -22,6 +22,7 @@
 #pragma once
 
 #include <algorithm>
+#include <type_traits>
 #include <array>
 #include <atomic>
 #include <cstring>
@@ -692,7 +693,7 @@ struct TlsPoolBucket
     }
 };
 
-static_assert(std::is_pod<TlsPoolBucket>::value == true, "TlsPoolBucket must be POD type, stored in TLS");
+static_assert(std::is_trivial<TlsPoolBucket>::value && std::is_standard_layout<TlsPoolBucket>::value, "TlsPoolBucket must be POD type, stored in TLS");
 static_assert(sizeof(TlsPoolBucket) <= 64, "TlsPoolBucket sizeof must be less than CPU cache line");
 } // namespace internal
 

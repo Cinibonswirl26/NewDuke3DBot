@@ -699,6 +699,13 @@ endif
 netduke32 := netduke32
 
 netduke32_game_ldflags :=
+ifeq ($(PLATFORM),EMSCRIPTEN)
+    # Browser build (tools/web/build.sh): the game's blocking loops run under
+    # ASYNCIFY; the page fills the file system and calls main itself.
+    netduke32_game_ldflags += -sASYNCIFY=1 -sASYNCIFY_STACK_SIZE=1048576 -sSTACK_SIZE=8388608 \
+        -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=134217728 -sINVOKE_RUN=0 -sEXIT_RUNTIME=0 \
+        -sFORCE_FILESYSTEM=1 -sEXPORTED_RUNTIME_METHODS=FS,callMain,ccall,UTF8ToString -sENVIRONMENT=web
+endif
 
 netduke32_game_stripflags :=
 
@@ -770,6 +777,10 @@ netduke32_game_gen_objs :=
 
 netduke32_game_miscdeps :=
 netduke32_game_orderonlydeps :=
+
+ifeq ($(PLATFORM),EMSCRIPTEN)
+    netduke32_game_objs += web.cpp
+endif
 
 ifeq ($(PLATFORM),WINDOWS)
     netduke32_game_objs += winbits.cpp

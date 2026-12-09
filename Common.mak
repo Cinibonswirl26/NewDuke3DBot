@@ -76,6 +76,9 @@ endif
 ifeq ($(PLATFORM),WII)
     EXESUFFIX := .elf
 endif
+ifeq ($(PLATFORM),EMSCRIPTEN)
+    EXESUFFIX := .js
+endif
 ifeq ($(PLATFORM),WINDOWS)
     EXESUFFIX := .exe
     DLLSUFFIX := .dll
@@ -197,6 +200,17 @@ RC := $(CROSS)windres$(CROSS_SUFFIX)
 RANLIB := $(CROSS)ranlib$(CROSS_SUFFIX)
 STRIP := $(CROSS)strip$(CROSS_SUFFIX)
 
+# The browser build (tools/web/build.sh): emsdk's compilers and archiver.
+ifeq ($(PLATFORM),EMSCRIPTEN)
+    CC := emcc
+    CXX := em++
+    L_CC := emcc
+    L_CXX := em++
+    AR := emar
+    RANLIB := emranlib
+    STRIP :=
+endif
+
 AS := nasm
 
 PKG_CONFIG := pkg-config
@@ -243,6 +257,12 @@ ifneq (0,$(CLANG))
         override LLD := 1
     endif
     CLANGXXNAME := $(subst clang,clang++,$(CLANGNAME))
+    ifeq ($(PLATFORM),EMSCRIPTEN)
+        # emcc is clang underneath: keep the emsdk drivers, and their linker.
+        override LLD := 0
+        CLANGNAME := emcc
+        CLANGXXNAME := em++
+    endif
     override CC := $(CLANGNAME) -x c
     override CXX := $(CLANGXXNAME) -x c++
     override COBJC := $(CLANGNAME) -x objective-c
@@ -390,6 +410,18 @@ else ifeq ($(PLATFORM),$(filter $(PLATFORM),DINGOO GCW))
     override NOASM := 1
 else ifeq ($(PLATFORM),$(filter $(PLATFORM),BEOS))
     override NOASM := 1
+else ifeq ($(PLATFORM),EMSCRIPTEN)
+    # Software renderer, no startup window, no codecs the shareware data
+    # does not need; SDL2 comes from emsdk's port (-sUSE_SDL=2).
+    override USE_OPENGL := 0
+    override NOASM := 1
+    override HAVE_GTK2 := 0
+    override STARTUP_WINDOW := 0
+    override USE_LIBVPX := 0
+    override HAVE_FLAC := 0
+    override HAVE_VORBIS := 0
+    override USE_MIMALLOC := 0
+    override SDL_STATIC := 0
 endif
 
 ifneq (i386,$(strip $(IMPLICIT_ARCH)))
@@ -613,6 +645,9 @@ ifeq (1,$(LLD))
 endif
 
 ifeq ($(PLATFORM),DARWIN)
+    LF :=
+endif
+ifeq ($(PLATFORM),EMSCRIPTEN)
     LF :=
 endif
 
@@ -921,6 +956,10 @@ ifeq ($(RENDERTYPE),SDL)
         SDLCONFIG :=
     endif
 
+    ifeq ($(PLATFORM),EMSCRIPTEN)
+        SDLCONFIG :=
+    endif
+
     ifneq ($(strip $(SDLCONFIG)),)
         ifeq ($(strip $(shell $(SDLCONFIG) --version $(DONT_PRINT_STDERR))),)
             override SDLCONFIG :=
@@ -958,7 +997,12 @@ ifeq ($(RENDERTYPE),SDL)
                 COMPILERFLAGS += -D_GNU_SOURCE=1
             endif
             COMPILERFLAGS += -D_REENTRANT -DSDL_USEFOLDER
-            LIBS += -l$(SDLNAME)
+            ifeq ($(PLATFORM),EMSCRIPTEN)
+                COMPILERFLAGS += -sUSE_SDL=2
+                LIBS += -sUSE_SDL=2
+            else
+                LIBS += -l$(SDLNAME)
+            endif
         endif
     endif
 endif
@@ -997,7 +1041,9 @@ ifeq (,$(filter $(PLATFORM),WINDOWS WII))
     ifneq ($(PLATFORM),BSD)
         LIBS += -ldl
     endif
-    ifneq ($(PLATFORM),DARWIN)
+    # No threads in the browser build: they would need shared memory and
+    # cross-origin isolation headers on the page.
+    ifeq (,$(filter $(PLATFORM),DARWIN EMSCRIPTEN))
         LIBS += -pthread
     endif
 endif

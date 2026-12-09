@@ -1180,3 +1180,25 @@ Next targets after that:
 - **Time stuck.** It has not moved: 8.9 s per bot-minute, while stuck events fell from 3.59 to 1.22 since 2026-12-08, so the stucks that remain last longer.
 - **The other locked regions:** E4L4 142/148, E4L3 166/150/20, E1L4 32/44/540 (locked-spent), E1L3 (374 break-notrigger, 217/218, 233).
 - **Open questions for the user:** whether E4L7's river (217) can be climbed out of onto 216; whether E1L5's pit 227 has an exit besides remote door 360; whether the starting rooms E2L1 4/18, E1L3 310/378 and E1L4 64 have a real exit.
+
+### The browser build: watch the bots or play them (2026-12-09)
+
+The game and the bots build to WebAssembly with Emscripten (`tools/web/build.sh`), and `platform/web/index.html` is a page that runs them. It is published as a private artifact, "Bot Arena". The page carries no game data. The player picks the shareware's `emulator.zip` (archive.org item `3dduke13SW`, unzipped in the browser) or a full `DUKE3D.GRP`, which also opens episodes 2-4. The page keeps the file in IndexedDB. The artifact viewer's security policy (`connect-src 'self'`) stops a page fetching from other sites, and archive.org sends no CORS headers, so the page cannot download the shareware itself.
+
+- **Engine changes, all under `__EMSCRIPTEN__`:**
+  - The game's own loops run under ASYNCIFY, and `handleevents` yields to the browser every 4 ms.
+  - The timer uses `CLOCK_MONOTONIC`: `CLOCK_MONOTONIC_RAW` fails there and left garbage time, so the game hung after loading.
+  - The window is not resizable. Otherwise SDL turned every CSS size change into a new video mode, and the software renderer crashed on small heights (phones in landscape).
+  - Threads, OpenGL, codecs and the startup window are off.
+- **Watch mode** (`bot_watch 1`, offline only) makes player 0 a bot as well, so the viewer watches a full match.
+  - `bot_view` moves the camera between players and sets the overhead map.
+  - With `bot_view auto 1` the camera follows the action: the killer 1.5 s after the viewed player dies; after 12 s without a fight in view, a bot that is fighting; after 30 s, the next player.
+  - The top-down map shows each bot's planned route (`bot_path_show`) and, if asked, the nav graph (`bot_nav_show`).
+  - The page's side panel says what the viewed bot is doing: fighting or hunting someone, going for an item, a switch detour, a wall blast, or roaming, with the waypoints left. This text comes from `web_status`.
+- **Play mode** puts the player in as player 0 against the bots. There are keyboard and mouse controls (pointer lock on a click), and touch controls for phones: a move stick, a look area, and fire, jump, crouch, use, weapon, kick, medkit and map buttons. The touch input is added to `ControlInfo` and the button bits like a joystick (`Web_AddInput`). In a watch match, "Take over player 1" turns watch mode off mid-match.
+- **Determinism.** The view code (`BotDebug_ViewTick`) changes only `screenpeek`, the local player's map zoom and, while watching offline, the local player's auto-aim. `bot_watch` and `bot_view` refuse to run in a netgame, and also in `autoexec.cfg` on a host or client (`g_netMode`). That file runs before the netgame is set up, while `numplayers` is still 1. A slot marked as a bot there would be handed to the first client to join (found by the determinism-reviewer). Turning watch mode off restores the player's auto-aim setting.
+- **Checked:**
+  - In headless Chromium, on all six shareware levels and E2L1 of the full version: nav builds took 4-9 s, and watch, map and paths worked.
+  - Touch play on a phone profile (Pixel 7, landscape).
+  - In the real artifact viewer: the WebAssembly starts, a 7-bot E1L1 match runs, and the file is still there after a reload.
+  - Not checked: desktop pointer-lock play and iOS Safari.

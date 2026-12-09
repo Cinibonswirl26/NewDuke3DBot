@@ -323,7 +323,7 @@ void wm_setapptitle(const char *name)
 //
 
 /* XXX: libexecinfo could be used on systems without gnu libc. */
-#if !defined _WIN32 && defined __GNUC__ && !defined __OpenBSD__ && !(defined __APPLE__ && defined __BIG_ENDIAN__) && !defined GEKKO && !defined EDUKE32_TOUCH_DEVICES && !defined __OPENDINGUX__
+#if !defined _WIN32 && defined __GNUC__ && !defined __OpenBSD__ && !(defined __APPLE__ && defined __BIG_ENDIAN__) && !defined GEKKO && !defined EDUKE32_TOUCH_DEVICES && !defined __OPENDINGUX__ && !defined __EMSCRIPTEN__
 # define PRINTSTACKONSEGV 1
 # include <execinfo.h>
 #endif
@@ -1911,7 +1911,13 @@ int32_t videoSetMode(int32_t x, int32_t y, int32_t c, int32_t fs)
         // init
         sdl_window = SDL_CreateWindow("", g_windowPosValid ? g_windowPos.x : (int)SDL_WINDOWPOS_CENTERED_DISPLAY(display),
                                           g_windowPosValid ? g_windowPos.y : (int)SDL_WINDOWPOS_CENTERED_DISPLAY(display), x, y,
+#ifdef __EMSCRIPTEN__
+                                      // The page scales the canvas with CSS; a resizable window would
+                                      // make SDL pass every CSS size change on as a new video mode.
+                                      borderless);
+#else
                                       SDL_WINDOW_RESIZABLE | borderless);
+#endif
         if (!sdl_window)
             SDL2_VIDEO_ERR("SDL_CreateWindow");
 
@@ -2791,10 +2797,28 @@ int32_t handleevents_pollsdl(void)
 }
 #endif
 
+#ifdef __EMSCRIPTEN__
+# include <emscripten.h>
+#endif
+
 int32_t handleevents(void)
 {
 #ifdef __ANDROID__
     if (mobile_halted) return 0;
+#endif
+#ifdef __EMSCRIPTEN__
+    // The browser build runs the game's own loops under ASYNCIFY: hand control
+    // back to the browser now and then, so it can show the frame and deliver
+    // input. Every game, menu and wait loop pumps events.
+    {
+        static double lastYield;
+        double const now = emscripten_get_now();
+        if (now - lastYield >= 4.0)
+        {
+            emscripten_sleep(0);
+            lastYield = emscripten_get_now();
+        }
+    }
 #endif
 
     int32_t rv;

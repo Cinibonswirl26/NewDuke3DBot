@@ -50,6 +50,7 @@ decision code (`bot_debug.*` is exempt).
 | `source/netduke32/src/bot_debug.*` | Test harness and console commands (`bot_navtest`, `bot_trace`, `bot_physics`, `bot_turbo`, ...) |
 | `source/netduke32/src/dukebot.*` | The bot brain: item choice, navigation goals, the per-tick flow; also the original combat code, kept verbatim as the A/B baseline (`Baseline_*`) |
 | `source/netduke32/src/bot_combat.*` | Combat: noticing enemies (sight, hearing, being hit), aiming (lead, aim error, fire when lined up), weapon choice by range, splash safety, strafing and dodging, inventory |
+| `source/netduke32/src/web.*`, `platform/web/index.html` | Browser build only (`__EMSCRIPTEN__`): the page's touch input and buttons into the game, a status line for the page (`web_status`); the page itself (game-file picker, watch/play, view controls, touch overlay) |
 
 How a tick flows: at map load, `premap.cpp` calls `BotNav_BuildForMap`, which builds
 `g_nav` once (sampling nodes and testing each candidate link with the `bot_sim` physics
@@ -65,6 +66,7 @@ Hook points into upstream code (keep these minimal so the fork stays mergeable):
 - `osdcmds.cpp`: `BotDebug_RegisterCommands`.
 - `actors.cpp`: `BotDebug_PlayerHit` in `A_IncurDamage` (combat metrics; observation only).
 - `baselayer.cpp`: the 0 Hz frame limiter fix.
+- Browser build (all under `__EMSCRIPTEN__` or `PLATFORM=EMSCRIPTEN`): `Web_Frame` in the main loop and the See_Coop_View key while watching (`game.cpp`), `Web_AddInput` after `CONTROL_GetInput` (`player.cpp`), a yield to the browser every 4 ms in `handleevents` and a non-resizable window (`sdlayer.cpp`), `CLOCK_MONOTONIC` (`timer.cpp`), and the toolchain in `Common.mak`/`GNUmakefile`.
 
 A new bot source file must be added to `GNUmakefile` (`netduke32_game_objs`) **and**
 to both `platform/Windows/netduke32.vcxproj` and `.vcxproj.filters`. The Windows build
@@ -92,6 +94,14 @@ upload it (it may arrive as a `.rar` or `.zip`; extract it with `unar`) into
 repositories. `.gitignore` covers
 `*.grp`, `*.GRP` and `*.rar`. A PreToolUse hook blocks writing game data into the repo,
 `git add -f`, and committing staged game data.
+
+Browser build: `EMCC_LOCAL_PORTS=sdl2=/home/user/libsdl-org/sdl tools/web/build.sh [outdir]` (emsdk in
+`$EMSDK`, default `/root/emsdk-parent/emsdk`; objects in `obj/web`; about a minute clean, a
+relink about 35 s) writes `index.html`, `netduke32.js` and `netduke32.wasm` to `botrun/web`.
+Publish that folder as the "Bot Arena" artifact (`publish_files`, paths under the repo). Never
+add game data to it: the page asks for the shareware `emulator.zip` or a `DUKE3D.GRP` and keeps
+it in IndexedDB. The artifact viewer only lets a page load its own files, so it cannot fetch
+the shareware itself.
 
 ## Testing (headless)
 
@@ -152,6 +162,10 @@ Things that will bite you:
   loads), `bot_at <tick> <command>` (runs a console command mid-match), and `bot_mark
   [note]` (logs every bot's position, path and goal; the user can bind it to a key,
   `bind "F12" "bot_mark"`, to tie a video moment to the log).
+- Watch mode (offline): `bot_watch 1` makes player 0 a bot too; `bot_view next|prev|<n>`
+  picks whose eyes to show, `bot_view auto 1` follows the action (the killer after a death; after
+  12 s without a fight in view, a bot that is fighting; after 30 s, the next player), `bot_view map 0|1|2` and `bot_view zoom
+  <steps>` set the overhead map. `bot_view` changes only the local view.
 - Combat A/B test (`/abtest`): `bot_ab 1` (offline) makes odd-numbered bots fight with the
   original combat code. Player 0 is the idle local player, not a bot, so use 9 players for 4
   against 4: `AB=1 SEED=1 LOGOUT=/tmp/ab JOBS=4 tools/bottest/logsweep.sh 9000 9`. Then run

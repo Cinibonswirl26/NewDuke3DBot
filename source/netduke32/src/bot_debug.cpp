@@ -907,6 +907,8 @@ static int osdcmd_bot_at(osdcmdptr_t parm)
     return OSDCMD_OK;
 }
 
+static void BotDebug_ViewTick(void);
+
 void BotDebug_EndTick(void)
 {
     if (ud.pause_on)
@@ -934,6 +936,7 @@ void BotDebug_EndTick(void)
                 g_player[i].ps->inv_amount[GET_JETPACK] = 1600;
     }
 
+    BotDebug_ViewTick();
     BotDebug_UpdateMetrics();
     BotDebug_WriteTrace();
 
@@ -1234,6 +1237,165 @@ static int osdcmd_bot_mark(osdcmdptr_t parm)
     return OSDCMD_OK;
 }
 
+// Watch mode (offline): the local player is a bot too, and the view can follow
+// any player, by hand (bot_view next/prev/<player>) or by itself (bot_view
+// auto 1: the killer of the player in view, or a bot in a fight). The view
+// (screenpeek) and the map zoom are local display state; nothing here feeds
+// back into the bots' decisions.
+int32_t        bot_watch;
+static int32_t viewAuto, viewSince, viewDeadSince = -1;
+
+// Offline means both: no other players now, and no netgame to come. autoexec.cfg
+// runs before a host's netgame is set up, while numplayers is still 1, and a
+// slot marked as a bot then would be handed to the first client to join.
+static bool BotDebug_Offline(void) { return numplayers < 2 && g_netMode == NET_OFFLINE; }
+
+bool BotDebug_Watching(void) { return bot_watch && BotDebug_Offline(); }
+
+static bool BotDebug_ViewValid(int32_t p) { return (unsigned)p < (unsigned)ud.multimode && g_player[p].ps && g_player[p].connected; }
+
+static void BotDebug_SetView(int32_t p)
+{
+    if (!BotDebug_ViewValid(p))
+        return;
+    int32_t const zoom = g_player[screenpeek].ps ? g_player[screenpeek].ps->zoom : 768;
+    screenpeek         = p;
+    g_player[p].ps->zoom = zoom;
+    g_restorePalette     = 1;
+    viewSince            = gameTick;
+    viewDeadSince        = -1;
+}
+
+static int32_t BotDebug_StepView(int32_t from, int32_t dir)
+{
+    for (int32_t k = 1; k <= ud.multimode; k++)
+    {
+        int32_t const p = (from + dir * k + ud.multimode * 2) % ud.multimode;
+        if (BotDebug_ViewValid(p))
+            return p;
+    }
+    return from;
+}
+
+// A bot that has an enemy in sight this second, starting after player `from`.
+static int32_t BotDebug_FightingBot(int32_t from)
+{
+    for (int32_t k = 1; k <= ud.multimode; k++)
+    {
+        int32_t const p = (from + k) % ud.multimode;
+        if (!BotDebug_ViewValid(p) || !g_player[p].isBot || sprite[g_player[p].ps->i].extra <= 0)
+            continue;
+        auto const bot = &botAI[p];
+        int32_t const e = bot->goalPlayer;
+        if (e != p && (unsigned)e < (unsigned)MAXPLAYERS && gameTick - bot->lastSeenTick[e] < REALGAMETICSPERSEC)
+            return p;
+    }
+    return -1;
+}
+
+static void BotDebug_ViewTick(void)
+{
+    if (!BotDebug_Watching())
+        return;
+
+    // The local player plays as a bot: no auto aim, like the others.
+    auto const me = g_player[myconnectindex].ps;
+    me->auto_aim  = 0;
+
+    if (!viewAuto || !BotDebug_ViewValid(screenpeek))
+        return;
+
+    auto const ps = g_player[screenpeek].ps;
+    if (sprite[ps->i].extra <= 0)
+    {
+        if (viewDeadSince < 0)
+            viewDeadSince = gameTick;
+        else if (gameTick - viewDeadSince > REALGAMETICSPERSEC * 3 / 2)
+        {
+            int32_t const killer = ps->frag_ps;
+            BotDebug_SetView(killer != screenpeek && BotDebug_ViewValid(killer) ? killer : BotDebug_StepView(screenpeek, 1));
+        }
+        return;
+    }
+    viewDeadSince = -1;
+
+    // Nothing happening here for a while (the first fighting bot counted from
+    // the one in view is someone else): cut to a fight elsewhere.
+    if (gameTick - viewSince > REALGAMETICSPERSEC * 12 && BotDebug_FightingBot(screenpeek - 1) != screenpeek)
+    {
+        int32_t const p = BotDebug_FightingBot(screenpeek);
+        if (p >= 0)
+            BotDebug_SetView(p);
+        else if (gameTick - viewSince > REALGAMETICSPERSEC * 30)
+            BotDebug_SetView(BotDebug_StepView(screenpeek, 1));
+    }
+}
+
+static int osdcmd_bot_watch(osdcmdptr_t parm)
+{
+    if (!BotDebug_Offline())
+    {
+        OSD_Printf("bot_watch: offline only\n");
+        return OSDCMD_OK;
+    }
+    if (parm->numparms != 1)
+        return OSDCMD_SHOWHELP;
+
+    bot_watch     = Batol(parm->parms[0]) != 0;
+    auto const me = &g_player[myconnectindex];
+    me->isBot     = bot_watch;
+    if (bot_watch)
+    {
+        // At map load DukeBot_ResetAll activates it; mid-match, now.
+        if ((ud.gm & MODE_GAME) && g_nav.built)
+            DukeBot_Activate(myconnectindex);
+    }
+    else
+    {
+        botAI[myconnectindex].active = 0;
+        Bstrncpyz(me->user_name, szPlayerName, sizeof(me->user_name));
+        if (me->ps)
+            me->ps->auto_aim = ud.config.AutoAim;  // Watching turned it off.
+        BotDebug_SetView(myconnectindex);
+    }
+    return OSDCMD_OK;
+}
+
+static int osdcmd_bot_view(osdcmdptr_t parm)
+{
+    if (!BotDebug_Offline())
+    {
+        OSD_Printf("bot_view: offline only\n");
+        return OSDCMD_OK;
+    }
+    if (parm->numparms < 1)
+        return OSDCMD_SHOWHELP;
+
+    char const *const a = parm->parms[0];
+    if (!Bstrcasecmp(a, "next") || !Bstrcasecmp(a, "prev"))
+        BotDebug_SetView(BotDebug_StepView(screenpeek, a[0] == 'n' || a[0] == 'N' ? 1 : -1));
+    else if (!Bstrcasecmp(a, "auto") && parm->numparms > 1)
+        viewAuto = Batol(parm->parms[1]) != 0, viewSince = gameTick;
+    else if (!Bstrcasecmp(a, "map") && parm->numparms > 1)
+    {
+        ud.overhead_on = clamp(Batol(parm->parms[1]), 0, 2);
+        if (ud.overhead_on)
+            ud.last_overhead = ud.overhead_on;
+        G_UpdateScreenArea();
+    }
+    else if (!Bstrcasecmp(a, "zoom") && parm->numparms > 1)
+    {
+        auto const ps = g_player[screenpeek].ps;
+        // Like the +/- keys on the map: a step of 1/64 of the zoom per unit.
+        ps->zoom = clamp(ps->zoom + mulscale6(Batol(parm->parms[1]), max<int32_t>(ps->zoom, 256)), 48, 2048);
+    }
+    else if (isdigit(a[0]))
+        BotDebug_SetView(Batol(a));
+    else
+        return OSDCMD_SHOWHELP;
+    return OSDCMD_OK;
+}
+
 static int osdcmd_bot_give_jetpack(osdcmdptr_t UNUSED(parm))
 {
     UNREFERENCED_CONST_PARAMETER(parm);
@@ -1254,6 +1416,8 @@ void BotDebug_RegisterCommands(void)
     static osdcvardata_t cvar_bot_debug = { "bot_debug", "bot_debug: bot debug output level (0-3)", (void *)&bot_debug, CVAR_INT, 0, 3 };
     OSD_RegisterCvar(&cvar_bot_debug, osdcmd_cvar_set);
     OSD_RegisterFunction("bot_at", "bot_at <tick> <command...>: (offline tests) run a console command at a game tick (the count restarts at each map)", osdcmd_bot_at);
+    OSD_RegisterFunction("bot_watch", "bot_watch <0|1>: (offline) 1 = the local player is a bot too (watch the bots play); 0 = take over", osdcmd_bot_watch);
+    OSD_RegisterFunction("bot_view", "bot_view next|prev|<player> | auto <0|1> | map <0-2> | zoom <steps>: (offline) whose view to show, the map mode and zoom", osdcmd_bot_view);
     OSD_RegisterFunction("bot_mark", "bot_mark [note]: log every bot's position, path and goal (to match a video or note to the log)", osdcmd_bot_mark);
     static osdcvardata_t cvar_bot_seed
     = { "bot_seed", "bot_seed: offline tests only, shifts every bot's random seed (set before the map loads)", (void *)&bot_seed, CVAR_INT | CVAR_NOSAVE, 0, 65535 };

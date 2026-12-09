@@ -3557,10 +3557,12 @@ static void G_MoveWeapons(void)
             {
                 VM_UpdateAnim(spriteNum, &actor[spriteNum].t_data[0]);
 
+#ifdef POLYMER
                 if (pProj->flashcolor)
                     G_AddGameLight(spriteNum, s->sectnum, { 0, 0, LIGHTZOFF(spriteNum) }, LIGHTRAD4(spriteNum),
                         0, 100,
                         pProj->flashcolor, PR_LIGHT_PRIO_LOW_GAME);
+#endif
 
                 if (pProj->workslike & PROJECTILE_COOLEXPLOSION1)
                 {
@@ -8734,7 +8736,9 @@ void G_MoveWorld(void)
         while (k--);
     }
 
+#ifdef POLYMER
     G_RefreshLights();
+#endif
     G_DoSectorAnimations();
     G_MoveFX();               //ST 11
 }
