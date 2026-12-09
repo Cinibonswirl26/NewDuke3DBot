@@ -1206,6 +1206,21 @@ Against c03653c, all 41 maps, 2 seeds:
 
 Switch combinations next: `tools/bottest/dipswitch.py` lists 27 groups of dip, tech and alien switches on 13 maps. A press toggles one switch and fires the lotag only when every other switch of the group shows the picture its hitag asks for, so a group with k switches out of place takes k presses, the last on one of them. Six of the groups open locks (E1L2 243, E4L1 201 and 205, E4L3 334, E4L8 8788, E4L11 12).
 
+### Switch combinations (2026-12-09)
+
+A dip, tech or alien switch sharing its lotag with others is part of a combination. In activateswitch, a press toggles the pressed switch and fires the lotag only when every other switch of the group shows the picture its hitag asks for (0 the first picture, 1 the next). The pressed switch's own picture does not count. So a group with k switches out of place takes k presses, the last of them on one of those k, and a press on a switch already in place puts it out of place. Bots treated every switch with the lock's lotag as a way in: on E4L3, lock 150 (four dip switches in sector 149, lotag 334) drew detours that pressed one switch for 30 seconds, flipping it each time. `tools/bottest/dipswitch.py` lists the 27 groups on 13 maps; six open locks (E1L2 243, E4L1 201 and 205, E4L3 334, E4L8 8788, E4L11 12), the rest remote doors, movers and lights.
+
+- **The build** gathers each group's members (`Nav_IndexCombos`): walls, then sprites in the default status list, the ones activateswitch counts, with the nav switch of each (none if it has no node to stand on).
+- **Which switch to press** (`Path_ComboPressOk`, used by `Path_SwitchOpens` and so by every switch picker): while any member is out of place, only a member out of place; with none, any. Never while a member out of place has no node to stand on or Use cannot reach it, so A* then plans around the lock. A member whose hitag is neither 0 nor 1 can never be in place: it goes last, and two of them make the group unsolvable.
+- **The detour moves on.** Once its switch is in place (pressed by the bot or by someone else) while another is not, the detour picks the next member out of place, with 30 more seconds for the walk (`COMBO` log line).
+- **Two bots at one switch.** Every bot's input for a tick is made before any of it runs, so two bots pressing one toggling switch in the same tick undo each other, and then keep pressing in step. That holds for a lock's own switch as well. `Path_ClaimSwitchUse` lets one bot press or shoot from a stand node's sector at a time (8 ticks), as `Path_ClaimDoorUse` does for doors; a bot's own claim does not stop it.
+
+Checked on the maps with combinations, 2 seeds:
+- **E4L3:** lock 150 now opens in both seeds (one `COMBO` step, then `DETOUR-OPEN`); before, both seeds timed out at it twice.
+- **E2L11:** a bot set two of the four switches for lotag 7654 and was killed four times on the way to the third, so that detour timed out.
+
+`determinism.sh` identical on E1L1, E2L4, E4L2, E4L3, E2L11 and E4L1; the determinism-reviewer found no hazards. The reviewer noted that a press the Use safety vetoes keeps its switch claim for its 8 ticks; that is harmless.
+
 ### The browser build: watch the bots or play them (2026-12-09)
 
 The game and the bots build to WebAssembly with Emscripten (`tools/web/build.sh`), and `platform/web/index.html` is a page that runs them. It is published as a private artifact, "Bot Arena". The page carries no game data. The player picks the shareware's `emulator.zip` (archive.org item `3dduke13SW`, unzipped in the browser) or a full `DUKE3D.GRP`, which also opens episodes 2-4. The page keeps the file in IndexedDB. The artifact viewer's security policy (`connect-src 'self'`) stops a page fetching from other sites, and archive.org sends no CORS headers, so the page cannot download the shareware itself.

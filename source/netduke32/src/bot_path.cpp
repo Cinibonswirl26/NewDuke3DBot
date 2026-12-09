@@ -163,10 +163,31 @@ static bool Path_ClaimDoorUse(int16_t sect)
     return true;
 }
 
+// The same for switches a detour presses or shoots, by the sector of their
+// stand node: two presses of a toggling switch in one tick undo each other,
+// and the two bots would then keep pressing in step (a lock switch locks its
+// door back; a combination's switch flips back).
+static int32_t switchUseClaim[MAXSECTORS];
+static uint8_t switchUseClaimBy[MAXSECTORS];  // The claim's player: a bot's own claim does not stop it.
+
+static bool Path_ClaimSwitchUse(int playerNum, NavSwitch_t const *sw)
+{
+    int16_t const sect = (unsigned)sw->standNode < (unsigned)g_nav.numNodes ? g_nav.nodes[sw->standNode].sect : -1;
+    if ((unsigned)sect >= (unsigned)numsectors)
+        return true;
+    if (switchUseClaim[sect] && switchUseClaimBy[sect] != playerNum && (uint32_t)(gameTick + 1 - switchUseClaim[sect]) < BOTPATH_DOORCLAIM_TICKS)
+        return false;
+    switchUseClaim[sect]   = gameTick + 1;
+    switchUseClaimBy[sect] = (uint8_t)playerNum;
+    return true;
+}
+
 void BotPath_ResetAll(void)
 {
     Bmemset(botPaths, 0, sizeof(botPaths));
     Bmemset(doorUseClaim, 0, sizeof(doorUseClaim));
+    Bmemset(switchUseClaim, 0, sizeof(switchUseClaim));
+    Bmemset(switchUseClaimBy, 0, sizeof(switchUseClaimBy));
     for (int i = 0; i < MAXPLAYERS; i++)
         botPaths[i].goalNode = -1, botPaths[i].detourSwitch = -1, botPaths[i].startNode = -1, botPaths[i].blastSect = -1, botPaths[i].detourUntil = INT32_MIN / 2;
 }
@@ -390,6 +411,54 @@ static bool Path_SwitchLive(NavSwitch_t const *sw)
     return Path_SwitchUseReach(sw, fz) != 0;
 }
 
+// A switch of a combination (NavComboMember_t): 1 if it shows the picture its
+// hitag asks for, 0 if not, -1 if it never can (a hitag other than 0 or 1).
+// A picture that is neither of its two does not count in the game: in place.
+static int Path_ComboMemberOk(NavComboMember_t const *m)
+{
+    int const pic   = m->spriteNum >= 0 ? sprite[m->spriteNum].picnum : wall[m->wallNum].picnum;
+    int const hitag = m->spriteNum >= 0 ? sprite[m->spriteNum].hitag : wall[m->wallNum].hitag;
+    if (pic != m->basePic && pic != m->basePic + 1)
+        return 1;
+    if (hitag != 0 && hitag != 1)
+        return -1;
+    return (pic - m->basePic) == hitag;
+}
+
+// May a press of sw (a switch of a combination) work toward firing its
+// lotag? A press fires it only when every other switch of the group is in
+// place, and puts the pressed one out of place. So, while any is out of
+// place, only one out of place (the last of them fires it; one that can never
+// be in place goes last); with none out of place, any. Never while one out of
+// place has no node to stand on or Use cannot reach it. Not a combination:
+// yes.
+static bool Path_ComboPressOk(NavSwitch_t const *sw)
+{
+    if (!sw->comboCount || sw->comboFirst < 0)
+        return true;
+    int32_t const self  = (int32_t)(sw - g_nav.switches);
+    int32_t       wrong = 0, never = 0;
+    bool          selfWrong = false, selfNever = false;
+    for (int32_t k = 0; k < sw->comboCount; k++)
+    {
+        auto const m  = &g_nav.comboMembers[sw->comboFirst + k];
+        int const  ok = Path_ComboMemberOk(m);
+        if (ok == 1)
+            continue;
+        wrong++;
+        never += (ok < 0);
+        if (m->navSwitch == self)
+            selfWrong = true, selfNever = (ok < 0);
+        else if (m->navSwitch < 0 || !Path_SwitchLive(&g_nav.switches[m->navSwitch]))
+            return false;
+    }
+    if (never > 1)
+        return false;
+    if (wrong == 0)
+        return true;
+    return selfWrong && (!selfNever || wrong == 1);
+}
+
 // May a detour for sect use switch sw? A remote door's switches or
 // touchplates with its lotag, or a locked door's switches with its activator's
 // lotag; access switches with the card (in dukematch everyone has every card
@@ -408,7 +477,7 @@ static int32_t Path_RemoteLotagNow(int16_t sect)
 
 static bool Path_SwitchOpens(NavSwitch_t const *sw, int16_t sect)
 {
-    if (!Path_SwitchLive(sw) || (sw->keyBit && !(ud.got_access & sw->keyBit)))
+    if (!Path_SwitchLive(sw) || (sw->keyBit && !(ud.got_access & sw->keyBit)) || !Path_ComboPressOk(sw))
         return false;
     int32_t const lotag = Path_RemoteLotagNow(sect);
     int32_t const lock  = lotag ? 0 : BotNav_LockLotag(sect);
@@ -421,7 +490,7 @@ static bool Path_SwitchOpens(NavSwitch_t const *sw, int16_t sect)
 static bool Path_HasLiveSwitch(int16_t sect)
 {
     int32_t const known = BotNav_UnlockSwitch(sect);
-    if (known >= 0 && Path_SwitchLive(&g_nav.switches[known]))
+    if (known >= 0 && Path_SwitchLive(&g_nav.switches[known]) && Path_ComboPressOk(&g_nav.switches[known]))
         return true;
     if (!BotNav_RemoteLotag(sect) && !BotNav_LockLotag(sect))
         return false;
@@ -1883,7 +1952,7 @@ static int32_t Path_DetourCost(int playerNum, int32_t sw)
 static int32_t Path_PickUnlockSwitch(int playerNum, int16_t sect)
 {
     int32_t fallback = BotNav_UnlockSwitch(sect);
-    if (fallback >= 0 && !Path_SwitchLive(&g_nav.switches[fallback]))
+    if (fallback >= 0 && (!Path_SwitchLive(&g_nav.switches[fallback]) || !Path_ComboPressOk(&g_nav.switches[fallback])))
         fallback = -1;
     // A remote door with a lock: the build's switch may be the other one.
     if (fallback >= 0 && BotNav_RemoteLotag(sect) && BotNav_LockLotag(sect) && g_nav.switches[fallback].lotag != Path_RemoteLotagNow(sect))
@@ -2399,7 +2468,7 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
 
     if (bp->detourSwitch >= 0 && g_nav.built && bp->detourSwitch < g_nav.numSwitches)
     {
-        auto const sw = &g_nav.switches[bp->detourSwitch];
+        NavSwitch_t const *sw = &g_nav.switches[bp->detourSwitch];
 
         // The lock's switch of a remote door has done its part once the lock
         // is off (the door is still shut: its own switches open it). Pressed
@@ -2434,6 +2503,29 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
         }
         else
         {
+            // A combination: once this switch is in place (pressed, by us or
+            // by someone else) and another is not, a second press would undo
+            // it. On to the next one out of place, with time for the walk
+            // (E4L3's lock 150: dip switches 231-234, lotag 334).
+            if (sw->comboCount && !Path_ComboPressOk(sw))
+            {
+                int32_t const next = Path_PickUnlockSwitch(playerNum, bp->detourSect);
+                if (next < 0 || next == bp->detourSwitch)
+                {
+                    Path_DetourGiveUp(playerNum, "combination");
+                    BotPath_MoveToInner(playerNum, goal, goalSect, out);
+                    return;
+                }
+                if (bot_debug)
+                    OSD_Printf("COMBO p%d switch %d (lotag %d) is in place for sect %d: next switch %d\n", playerNum, bp->detourSwitch, sw->lotag,
+                               bp->detourSect, next);
+                bp->detourSwitch = next;
+                bp->detourUntil  = max(bp->detourUntil, gameTick + 30 * REALGAMETICSPERSEC);
+                bp->useCooldown  = 0;
+                bp->valid        = 0;
+                sw               = &g_nav.switches[next];
+            }
+
             // Access switch without the card: get the card first.
             if (sw->keyBit && !(ud.got_access & sw->keyBit))
             {
@@ -2483,7 +2575,7 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
                 out->aimSprite  = sw->spriteNum;
                 out->aimZ       = Path_SpriteCentreZ(sw->spriteNum);
                 out->wantWeapon = (w != KNEE_WEAPON) ? w : -1;
-                out->fire       = (w != KNEE_WEAPON && bp->useCooldown <= 0);
+                out->fire       = (w != KNEE_WEAPON && bp->useCooldown <= 0 && Path_ClaimSwitchUse(playerNum, sw));
                 if (p->curr_weapon == w && p->kickback_pic > 0)
                     bp->useCooldown = REALGAMETICSPERSEC;  // Fired: give the door a second to move.
                 else if (bp->useCooldown > 0)
@@ -2538,7 +2630,7 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
                     eyeLow = p->pos.z + (16 << 8) >= top;
                 }
                 int32_t const delta = G_GetAngleDelta(fix16_to_int(p->q16ang), out->faceAngle);
-                if (klabs(delta) < pressAngle && bp->useCooldown <= 0 && eyeLow)
+                if (klabs(delta) < pressAngle && bp->useCooldown <= 0 && eyeLow && Path_ClaimSwitchUse(playerNum, sw))
                 {
                     out->bits |= BIT(SK_OPEN);
                     bp->useCooldown = 20;

@@ -491,6 +491,8 @@ static bool        navFieldsOpen;
 void BotNav_Free(void)
 {
     DO_FREE_AND_NULL(g_nav.switches);
+    DO_FREE_AND_NULL(g_nav.comboMembers);
+    g_nav.numComboMembers = 0;
     DO_FREE_AND_NULL(g_nav.sectUnlockSwitch);
     DO_FREE_AND_NULL(g_nav.sectRemote);
     DO_FREE_AND_NULL(g_nav.sectRemoteLotag);
@@ -3776,6 +3778,86 @@ static void Nav_AddSwitch(int16_t wallNum, int16_t spriteNum)
     g_nav.switches[g_nav.numSwitches++] = sw;
 }
 
+// A dip, tech or alien switch picture (the switch or the one after it): its
+// first picture, else -1. Only these three count toward a combination.
+static int Nav_ComboBasePic(int picnum)
+{
+    for (int k = 0; k < 2; k++)
+    {
+        if (picnum - k < 0)
+            continue;
+        switch (tileGetMapping(picnum - k))
+        {
+            case DIPSWITCH__:
+            case TECHSWITCH__:
+            case ALIENSWITCH__: return picnum - k;
+        }
+    }
+    return -1;
+}
+
+static void Nav_AddComboMember(int16_t wallNum, int16_t spriteNum, int basePic)
+{
+    NavComboMember_t m;
+    m.wallNum   = wallNum;
+    m.spriteNum = spriteNum;
+    m.basePic   = (int16_t)basePic;
+    m.navSwitch = -1;
+    for (int32_t i = 0; i < g_nav.numSwitches && m.navSwitch < 0; i++)
+        if (wallNum >= 0 ? g_nav.switches[i].wallNum == wallNum : g_nav.switches[i].spriteNum == spriteNum)
+            m.navSwitch = (int16_t)i;
+    g_nav.comboMembers                          = (NavComboMember_t *)Xrealloc(g_nav.comboMembers, (g_nav.numComboMembers + 1) * sizeof(NavComboMember_t));
+    g_nav.comboMembers[g_nav.numComboMembers++] = m;
+}
+
+// Switch combinations: the dip, tech and alien switches with a lotag that two
+// or more of them share, the ones activateswitch counts (walls, then sprites
+// in the default status list), in index order. 27 groups on 13 Atomic maps
+// (tools/bottest/dipswitch.py); E4L3's lock 150 opens at four dip switches
+// with lotag 334, two of which must be flipped first.
+static void Nav_IndexCombos(void)
+{
+    DO_FREE_AND_NULL(g_nav.comboMembers);
+    g_nav.numComboMembers = 0;
+    for (int32_t i = 0; i < g_nav.numSwitches; i++)
+        g_nav.switches[i].comboCount = 0, g_nav.switches[i].comboFirst = -1;
+
+    for (int32_t i = 0; i < g_nav.numSwitches; i++)
+    {
+        auto const sw  = &g_nav.switches[i];
+        int const  pic = sw->spriteNum >= 0 ? sprite[sw->spriteNum].picnum : wall[sw->wallNum].picnum;
+        if (sw->comboFirst >= 0 || Nav_ComboBasePic(pic) < 0)
+            continue;
+
+        int32_t const first = g_nav.numComboMembers;
+        int16_t const lotag = sw->lotag;
+        for (int16_t w = 0; w < numwalls; w++)
+            if (wall[w].lotag == lotag && Nav_ComboBasePic(wall[w].picnum) >= 0)
+                Nav_AddComboMember(w, -1, Nav_ComboBasePic(wall[w].picnum));
+        for (int16_t sp = 0; sp < MAXSPRITES; sp++)
+            if (sprite[sp].statnum == STAT_DEFAULT && sprite[sp].lotag == lotag && Nav_ComboBasePic(sprite[sp].picnum) >= 0)
+                Nav_AddComboMember(-1, sp, Nav_ComboBasePic(sprite[sp].picnum));
+
+        int32_t const count = g_nav.numComboMembers - first;
+        if (count < 2 || count > 255)
+        {
+            g_nav.numComboMembers = first;  // One alone always fires.
+            continue;
+        }
+        int32_t standing = 0;
+        for (int32_t k = first; k < g_nav.numComboMembers; k++) standing += g_nav.comboMembers[k].navSwitch >= 0;
+        for (int32_t j = i; j < g_nav.numSwitches; j++)
+        {
+            auto const o    = &g_nav.switches[j];
+            int const  opic = o->spriteNum >= 0 ? sprite[o->spriteNum].picnum : wall[o->wallNum].picnum;
+            if (o->lotag == lotag && Nav_ComboBasePic(opic) >= 0)
+                o->comboFirst = (int16_t)first, o->comboCount = (uint8_t)count;
+        }
+        if (bot_debug)
+            OSD_Printf("nav: combination lotag %d: %d switches, %d with a node to stand on\n", lotag, count, standing);
+    }
+}
+
 static void Nav_IndexPuzzles(void)
 {
     g_nav.numSwitches = 0;
@@ -3792,6 +3874,8 @@ static void Nav_IndexPuzzles(void)
         if (sprite[s].statnum != MAXSTATUS && sprite[s].lotag != 0 && (uint16_t)sprite[s].lotag != 65535
             && (Nav_IsSwitchPic(sprite[s].picnum) || sprite[s].picnum == TOUCHPLATE))
             Nav_AddSwitch(-1, s);
+
+    Nav_IndexCombos();
 
     g_nav.sectUnlockSwitch = (int16_t *)Xmalloc(numsectors * sizeof(int16_t));
     for (int s = 0; s < numsectors; s++) g_nav.sectUnlockSwitch[s] = -1;

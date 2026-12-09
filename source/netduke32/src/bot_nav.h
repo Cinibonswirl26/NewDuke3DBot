@@ -122,7 +122,20 @@ typedef struct
     uint8_t keyBit;  // Access switch: ud.got_access bit needed (1 blue, 2 red, 4 yellow), else 0.
     uint8_t touch;   // TOUCHPLATE: fires when we stand in its sector, no Use.
     uint8_t shoot;   // Use cannot reach it from standNode: shoot it from there (a dip or hand switch).
+    uint8_t comboCount;  // A switch of a combination: the group's size, its members from g_nav.comboMembers[comboFirst]; else 0.
+    int16_t comboFirst;
 } NavSwitch_t;
+
+// A switch of a combination: dip, tech and alien switches that share a lotag.
+// A press toggles one, and fires the lotag only when every other one shows
+// the picture its hitag asks for (0 the first, 1 the next; sector.cpp,
+// activateswitch). The pressed one's own picture does not count.
+typedef struct
+{
+    int16_t wallNum, spriteNum;
+    int16_t basePic;    // DIPSWITCH, TECHSWITCH or ALIENSWITCH.
+    int16_t navSwitch;  // Its index in g_nav.switches, -1 if it has none (no node to stand on).
+} NavComboMember_t;
 
 // A sector moved by a sector effector (SE0 rotating, SE6/SE14 subway, SE30
 // train). Its nodes are kept at their current place each tick.
@@ -163,6 +176,8 @@ typedef struct
     int32_t      numLifts;
     NavSwitch_t *switches;
     int32_t      numSwitches;
+    NavComboMember_t *comboMembers;  // Switch combinations, grouped by lotag (NavSwitch_t comboFirst).
+    int32_t           numComboMembers;
     int16_t     *sectUnlockSwitch;  // Per sector: switch that toggles its lock, or -1.
     uint8_t     *sectRemote;        // Per sector: door that ignores Use (has an ACTIVATOR / MASTERSWITCH).
     int16_t     *sectRemoteLotag;   // ...and the lotag of the switches / touchplates that operate it.

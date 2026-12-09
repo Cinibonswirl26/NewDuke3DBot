@@ -181,7 +181,8 @@ Things that will bite you:
   a trigger from: each trigger, nodes in range the bot reaches, and how many see it), `DETOUR-OPEN` (a switch
   detour whose door opened, by Use or by a shot), `SHOOTSW` (shooting a switch Use cannot reach), `behind locked`
   and `found by a full search` (a detour whose switches are all behind other locks: it goes to a switch of the
-  inner lock first, or to the one switch a full search reaches), `nav: switch ... no node
+  inner lock first, or to the one switch a full search reaches), `COMBO` (a switch of a combination is in
+  place: on to the next), `nav: combination` (at the build), `nav: switch ... no node
   to stand on` (at the build). `bot_debug 2` adds `USEPROBE` (each
   switch press: the neartag hits at three heights and whether the activator is still moving).
 - Bots must never end the round: no exit sectors, exit switches or nuke buttons
@@ -234,6 +235,11 @@ Things that will bite you:
   stand node a few sectors away from which a shot hits it (`NavSwitch_t.shoot`, E2L2 290 in its
   slot). The lock reach at the build (`Nav_IndexLockReach`) runs in rounds: a lock whose switch
   is reached only through another lock counts once that lock is opened, but never through its own.
+- Switch combinations (dip, tech and alien switches sharing a lotag): a press toggles one and fires
+  the lotag only when every OTHER one shows the picture its hitag asks for (0 the first, 1 the
+  next), so k switches out of place take k presses. A detour presses only one out of place
+  (`Path_ComboPressOk`), and two bots never press one toggling switch in the same tick
+  (`Path_ClaimSwitchUse`: every bot's input for a tick is made before any of it runs).
 - An SE13 with angle 512 moves only the plane nearer its z, so a "sealed" breakable can be a
   raised floor with a walkable top (E4L11's crater is a rock 76 units over the floor around it;
   bots jump onto sector 211, raised only 12, and walk across). A crack (CRACK1-4) goes off with a
