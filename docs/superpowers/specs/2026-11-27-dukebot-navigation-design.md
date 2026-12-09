@@ -1181,6 +1181,31 @@ Next targets after that:
 - **The other locked regions:** E4L4 142/148, E4L3 166/150/20, E1L4 32/44/540 (locked-spent), E1L3 (374 break-notrigger, 217/218, 233).
 - **Open questions for the user:** whether E4L7's river (217) can be climbed out of onto 216; whether E1L5's pit 227 has an exit besides remote door 360; whether the starting rooms E2L1 4/18, E1L3 310/378 and E1L4 64 have a real exit.
 
+### Switches Use cannot reach, and locks whose switches are behind other locks (2026-12-09)
+
+Some doors open from a switch no node stands in front of, and some locks have every switch behind another lock. Bots planned around both or retried their detours for 30 seconds.
+- **Switches in a niche.** E2L2's door 99 opens at switch 290, a dip switch set in a slot in room 241 that no node stands close enough to press. When no node within reach works, `Nav_SwitchStandFar` looks a few sectors further out for a node from which Use finds the switch (`Nav_UseFinds`, the game's own neartag at the eye and 8 and 16 units under it, tried around the node). If none works and the switch is one a bullet flips (`Nav_ShootableSwitch`: CheckShootSwitchTile's tiles, with CSTAT_SPRITE_BLOCK_HITSCAN), a node from which a hitscan hits it (`Nav_ShotHits`) will do. The switch is then marked `shoot`. At that node the bot faces the switch and fires one shot a second with its fan weapon until the door moves; an enemy in sight comes first. At a far switch the bot aims from where it stands and presses only once its angle is within the sprite's half width (`try_facespr_intersect`), or within half the wall's length.
+- **Lock reach at the build runs in rounds.** `Nav_IndexLockReach` decides which locked links are "far" (no switch for the lock reached without passing a far lock). Locks that are open at the start are passable, and so are links leaving a lock's own sector. A lock whose switch is reached only through another lock counts once that lock counts, over up to 4 rounds. A switch never counts through its own lock unless the bot starts inside it: E2L6's switch 3 stands behind door 312, which a touchplate elsewhere opens, and the first version called 312 reachable through itself. Far links: E2L6 793 → 356, E2L2 1,672 → 1,036, E4L3 1,017 → 980, E4L8 17,467 → 772.
+- **Inner locks.** When every switch for a lock is behind other shut locks (`Path_PickUnlockSwitch` returns -2), or a detour finds no way to its switch, `Path_InnerLock` plans ordinary trips to the 3 nearest switches, through locks but not through the one being opened (`astarAvoidSect`). The first trip that arrives names the first shut lock on its way, and the bot detours to that lock's switch first; with no lock on the way it goes straight to that switch, which the detour's cost check could not price within its budget. Such a rescue is never chained: a rescue detour that finds no way gives up (`detourRescue`; E3L6's doors 7 and 10 each have their switches behind the other).
+- **Plans that never reach the goal.** A* returns a path to the closest node when its open set empties. `BotPath_Plan` now sets `unreached` when that happens without the budget running out, and a detour treats it as no way instead of waiting at the closest node for 30 seconds.
+- **The stuck split.** Seconds at a detour's switch now count as `door`, not `noplan` or `path` (`switchWaitLast`).
+- **The explore metric** leaves out the area behind locks that nothing opens in a match without monsters (`exploreLocked`: E2L3's doors 195 and 199, 77 % of its area, open only by script or a monster's death; E2L7, E2L8 and E1L3 lose 3-34 %). Rooms and coverage are therefore not comparable with earlier reports on those 10 maps.
+
+Against c03653c, all 41 maps, 2 seeds:
+- **Detours:** give-ups 105 → 93, of which timeouts 48 → 34. E3L6's give-ups 48 → 17, its failed goals −21.
+- **Inner-lock rescues:** 50 to a lock first, 19 straight to a switch found by the full search, on 15 maps. The most common is E2L6 door 312, via lock 128 (14 times).
+- **Failed goals:** 294 → 284. **Failed plans:** 528 → 523.
+- **Rooms visited**, on the 31 maps the metric change does not touch: 80.8 → 80.0 %, coverage 54.4 → 54.7 %: no change beyond seed noise.
+- **Stuck events:** 1.23 → 1.31 per bot-minute, stuck time 8.71 → 9.00 s. Most of it is bots using routes that were shut before:
+  - On E2L2, bots jump onto the SE31 floors of doors 99 and 100 while they are still moving: 10/5 → 17/16 events.
+  - On E4L3, lock 150 is now in reach, but it opens with a dip-switch combination (lotag 334, four switches in sector 149), and bots pressed one switch for 30 seconds, flipping it each time.
+- **Stranded time:** 2.03 → 2.13 s per bot-minute, nearly all on E3L6 (+2.88). Its stranded sectors (96-103, 25-28) form a spawn region with no links in or out, and the graph is identical in both builds, so the time depends only on who spawns there.
+- **Max think time:** 396 → 346 µs.
+
+`determinism.sh` identical on E1L1, E2L4, E4L2, E2L2, E2L6, E3L6 and E4L3; the determinism-reviewer found no hazards.
+
+Switch combinations next: `tools/bottest/dipswitch.py` lists 27 groups of dip, tech and alien switches on 13 maps. A press toggles one switch and fires the lotag only when every other switch of the group shows the picture its hitag asks for, so a group with k switches out of place takes k presses, the last on one of them. Six of the groups open locks (E1L2 243, E4L1 201 and 205, E4L3 334, E4L8 8788, E4L11 12).
+
 ### The browser build: watch the bots or play them (2026-12-09)
 
 The game and the bots build to WebAssembly with Emscripten (`tools/web/build.sh`), and `platform/web/index.html` is a page that runs them. It is published as a private artifact, "Bot Arena". The page carries no game data. The player picks the shareware's `emulator.zip` (archive.org item `3dduke13SW`, unzipped in the browser) or a full `DUKE3D.GRP`, which also opens episodes 2-4. The page keeps the file in IndexedDB. The artifact viewer's security policy (`connect-src 'self'`) stops a page fetching from other sites, and archive.org sends no CORS headers, so the page cannot download the shareware itself.

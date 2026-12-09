@@ -123,6 +123,7 @@ python3 -I tools/bottest/doorstuck.py $DUKE3D_GRP LOGDIR... [--lotag 25] [--maps
 python3 -I tools/bottest/mapinfo.py $DUKE3D_GRP E1L1 sect 12 34          # sector tags, SEs, activators from the GRP
 python3 -I tools/bottest/mapinfo.py $DUKE3D_GRP E1L2 lotag 264          # every sprite and wall with that lotag (a door's triggers)
 python3 -I tools/bottest/sectsprites.py $DUKE3D_GRP E3L1 241             # every sprite in those sectors: cstat, size, tags (what a node may stand on)
+python3 -I tools/bottest/dipswitch.py $DUKE3D_GRP [E4L3]                 # switch combinations: members, states, presses needed, what the lotag opens
 python3 -I tools/bottest/navquery.py navdump.txt sect 201 | comp 51 | node 123 | split | png 201 out.png  # graph around a spot / how a map falls apart; links show their door as walk[door]@176
 python3 -I tools/bottest/navquery.py old.nav diff new.nav   # two builds of one map: sectors that left/joined the main part, link changes
 python3 -I tools/bottest/clipsprites.py $DUKE3D_GRP tools/bottest/logs-s1   # which sprites block bots (STUCKC), by type and worst sprites
@@ -177,7 +178,10 @@ Things that will bite you:
   `PLANCUT` (after every `PLANFAIL`: which links A* refused at the edge of what it
   reached, and why: locked, swing, bridge, break, pad, trap), `CONFINED` (a bot shut in
   behind locked doors picks a patrol spot among the nodes it can reach), `BLASTNONE` (a breakable with nowhere to shoot
-  a trigger from: each trigger, nodes in range the bot reaches, and how many see it), `nav: switch ... no node
+  a trigger from: each trigger, nodes in range the bot reaches, and how many see it), `DETOUR-OPEN` (a switch
+  detour whose door opened, by Use or by a shot), `SHOOTSW` (shooting a switch Use cannot reach), `behind locked`
+  and `found by a full search` (a detour whose switches are all behind other locks: it goes to a switch of the
+  inner lock first, or to the one switch a full search reaches), `nav: switch ... no node
   to stand on` (at the build). `bot_debug 2` adds `USEPROBE` (each
   switch press: the neartag hits at three heights and whether the activator is still moving).
 - Bots must never end the round: no exit sectors, exit switches or nuke buttons
@@ -188,7 +192,7 @@ Things that will bite you:
   per-map log counts (e.g. `STUCK` lines naming a link's sector) to tie a change to its effect.
 - "Stuck seconds" are one-second windows in which a live bot moved under 256 units, fair stops
   included. Reports since 2026-12-09 split them (`stuckBy`; summarize.py and compare.py print
-  "of which ..."): fight, lift, door and blast are stops a player makes too; nocall means combat
+  "of which ..."): fight, lift, door (at a switch, or clear of a swing door) and blast are stops a player makes too; nocall means combat
   steered (no enemy in sight); noplan, noway and path are the dumb ones. `exploreRooms.unseen` lists the largest rooms no bot went into.
 - `PLANFAIL` lines whose start and goal `comp` differ mean a bot is stranded with no
   way out in the graph. Trap nodes (`g_nav.nodeTrap`: no way back to the main component
@@ -225,6 +229,11 @@ Things that will bite you:
   in (`Nav_DoorRank`; a reverse walk copy is re-tested when its door is one of its ends).
 - Use probes straight ahead (P_CheckSectors), so a bot must face a door or switch to press
   it: the path code sets `faceUse`, which beats combat aim.
+- Dip, hand and other switches that flip on a hitscan hit (CheckShootSwitchTile, and the
+  sprite needs CSTAT_SPRITE_BLOCK_HITSCAN) can be shot: a switch Use reaches from no node gets a
+  stand node a few sectors away from which a shot hits it (`NavSwitch_t.shoot`, E2L2 290 in its
+  slot). The lock reach at the build (`Nav_IndexLockReach`) runs in rounds: a lock whose switch
+  is reached only through another lock counts once that lock is opened, but never through its own.
 - An SE13 with angle 512 moves only the plane nearer its z, so a "sealed" breakable can be a
   raised floor with a walkable top (E4L11's crater is a rock 76 units over the floor around it;
   bots jump onto sector 211, raised only 12, and walk across). A crack (CRACK1-4) goes off with a

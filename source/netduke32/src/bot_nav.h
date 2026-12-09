@@ -121,6 +121,7 @@ typedef struct
     int16_t wallNum, spriteNum;
     uint8_t keyBit;  // Access switch: ud.got_access bit needed (1 blue, 2 red, 4 yellow), else 0.
     uint8_t touch;   // TOUCHPLATE: fires when we stand in its sector, no Use.
+    uint8_t shoot;   // Use cannot reach it from standNode: shoot it from there (a dip or hand switch).
 } NavSwitch_t;
 
 // A sector moved by a sector effector (SE0 rotating, SE6/SE14 subway, SE30

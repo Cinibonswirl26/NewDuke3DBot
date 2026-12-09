@@ -29,7 +29,7 @@ enum
 {
     STUCKBY_FIGHT,   // An enemy in sight for a quarter of the second or more.
     STUCKBY_LIFT,    // Calling, waiting for or riding a lift.
-    STUCKBY_DOOR,    // Keeping clear of a turning swing door.
+    STUCKBY_DOOR,    // At a switch to open a door, or keeping clear of a turning swing door.
     STUCKBY_BLAST,   // Blowing a breakable wall open, or shooting a fan.
     STUCKBY_NOCALL,  // The path follower did not run: combat moved the bot.
     STUCKBY_NOPLAN,  // No path to follow (idle, or between goals).
@@ -75,6 +75,9 @@ static uint8_t  *exploreJet;              // Per node: reachable from a spawn wh
 static uint16_t *exploreSeen;             // Per node: bit per player who has been there.
 static int32_t   exploreNodes;            // numNodes the arrays were made for.
 static int64_t   exploreArea, exploreSeenArea, exploreBotArea[MAXPLAYERS];
+static int64_t   exploreLockedArea;    // Reachable on foot only through locks nothing known opens.
+static int16_t   exploreLockDoors[8];  // Those locks (sectors), on the edge of the explorable part.
+static int32_t   exploreNumLockDoors;
 static int32_t   exploreT[3];             // Ticks to 50 / 75 / 90 % (-1: not reached).
 static int32_t   exploreAt[3];            // Coverage (per mille) at 60 / 120 / 180 s.
 static uint32_t  exploreGen;
@@ -99,6 +102,7 @@ static void Explore_Reset(void)
     Bmemset(exploreSectBotArea, 0, sizeof(exploreSectBotArea));
     exploreNodes = 0;
     exploreArea = exploreSeenArea = 0;
+    exploreLockedArea = 0, exploreNumLockDoors = 0;
     Bmemset(exploreBotArea, 0, sizeof(exploreBotArea));
     for (int k = 0; k < 3; k++) exploreT[k] = -1, exploreAt[k] = -1;
 
@@ -111,16 +115,80 @@ static void Explore_Reset(void)
     exploreReach    = (uint8_t *)Xcalloc(n, 1);
     exploreSeen     = (uint16_t *)Xcalloc(n, sizeof(uint16_t));
 
-    int32_t *queue = (int32_t *)Xmalloc(n * sizeof(int32_t));
-    int32_t  head = 0, tail = 0;
+    // On foot, as the bots' own graph sees it (Nav_ComputeTraps): no
+    // flights, and no locks nothing known opens. A door only a script or a
+    // monster's death opens (E2L3 195 and 199: activators with no switch)
+    // shuts off what lies behind it in a match without monsters. What such
+    // locks shut off is reported apart (exploreLocked), so a lock the nav
+    // wrongly thinks nothing opens shows up instead of vanishing.
+    auto lockedShut = [](NavLink_t const *l)
+    {
+        return (l->flags & NLF_LOCKED) && BotNav_UnlockSwitch(l->sect) < 0
+               && !(g_nav.sectFrame && (unsigned)l->sect < (unsigned)numsectors && g_nav.sectFrame[l->sect] >= 0);
+    };
+
+    int32_t *seedNodes = (int32_t *)Xmalloc(max((int32_t)g_numPlayerSprites, 1) * sizeof(int32_t));
+    int32_t  seeds     = 0;
     for (int32_t i = 0; i < g_numPlayerSprites; i++)
     {
         vec3_t        pos  = g_playerSpawnPoints[i].pos;
         int32_t const node = BotNav_NearestNode(&pos, g_playerSpawnPoints[i].sectnum, 512);
-        if (node >= 0 && !exploreReach[node])
-            exploreReach[node] = 1, queue[tail++] = node;
+        bool          dup  = node < 0;
+        for (int32_t k = 0; k < seeds && !dup; k++) dup = seedNodes[k] == node;
+        if (!dup)
+            seedNodes[seeds++] = node;
     }
-    int32_t const seeds = tail;
+
+    // Nodes reachable from a spawn over the links use() accepts, and back to
+    // one: a pit you can drop into but never leave (without dying) is a
+    // trap, not part of the map to explore.
+    auto reachable = [&](uint8_t *out, auto use)
+    {
+        int32_t *q = (int32_t *)Xmalloc(n * sizeof(int32_t));
+        int32_t  h = 0, t = 0;
+        for (int32_t i = 0; i < seeds; i++)
+            if (!out[seedNodes[i]])
+                out[seedNodes[i]] = 1, q[t++] = seedNodes[i];
+        while (h < t)
+        {
+            auto const nd = &g_nav.nodes[q[h++]];
+            for (int32_t l = nd->firstLink, le = l + nd->numLinks; l < le; l++)
+                if (use(&g_nav.links[l]) && !out[g_nav.links[l].to])
+                    out[g_nav.links[l].to] = 1, q[t++] = g_nav.links[l].to;
+        }
+        // Backward search from the spawn nodes over reversed links.
+        int32_t *revStart = (int32_t *)Xcalloc(n + 1, sizeof(int32_t));
+        for (int32_t a = 0; a < n; a++)
+            for (int32_t l = g_nav.nodes[a].firstLink, le = l + g_nav.nodes[a].numLinks; l < le; l++)
+                if (use(&g_nav.links[l]))
+                    revStart[g_nav.links[l].to + 1]++;
+        for (int32_t i = 0; i < n; i++) revStart[i + 1] += revStart[i];
+        int32_t *revFrom = (int32_t *)Xmalloc(max(revStart[n], 1) * sizeof(int32_t));
+        int32_t *fill    = (int32_t *)Xmalloc(n * sizeof(int32_t));
+        Bmemcpy(fill, revStart, n * sizeof(int32_t));
+        for (int32_t a = 0; a < n; a++)
+            for (int32_t l = g_nav.nodes[a].firstLink, le = l + g_nav.nodes[a].numLinks; l < le; l++)
+                if (use(&g_nav.links[l]))
+                    revFrom[fill[g_nav.links[l].to]++] = a;
+        uint8_t *back = (uint8_t *)Xcalloc(n, 1);
+        h = t = 0;
+        for (int32_t i = 0; i < seeds; i++)
+            if (!back[seedNodes[i]])
+                back[seedNodes[i]] = 1, fill[t++] = seedNodes[i];
+        while (h < t)
+        {
+            int32_t const b = fill[h++];
+            for (int32_t r = revStart[b]; r < revStart[b + 1]; r++)
+                if (!back[revFrom[r]])
+                    back[revFrom[r]] = 1, fill[t++] = revFrom[r];
+        }
+        for (int32_t i = 0; i < n; i++) out[i] &= back[i];
+        Xfree(back);
+        Xfree(fill);
+        Xfree(revFrom);
+        Xfree(revStart);
+        Xfree(q);
+    };
 
     // With jetpack flights (any fuel): which nodes can be reached at all.
     exploreJet = (uint8_t *)Xcalloc(n, 1);
@@ -128,8 +196,8 @@ static void Explore_Reset(void)
         int32_t *q = (int32_t *)Xmalloc(n * sizeof(int32_t));
         int32_t  h = 0, t = 0;
         for (int32_t i = 0; i < seeds; i++)
-            if (!exploreJet[queue[i]])
-                exploreJet[queue[i]] = 1, q[t++] = queue[i];
+            if (!exploreJet[seedNodes[i]])
+                exploreJet[seedNodes[i]] = 1, q[t++] = seedNodes[i];
         while (h < t)
         {
             auto const nd = &g_nav.nodes[q[h++]];
@@ -140,54 +208,43 @@ static void Explore_Reset(void)
         Xfree(q);
     }
 
-    while (head < tail)
-    {
-        auto const nd = &g_nav.nodes[queue[head++]];
-        for (int32_t l = nd->firstLink, le = l + nd->numLinks; l < le; l++)
-        {
-            auto const link = &g_nav.links[l];
-            if (link->type != NL_JETPACK && !exploreReach[link->to])
-                exploreReach[link->to] = 1, queue[tail++] = link->to;
-        }
-    }
+    reachable(exploreReach,
+              [&](NavLink_t const *l)
+              {
+                  return l->type != NL_JETPACK && !lockedShut(l);
+              });
 
-    // Only places you can get back from count: a pit you can drop into but
-    // never leave (without dying) is a trap, not part of the map to explore.
-    // Backward search from the spawn nodes over reversed links.
+    // Behind locks nothing known opens: the area, and the locks on its edge.
     {
-        int32_t *revStart = (int32_t *)Xcalloc(n + 1, sizeof(int32_t));
-        for (int32_t a = 0; a < n; a++)
-            for (int32_t l = g_nav.nodes[a].firstLink, le = l + g_nav.nodes[a].numLinks; l < le; l++)
-                if (g_nav.links[l].type != NL_JETPACK)
-                    revStart[g_nav.links[l].to + 1]++;
-        for (int32_t i = 0; i < n; i++) revStart[i + 1] += revStart[i];
-        int32_t *revFrom = (int32_t *)Xmalloc(max(revStart[n], 1) * sizeof(int32_t));
-        int32_t *fill    = (int32_t *)Xmalloc(n * sizeof(int32_t));
-        Bmemcpy(fill, revStart, n * sizeof(int32_t));
-        for (int32_t a = 0; a < n; a++)
-            for (int32_t l = g_nav.nodes[a].firstLink, le = l + g_nav.nodes[a].numLinks; l < le; l++)
-                if (g_nav.links[l].type != NL_JETPACK)
-                    revFrom[fill[g_nav.links[l].to]++] = a;
-
-        uint8_t *back = (uint8_t *)Xcalloc(n, 1);
-        int32_t  h = 0, t = 0;
-        for (int32_t i = 0; i < seeds; i++)
-            if (!back[queue[i]])
-                back[queue[i]] = 1, fill[t++] = queue[i];
-        while (h < t)
+        uint8_t *loose = (uint8_t *)Xcalloc(n, 1);
+        reachable(loose,
+                  [](NavLink_t const *l)
+                  {
+                      return l->type != NL_JETPACK;
+                  });
+        exploreLockedArea   = 0;
+        exploreNumLockDoors = 0;
+        for (int32_t i = 0; i < n; i++)
         {
-            int32_t const b = fill[h++];
-            for (int32_t r = revStart[b]; r < revStart[b + 1]; r++)
-                if (!back[revFrom[r]])
-                    back[revFrom[r]] = 1, fill[t++] = revFrom[r];
+            if (loose[i] && !exploreReach[i])
+                exploreLockedArea += Explore_NodeArea(&g_nav.nodes[i]);
+            if (!exploreReach[i])
+                continue;
+            auto const nd = &g_nav.nodes[i];
+            for (int32_t l = nd->firstLink, le = l + nd->numLinks; l < le; l++)
+            {
+                auto const link = &g_nav.links[l];
+                if (!loose[link->to] || exploreReach[link->to] || !lockedShut(link))
+                    continue;
+                bool known = false;
+                for (int32_t k = 0; k < exploreNumLockDoors && !known; k++) known = exploreLockDoors[k] == link->sect;
+                if (!known && exploreNumLockDoors < 8)
+                    exploreLockDoors[exploreNumLockDoors++] = link->sect;
+            }
         }
-        for (int32_t i = 0; i < n; i++) exploreReach[i] &= back[i];
-        Xfree(back);
-        Xfree(fill);
-        Xfree(revFrom);
-        Xfree(revStart);
+        Xfree(loose);
     }
-    Xfree(queue);
+    Xfree(seedNodes);
 
     exploreSectArea = (int64_t *)Xcalloc(numsectors, sizeof(int64_t));
     exploreSectSeen = (uint16_t *)Xcalloc(numsectors, sizeof(uint16_t));
@@ -275,6 +332,12 @@ static void Explore_WriteJSON(FILE *f)
         shown[numShown] = best;
         fprintf(f, "%s[%d, %.1f]", numShown ? ", " : "", best, 100.0 * exploreSectArea[best] / exploreArea);
     }
+    fprintf(f, "]},\n");
+
+    // Shut off by locks nothing known opens (not counted in the area above).
+    fprintf(f, "  \"exploreLocked\": {\"area\": %" PRId64 ", \"pct\": %.1f, \"doors\": [", exploreLockedArea,
+            (exploreArea + exploreLockedArea) ? 100.0 * exploreLockedArea / (exploreArea + exploreLockedArea) : 0.0);
+    for (int32_t k = 0; k < exploreNumLockDoors; k++) fprintf(f, "%s%d", k ? ", " : "", exploreLockDoors[k]);
     fprintf(f, "]},\n");
 
     fprintf(f, "  \"explore\": {\"area\": %" PRId64 ", \"coverage\": %.1f, \"perBot\": %.1f, \"t50\": %d, \"t75\": %d, \"t90\": %d, \"at60\": %.1f, \"at120\": %.1f, \"at180\": %.1f",
@@ -698,8 +761,9 @@ static int BotDebug_StuckWhy(int playerNum, int32_t seeTicks)
         return STUCKBY_FIGHT;
     if (bp->liftWaitLast > 0 && gameTick - bp->liftWaitLast <= REALGAMETICSPERSEC)
         return STUCKBY_LIFT;
-    if (bp->swingWaitLast > 0 && gameTick - bp->swingWaitLast <= REALGAMETICSPERSEC)
-        return STUCKBY_DOOR;
+    if ((bp->swingWaitLast > 0 && gameTick - bp->swingWaitLast <= REALGAMETICSPERSEC)
+        || (bp->switchWaitLast > 0 && gameTick - bp->switchWaitLast <= REALGAMETICSPERSEC))
+        return STUCKBY_DOOR;  // Keeping clear of a swing door, or at a switch.
     if (bp->blastSect >= 0 || gameTick < bp->fanUntil)
         return STUCKBY_BLAST;
     if (bp->noWay)

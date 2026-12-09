@@ -17,11 +17,13 @@ as published by the Free Software Foundation.
 // in a fixed order, and no floating point or wall-clock value may influence
 // the result (wall-clock is only used for the buildMs statistic).
 
+#include "bot_nav.h"
+
+#include "bot_path.h"
+#include "bot_sim.h"
 #include "duke3d.h"
 #include "osd.h"
 #include "timer.h"
-#include "bot_nav.h"
-#include "bot_sim.h"
 
 #include <algorithm>
 
@@ -3499,6 +3501,166 @@ static int32_t Nav_SpriteUseReach(int32_t spriteNum, int32_t fz)
     return top <= fz - NAV_EYE_STAND + (16 << 8) ? 1 : 2;
 }
 
+// Dip and hand switches also flip when a bullet hits them (P_PostFireHitscan:
+// CheckShootSwitchTile), a sprite one only if bullets hit it at all: a
+// blocking sprite, which A_Spawn gives CSTAT_SPRITE_BLOCK_HITSCAN. Wall
+// switches are left to Use (the bot aims only at sprites).
+static bool Nav_ShootableSwitch(NavSwitch_t const *sw)
+{
+    if (sw->spriteNum < 0)
+        return false;
+    auto const    spr  = &sprite[sw->spriteNum];
+    int32_t const t    = spr->picnum;
+    bool const    tile = t == DIPSWITCH || t == DIPSWITCH + 1 || t == DIPSWITCH2 || t == DIPSWITCH2 + 1 || t == DIPSWITCH3 || t == DIPSWITCH3 + 1 || t == HANDSWITCH
+                      || t == HANDSWITCH + 1;
+    return tile && (spr->cstat & CSTAT_SPRITE_BLOCK_HITSCAN);
+}
+
+// Use from (x, y), the eye at eyeZ, facing ang: P_CheckSectors' probes (the
+// eye, then 8 and 16 units lower) stop at the first height that finds
+// anything. Is that the switch? A tagged sprite on the way takes the press:
+// E2L2's activator 522 stands in the slot in front of dip switch 290.
+static bool Nav_UseFinds(NavSwitch_t const *sw, int32_t x, int32_t y, int32_t eyeZ, int16_t sect, int16_t ang)
+{
+    for (int32_t dz = 0; dz <= (16 << 8); dz += (8 << 8))
+    {
+        int16_t ts = -1, tw = -1, tsp = -1;
+        int32_t td = 0;
+        neartag(x, y, eyeZ + dz, sect, ang, &ts, &tw, &tsp, &td, 1280, 1, NULL);
+        if (ts >= 0 || tw >= 0 || tsp >= 0)
+            return sw->spriteNum >= 0 ? tsp == sw->spriteNum : (tw == sw->wallNum && tsp < 0);
+    }
+    return false;
+}
+
+// As Nav_UseFinds, from node n and from points 32 units around it: a bot
+// presses from wherever within reach of the node it stopped, and from a few
+// rooms away a small step turns the probe onto a sprite beside the switch.
+static bool Nav_UseFindsAround(NavSwitch_t const *sw, NavNode_t const *n, int32_t eyeHeight)
+{
+    static int8_t const off[5][2] = { { 0, 0 }, { 32, 0 }, { -32, 0 }, { 0, 32 }, { 0, -32 } };
+    for (auto const &o : off)
+    {
+        int32_t const x = n->pos.x + o[0], y = n->pos.y + o[1];
+        int16_t       sect = n->sect;
+        updatesector(x, y, &sect);
+        if (sect < 0)
+            continue;
+        if (!Nav_UseFinds(sw, x, y, getflorzofslope(sect, x, y) - eyeHeight, sect, getangle(sw->pos.x - x, sw->pos.y - y)))
+            return false;
+    }
+    return true;
+}
+
+// Would a bullet from (x, y, eyeZ) at the middle of sprite switch sw hit it?
+static bool Nav_ShotHits(NavSwitch_t const *sw, int32_t x, int32_t y, int32_t eyeZ, int16_t sect)
+{
+    auto const    spr = &sprite[sw->spriteNum];
+    int32_t const tz  = spr->z - ((tilesiz[spr->picnum].y * spr->yrepeat) << 1);
+    int32_t const dx = spr->x - x, dy = spr->y - y;
+    int32_t const d    = max(Nav_Dist2D(dx, dy), 1);
+    vec3_t const  from = { x, y, eyeZ };
+    hitdata_t     hit  = {};
+    hitscan(&from, sect, dx * 16384 / d, dy * 16384 / d, (int32_t)((int64_t)(tz - eyeZ) * 16384 / d), &hit, CLIPMASK1);
+    return hit.sprite == sw->spriteNum;
+}
+
+// A switch in a slot with no node in its sector or the next (E2L2 sprite
+// 290, at the back of a 12-unit slot three sectors deep, 32 units over the
+// room's floor; E2L11's dipswitches 34, 39, 44 and 62). Use's probe is a
+// level line that runs on through open sector edges (neartag), so stand in a
+// room nearby from which one of Use's three probe heights meets the switch
+// in sight. The closest such node, upright if one will do. The probe must
+// find the switch and nothing in front of it; where it cannot, a switch that
+// a bullet flips may be shot from there instead (*shoot).
+static int32_t Nav_SwitchStandFar(NavSwitch_t const *sw, int16_t sect, bool *shoot)
+{
+    int16_t list[64];
+    uint8_t depth[64];
+    int32_t num = 1;
+    list[0] = sect, depth[0] = 0;
+    for (int32_t h = 0; h < num; h++)
+    {
+        if (depth[h] >= 4)
+            continue;
+        for (int32_t w = sector[list[h]].wallptr, we = w + sector[list[h]].wallnum; w < we && num < 64; w++)
+        {
+            int16_t const ns   = wall[w].nextsector;
+            bool          seen = (ns < 0);
+            for (int32_t m = 0; m < num && !seen; m++) seen = (list[m] == ns);
+            if (!seen)
+                list[num] = ns, depth[num] = depth[h] + 1, num++;
+        }
+    }
+
+    // What the probe aims at: a wall switch from just in front of it, at the
+    // probe's height (neartag meets a wall at any height); a sprite at the
+    // first probe height inside it.
+    vec2_t target = { sw->pos.x, sw->pos.y };
+    if (sw->wallNum >= 0)
+    {
+        auto const    w = &wall[sw->wallNum], w2 = &wall[w->point2];
+        int32_t const dx = w2->x - w->x, dy = w2->y - w->y;
+        int32_t const len = max(Nav_Dist2D(dx, dy), 1);
+        target            = { sw->pos.x + (-dy * 8) / len, sw->pos.y + (dx * 8) / len };
+    }
+
+    int32_t best = -1, bestScore = INT32_MAX;
+    for (int32_t h = 0; h < num; h++)
+        for (int32_t i = g_nav.sectFirstNode[list[h]], ie = i + g_nav.sectNumNodes[list[h]]; i < ie; i++)
+        {
+            auto const n = &g_nav.nodes[i];
+            if (n->flags & (NNF_ORPHAN | NNF_DOOR | NNF_LIFT | NNF_TELEPORTER | NNF_HAZARD | NNF_DEADLY | NNF_UNDERWATER))
+                continue;
+            int32_t const d = Nav_Dist2D(sw->pos.x - n->pos.x, sw->pos.y - n->pos.y);
+            if (d < 32 || d > 1024 || d >= bestScore)
+                continue;
+
+            int32_t probeZ = n->pos.z - NAV_EYE_STAND, eyeZ = probeZ, score = d;
+            bool    probe = true;  // One of Use's probe heights meets the switch.
+            if (sw->spriteNum >= 0)
+            {
+                int32_t const reach  = Nav_SpriteUseReach(sw->spriteNum, n->pos.z);
+                int32_t       height = 0;
+                int32_t const bottom = sprite[sw->spriteNum].z + spriteheightofs(sw->spriteNum, &height, 1), top = bottom - height;
+                if (!reach)
+                    probe = false;
+                else if (reach == 2)
+                    probeZ = min(max(top, n->pos.z - NAV_EYE_CROUCH), bottom), eyeZ = n->pos.z - NAV_EYE_CROUCH, score += 256;
+                else
+                {
+                    int32_t k = 0;
+                    while (k < 3 && (probeZ + ((8 * k) << 8) < top || probeZ + ((8 * k) << 8) > bottom)) k++;
+                    if (k == 3)
+                        probe = false;
+                    else
+                        probeZ += (8 * k) << 8;
+                }
+            }
+            else
+            {
+                int32_t cz, fz;
+                getzsofslope(sectorofwall(sw->wallNum), target.x, target.y, &cz, &fz);
+                probeZ = min(max(probeZ, cz + (4 << 8)), fz - (4 << 8));
+            }
+            if (score >= bestScore)
+                continue;
+            bool const use = probe && cansee(n->pos.x, n->pos.y, probeZ, n->sect, target.x, target.y, probeZ, sw->wallNum >= 0 ? sectorofwall(sw->wallNum) : sect)
+                             && Nav_UseFindsAround(sw, n, n->pos.z - eyeZ);
+            bool const shot = !use && Nav_ShootableSwitch(sw) && Nav_ShotHits(sw, n->pos.x, n->pos.y, n->pos.z - NAV_EYE_STAND, n->sect);
+            if (!use && !shot)
+                continue;
+            if (shot)
+            {
+                score += 512;  // Rather a node that Use works from.
+                if (score >= bestScore)
+                    continue;
+            }
+            best = i, bestScore = score, *shoot = shot;
+        }
+    return best;
+}
+
 static void Nav_AddSwitch(int16_t wallNum, int16_t spriteNum)
 {
     NavSwitch_t sw;
@@ -3572,14 +3734,28 @@ static void Nav_AddSwitch(int16_t wallNum, int16_t spriteNum)
     if (sw.standNode < 0 && !sw.touch)
     {
         // Switch in a niche too small to stand in: Use reaches 1280 units,
-        // so any node in sight a bit further away will do.
+        // so any node in sight a bit further away will do, if Use's probe
+        // finds the switch from there and nothing in front of it.
+        // A switch that a bullet flips is shot from there: bullets pass the
+        // hidden tagged sprites (activators) that can stand in Use's way.
         int32_t const n = BotNav_NearestNodeEx(&standPos, sect, 768, false, NNF_DOOR);
         if (n >= 0)
         {
             auto const nn = &g_nav.nodes[n];
-            if (cansee(nn->pos.x, nn->pos.y, nn->pos.z - NAV_EYE_STAND, nn->sect, sw.pos.x, sw.pos.y, sw.pos.z - (4 << 8), sect))
+            if (Nav_ShootableSwitch(&sw) && Nav_ShotHits(&sw, nn->pos.x, nn->pos.y, nn->pos.z - NAV_EYE_STAND, nn->sect))
+                sw.standNode = n, sw.shoot = 1;
+            else if (cansee(nn->pos.x, nn->pos.y, nn->pos.z - NAV_EYE_STAND, nn->sect, sw.pos.x, sw.pos.y, sw.pos.z - (4 << 8), sect)
+                     && Nav_UseFindsAround(&sw, nn, NAV_EYE_STAND))
                 sw.standNode = n;
         }
+    }
+    if (sw.standNode < 0 && !sw.touch)
+    {
+        bool shoot   = false;
+        sw.standNode = Nav_SwitchStandFar(&sw, sect, &shoot);
+        sw.shoot     = shoot;
+        if (shoot && bot_debug)
+            OSD_Printf("nav: switch sprite %d (lotag %d) in sect %d: Use cannot reach it, shoot it from node %d\n", spriteNum, sw.lotag, sect, sw.standNode);
     }
     if (sw.standNode < 0)
     {
@@ -3591,6 +3767,10 @@ static void Nav_AddSwitch(int16_t wallNum, int16_t spriteNum)
 
     auto const n = &g_nav.nodes[sw.standNode];
     sw.faceAngle = getangle(sw.pos.x - n->pos.x, sw.pos.y - n->pos.y);
+    if (bot_debug >= 2)
+        OSD_Printf("nav: switch %d: %s %d (lotag %d) in sect %d, stand node %d in sect %d, %d away%s\n", g_nav.numSwitches, wallNum >= 0 ? "wall" : "sprite",
+                   wallNum >= 0 ? wallNum : spriteNum, sw.lotag, sect, sw.standNode, n->sect, Nav_Dist2D(sw.pos.x - n->pos.x, sw.pos.y - n->pos.y),
+                   sw.shoot ? ", shoot it" : "");
 
     g_nav.switches                      = (NavSwitch_t *)Xrealloc(g_nav.switches, (g_nav.numSwitches + 1) * sizeof(NavSwitch_t));
     g_nav.switches[g_nav.numSwitches++] = sw;
@@ -3751,62 +3931,111 @@ static void Nav_IndexLockReach(void)
         return;
     }
 
-    // Reverse links (CSR) over what a detour may use: no flights, no locks,
-    // and no sealed breakable walls with nothing to set them off. A bot on a
-    // switch detour blasts one on the way if it holds the weapon for it
-    // (Path_LinkUsable): E4L11's switch 514 is buried in a crater that a
-    // pipebomb opens; E3L6's door 66 has its switch outside, and from inside
-    // the only other way to it is through the sealed wall of sector 81.
-    int32_t *start = (int32_t *)Xcalloc(n + 1, sizeof(int32_t));
-    int32_t *from  = (int32_t *)Xmalloc(max(numLinks, 1) * sizeof(int32_t));
-    auto     ok    = [](NavLink_t const *l)
-    {
-        return l->type != NL_JETPACK && !(l->flags & NLF_LOCKED) && !((l->flags & NLF_BREAK) && BotNav_BreakShut(l->sect) && !Nav_BreakHasTrigger(l->sect));
-    };
-    for (int32_t l = 0; l < numLinks; l++)
-        if (ok(&g_nav.links[l]))
-            start[g_nav.links[l].to + 1]++;
-    for (int32_t i = 0; i < n; i++) start[i + 1] += start[i];
-    int32_t *fill = (int32_t *)Xmalloc((n + 1) * sizeof(int32_t));
-    Bmemcpy(fill, start, (n + 1) * sizeof(int32_t));
-    for (int32_t i = 0; i < n; i++)
-    {
-        auto const nd = &g_nav.nodes[i];
-        for (int32_t l = nd->firstLink, le = l + nd->numLinks; l < le; l++)
-            if (ok(&g_nav.links[l]))
-                from[fill[g_nav.links[l].to]++] = i;
-    }
-    Xfree(fill);
-
-    // Per switch: the nodes that can walk to it. Links that no candidate
-    // switch reaches end up far.
-    uint8_t *reach = (uint8_t *)Xmalloc(n);
+    // Reverse links (CSR) over what a detour may use: no flights, no locks
+    // that are shut at the start, and no sealed breakable walls with nothing to
+    // set them off. A bot on a switch detour blasts one on the way if it holds
+    // the weapon for it (Path_LinkUsable): E4L11's switch 514 is buried in a
+    // crater that a pipebomb opens; E3L6's door 66 has its switch outside, and
+    // from inside the only other way to it is through the sealed wall of
+    // sector 81.
+    //
+    // In rounds: a shut lock that the last round found a switch for, reached
+    // from the link's start, may be passed in the next, and so may the links
+    // out of a lock's own sector. A bot whose switch is behind another lock
+    // opens that one first (Path_InnerLock): E2L2's door 99 opens at switch 290
+    // in room 241, whose mover doors 83-87 are locked shut until access switch
+    // 2013 frees them and their door-face switches 123 open them.
+    uint8_t *shutNow = (uint8_t *)Xcalloc(numsectors, 1);
+    for (int32_t s = 0; s < numsectors; s++) shutNow[s] = BotPath_SectorLockedShut(s);
+    int32_t *start  = (int32_t *)Xcalloc(n + 1, sizeof(int32_t));
+    int32_t *from   = (int32_t *)Xmalloc(max(numLinks, 1) * sizeof(int32_t));
+    int32_t *via    = (int32_t *)Xmalloc(max(numLinks, 1) * sizeof(int32_t));  // The link from[k] takes.
+    int32_t *fill   = (int32_t *)Xmalloc((n + 1) * sizeof(int32_t));
+    uint8_t *reach  = (uint8_t *)Xmalloc(n);
     uint8_t *okLink = (uint8_t *)Xcalloc((numLinks >> 3) + 1, 1);
-    int32_t *queue = (int32_t *)Xmalloc(n * sizeof(int32_t));
-    for (int32_t i = 0; i < g_nav.numSwitches; i++)
+    uint8_t *okPrev = (uint8_t *)Xcalloc((numLinks >> 3) + 1, 1);
+    int32_t *queue  = (int32_t *)Xmalloc(n * sizeof(int32_t));
+    auto     ok     = [shutNow, okPrev](int32_t a, int32_t li)
     {
-        if (!used[i])
-            continue;
-        Bmemset(reach, 0, n);
-        int32_t head = 0, tail = 0;
-        reach[g_nav.switches[i].standNode] = 1, queue[tail++] = g_nav.switches[i].standNode;
-        while (head < tail)
+        auto const l = &g_nav.links[li];
+        if (l->type == NL_JETPACK || ((l->flags & NLF_BREAK) && BotNav_BreakShut(l->sect) && !Nav_BreakHasTrigger(l->sect)))
+            return false;
+        if (!(l->flags & NLF_LOCKED) || (unsigned)l->sect >= (unsigned)numsectors || !shutNow[l->sect])
+            return true;
+        return g_nav.nodes[a].sect == l->sect || (okPrev[li >> 3] & (1 << (li & 7)));
+    };
+
+    for (int32_t round = 0; round < 4; round++)
+    {
+        Bmemset(start, 0, (n + 1) * sizeof(int32_t));
+        for (int32_t i = 0; i < n; i++)
         {
-            int32_t const v = queue[head++];
-            for (int32_t k = start[v]; k < start[v + 1]; k++)
-                if (!reach[from[k]])
-                    reach[from[k]] = 1, queue[tail++] = from[k];
-        }
-        for (int32_t a = 0; a < n; a++)
-        {
-            if (!reach[a])
-                continue;
-            auto const nd = &g_nav.nodes[a];
+            auto const nd = &g_nav.nodes[i];
             for (int32_t l = nd->firstLink, le = l + nd->numLinks; l < le; l++)
-                if ((g_nav.links[l].flags & NLF_LOCKED) && opens(i, g_nav.links[l].sect))
-                    okLink[l >> 3] |= 1 << (l & 7);
+                if (ok(i, l))
+                    start[g_nav.links[l].to + 1]++;
         }
+        for (int32_t i = 0; i < n; i++) start[i + 1] += start[i];
+        Bmemcpy(fill, start, (n + 1) * sizeof(int32_t));
+        for (int32_t i = 0; i < n; i++)
+        {
+            auto const nd = &g_nav.nodes[i];
+            for (int32_t l = nd->firstLink, le = l + nd->numLinks; l < le; l++)
+                if (ok(i, l))
+                {
+                    int32_t const k = fill[g_nav.links[l].to]++;
+                    from[k] = i, via[k] = l;
+                }
+        }
+
+        // Per switch: the nodes that can walk to it. Links that no candidate
+        // switch reaches end up far.
+        Bmemset(okLink, 0, (numLinks >> 3) + 1);
+        for (int32_t i = 0; i < g_nav.numSwitches; i++)
+        {
+            if (!used[i])
+                continue;
+            Bmemset(reach, 0, n);
+            int32_t head = 0, tail = 0;
+            reach[g_nav.switches[i].standNode] = 1, queue[tail++] = g_nav.switches[i].standNode;
+            while (head < tail)
+            {
+                int32_t const v = queue[head++];
+                for (int32_t k = start[v]; k < start[v + 1]; k++)
+                {
+                    int32_t const u = from[k];
+                    if (reach[u])
+                        continue;
+                    // Not through a shut lock this switch opens, unless from
+                    // inside it: E2L6's switch 3 stands behind door 312 (a
+                    // touchplate elsewhere opens it too), and the round after
+                    // the touchplate's took the door as passable on the way to
+                    // switch 3 itself.
+                    auto const l = &g_nav.links[via[k]];
+                    if ((l->flags & NLF_LOCKED) && (unsigned)l->sect < (unsigned)numsectors && shutNow[l->sect] && g_nav.nodes[u].sect != l->sect
+                        && opens(i, l->sect))
+                        continue;
+                    reach[u] = 1, queue[tail++] = u;
+                }
+            }
+            for (int32_t a = 0; a < n; a++)
+            {
+                if (!reach[a])
+                    continue;
+                auto const nd = &g_nav.nodes[a];
+                for (int32_t l = nd->firstLink, le = l + nd->numLinks; l < le; l++)
+                    if ((g_nav.links[l].flags & NLF_LOCKED) && opens(i, g_nav.links[l].sect))
+                        okLink[l >> 3] |= 1 << (l & 7);
+            }
+        }
+        if (!Bmemcmp(okLink, okPrev, (numLinks >> 3) + 1))
+            break;
+        Bmemcpy(okPrev, okLink, (numLinks >> 3) + 1);
     }
+    Xfree(okPrev);
+    Xfree(fill);
+    Xfree(via);
+    Xfree(shutNow);
 
     // Links that start inside the locked sector itself are only taken once
     // through its way in, so they never count as far.

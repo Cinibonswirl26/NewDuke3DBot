@@ -331,6 +331,11 @@ static inline bool Path_SectorLockedShut(int16_t sect)
     return heightDoor ? (shut && !Path_DoorOpening(sect)) : !(sector[sect].lotag & 0x8000);
 }
 
+bool BotPath_SectorLockedShut(int16_t sect)
+{
+    return Path_SectorLockedShut(sect);
+}
+
 static inline bool Path_StillLocked(NavLink_t const *l)
 {
     return (l->flags & NLF_LOCKED) && Path_SectorLockedShut(l->sect);
@@ -389,11 +394,23 @@ static bool Path_SwitchLive(NavSwitch_t const *sw)
 // touchplates with its lotag, or a locked door's switches with its activator's
 // lotag; access switches with the card (in dukematch everyone has every card
 // from the start). Spent touchplates and switches out of Use's reach never.
+// The lotag a switch for remote door SECT needs now: a remote door that an
+// ACTIVATORLOCKED holds locked ignores its own activators (they move sectors
+// with lotag under 3 only: G_OperateActivators) until the lock's switch frees
+// it, and that switch locks it again if pressed twice (E2L2's mover doors
+// 83-87: access switch 2013, then the door-face switches 123). 0: not a remote
+// door.
+static int32_t Path_RemoteLotagNow(int16_t sect)
+{
+    int32_t const lotag = BotNav_RemoteLotag(sect), lock = BotNav_LockLotag(sect);
+    return (lotag && lock && (sector[sect].lotag & 16384)) ? lock : lotag;
+}
+
 static bool Path_SwitchOpens(NavSwitch_t const *sw, int16_t sect)
 {
     if (!Path_SwitchLive(sw) || (sw->keyBit && !(ud.got_access & sw->keyBit)))
         return false;
-    int32_t const lotag = BotNav_RemoteLotag(sect);
+    int32_t const lotag = Path_RemoteLotagNow(sect);
     int32_t const lock  = lotag ? 0 : BotNav_LockLotag(sect);
     return (lotag && sw->lotag == lotag) || (lock && sw->lotag == lock);
 }
@@ -443,6 +460,7 @@ static int32_t astarFuel;  // Jetpack fuel of the bot we are planning for.
 static BotPath_t const *astarBot;           // Bot we are planning for (NULL: no per-bot state).
 static bool             astarIgnoreBlocks;  // Fallback search: shared failure blocks don't apply.
 static bool             astarHeld;          // The bot is held on a teleporter pad (transporter_hold).
+static int16_t          astarAvoidSect = -1;  // A trip to the switches of this lock may not pass it (Path_InnerLock).
 
 static inline bool Path_LinkBlocked(NavLink_t const *l, int32_t from);
 
@@ -862,6 +880,8 @@ static bool Path_LinkUsable(NavLink_t const *l, int32_t from)
         // shut around it, E4L9 235) walks off from where it is.
         if (from == astarStart && l->sect == astarStartSect)
             return true;
+        if (l->sect == astarAvoidSect)
+            return false;
         if (astarBot && (astarBot->detourSwitch >= 0 || (astarBot->giveUpSect == l->sect && gameTick < astarBot->giveUpUntil)))
             return false;
         if (!Path_HasLiveSwitch(l->sect))
@@ -1417,7 +1437,7 @@ bool BotPath_Plan(int playerNum, vec3_t const *goal, int16_t goalSect)
     bp->goalSect = goalSect;
     bp->planTick = gameTick;
     bp->plans++;
-    bp->noWay = 0;
+    bp->noWay = bp->unreached = 0;
 
     int32_t const start    = Path_BotNode(playerNum);
     int32_t const goalNode = BotNav_NearestNode(goal, goalSect, 1024);
@@ -1499,6 +1519,7 @@ bool BotPath_Plan(int playerNum, vec3_t const *goal, int16_t goalSect)
         }
     }
     bp->partial      = (end != goalNode);
+    bp->unreached    = bp->partial && !astarBudgetHit;
     bp->progressDist = INT32_MAX;
 
     // Trip statistics (observation only): a new goal starts a new trip.
@@ -1864,6 +1885,9 @@ static int32_t Path_PickUnlockSwitch(int playerNum, int16_t sect)
     int32_t fallback = BotNav_UnlockSwitch(sect);
     if (fallback >= 0 && !Path_SwitchLive(&g_nav.switches[fallback]))
         fallback = -1;
+    // A remote door with a lock: the build's switch may be the other one.
+    if (fallback >= 0 && BotNav_RemoteLotag(sect) && BotNav_LockLotag(sect) && g_nav.switches[fallback].lotag != Path_RemoteLotagNow(sect))
+        fallback = -1;
 
     int32_t candidates = 0, only = -1;
     if (BotNav_RemoteLotag(sect) || BotNav_LockLotag(sect))
@@ -1921,6 +1945,111 @@ static int32_t Path_PickUnlockSwitch(int playerNum, int16_t sect)
     if (fallback >= 0 && !fallbackTried && Path_DetourCost(playerNum, fallback) >= 0)
         return fallback;
     return -2;
+}
+
+// A detour found no way to SECT's switch, or every switch for SECT is behind
+// other shut locks (Path_PickUnlockSwitch -2). Plan to its switches as ordinary
+// trips (through locks whose switches can be reached, but not through SECT
+// itself), the 3 nearest in a straight line in turn, and take the first that
+// is reached. Returns the first shut lock on the way, for a detour to open it
+// first: E2L2's door 99 opens at switch 290 in room 241, whose mover doors
+// 83-87 an access switch must free and their door-face switches then open. One
+// lock at a time: once it is open the bot goes back to its goal, meets SECT
+// again and looks again. With no shut lock on the way, *direct is that switch:
+// the cost check could not price it within its node budget, but it is in reach
+// (E2L6's door 312: switch 3 stands behind the door, and a touchplate in
+// sector 112 opens it too). -1: none.
+static int16_t Path_InnerLock(int playerNum, int16_t sect, int32_t *direct)
+{
+    auto const    p    = g_player[playerNum].ps;
+    auto const    bp   = &botPaths[playerNum];
+    int32_t const pos  = Path_BotNode(playerNum);
+    int32_t near3[3] = { -1, -1, -1 }, near3D[3] = { INT32_MAX, INT32_MAX, INT32_MAX };
+    *direct = -1;
+    if (pos < 0)
+        return -1;
+    for (int32_t i = 0; i < g_nav.numSwitches; i++)
+    {
+        auto const sw = &g_nav.switches[i];
+        if (!Path_SwitchOpens(sw, sect))
+            continue;
+        auto const    n = &g_nav.nodes[sw->standNode];
+        int32_t const d = Path_Dist2D(n->pos.x - p->pos.x, n->pos.y - p->pos.y);
+        for (int32_t k = 0; k < 3; k++)
+            if (d < near3D[k])
+            {
+                for (int32_t m = 2; m > k; m--) near3[m] = near3[m - 1], near3D[m] = near3D[m - 1];
+                near3[k] = i, near3D[k] = d;
+                break;
+            }
+    }
+    if (near3[0] < 0 && BotNav_UnlockSwitch(sect) >= 0 && Path_SwitchLive(&g_nav.switches[BotNav_UnlockSwitch(sect)]))
+        near3[0] = BotNav_UnlockSwitch(sect);
+
+    for (int32_t k = 0; k < 3 && near3[k] >= 0; k++)
+    {
+        int32_t const want = near3[k], goal = g_nav.switches[want].standNode, keep = bp->detourSwitch;
+        int32_t       cost = 0;
+        bp->detourSwitch   = -1;  // Plan as a trip, not a detour: shut locks with a reachable switch allowed.
+        astarAvoidSect     = sect;
+        int32_t const end  = AStar_Search(bp, pos, goal, BOTPATH_MAXEXPAND, &cost);
+        astarAvoidSect     = -1;
+        bp->detourSwitch   = keep;
+        if (end != goal)
+        {
+            if (bot_debug)
+                OSD_Printf("bot %d: no trip to switch %d for locked sector %d either (budget %d)\n", playerNum, want, sect, (int)astarBudgetHit);
+            continue;
+        }
+        int16_t inner = -1;
+        for (int32_t v = goal; v != pos && astarParentLink[v] >= 0; v = astarParent[v])
+        {
+            auto const l = &g_nav.links[astarParentLink[v]];
+            if (l->sect != sect && Path_StillLocked(l))
+                inner = l->sect;  // Walking back from the switch: the last one kept is the first on the way.
+        }
+        if (inner < 0)
+            *direct = want;
+        return inner;
+    }
+    return -1;
+}
+
+// Start a switch detour for locked sector SECT that Path_InnerLock finds: to
+// the first shut lock on the way to SECT's switches, if a switch for it is in
+// reach and is not one of SECT's own (doors that share a lotag, E2L2 99 and
+// 100); or to a switch of SECT's that the trip reached with no shut lock on
+// the way, unless it is the one the detour just failed to reach. False: none.
+static bool Path_DetourToInnerLock(int playerNum, int16_t sect)
+{
+    auto const    bp    = &botPaths[playerNum];
+    int32_t       direct;
+    int16_t const inner = Path_InnerLock(playerNum, sect, &direct);
+    if (direct >= 0)
+    {
+        if (direct == bp->detourSwitch)
+            return false;
+        bp->detourSwitch = direct;
+        bp->detourSect   = sect;
+        bp->detourUntil  = gameTick + 30 * REALGAMETICSPERSEC;
+        bp->valid        = 0;
+        bp->detourRescue = 1;
+        if (bot_debug)
+            OSD_Printf("bot %d: sector %d is locked, going to switch %d (lotag %d) found by a full search\n", playerNum, sect, direct, g_nav.switches[direct].lotag);
+        return true;
+    }
+    int32_t const innerSw = (inner >= 0 && Path_HasLiveSwitch(inner)) ? Path_PickUnlockSwitch(playerNum, inner) : -1;
+    if (innerSw < 0 || Path_SwitchOpens(&g_nav.switches[innerSw], sect))
+        return false;
+    bp->detourSwitch = innerSw;
+    bp->detourSect   = inner;
+    bp->detourUntil  = gameTick + 30 * REALGAMETICSPERSEC;
+    bp->valid        = 0;
+    bp->detourRescue = 1;
+    if (bot_debug)
+        OSD_Printf("bot %d: sector %d is locked, its switches are behind locked sector %d: going to switch %d (lotag %d) first\n", playerNum, sect, inner, innerSw,
+                   g_nav.switches[innerSw].lotag);
+    return true;
 }
 
 // ---- Pipebombs ------------------------------------------------------------
@@ -2272,7 +2401,14 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
     {
         auto const sw = &g_nav.switches[bp->detourSwitch];
 
-        if (!Path_SectorLockedShut(bp->detourSect) || gameTick > bp->detourUntil)
+        // The lock's switch of a remote door has done its part once the lock
+        // is off (the door is still shut: its own switches open it). Pressed
+        // again it would lock the door back.
+        int16_t const ds = bp->detourSect;
+        bool const    lockFreed
+        = (unsigned)ds < (unsigned)numsectors && BotNav_RemoteLotag(ds) && BotNav_LockLotag(ds) && sw->lotag == BotNav_LockLotag(ds) && !(sector[ds].lotag & 16384);
+
+        if (!Path_SectorLockedShut(bp->detourSect) || lockFreed || gameTick > bp->detourUntil)
         {
             if (gameTick > bp->detourUntil)
             {
@@ -2289,6 +2425,9 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
                     bp->detourRepeatSect = bp->detourSect, bp->detourRepeats = 0;
                 bp->detourRepeats++;
                 bp->detourUntil = gameTick - 8 * REALGAMETICSPERSEC;
+                if (bot_debug)
+                    OSD_Printf("DETOUR-OPEN p%d switch %d (%s) for sect %d: %s, repeat %d\n", playerNum, bp->detourSwitch, sw->shoot ? "shoot" : "use",
+                               bp->detourSect, lockFreed ? "lock off" : "not shut", bp->detourRepeats);
             }
             bp->detourSwitch = -1;  // Unlocked (or gave up): back to the real goal.
             bp->valid        = 0;
@@ -2307,7 +2446,7 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
                     return;
                 }
                 BotPath_MoveToInner(playerNum, &sprite[card].xyz, sprite[card].sectnum, out);
-                if (out->failed && bp->noWay)
+                if ((out->failed && bp->noWay) || (bp->valid && bp->unreached))
                     Path_DetourGiveUp(playerNum, "no way to the card");
                 return;
             }
@@ -2327,7 +2466,34 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
                     out->fvel        = ((sw->pos.x - p->pos.x) * BOTPATH_MAXINPUT) / td;
                     out->svel        = ((sw->pos.y - p->pos.y) * BOTPATH_MAXINPUT) / td;
                 }
-                bp->progressTick = gameTick;
+                bp->progressTick   = gameTick;
+                bp->switchWaitLast = gameTick;
+                return;
+            }
+
+            if (d < 96 && sw->shoot)
+            {
+                // Use cannot reach this one from anywhere (Nav_SwitchStandFar):
+                // a bullet flips it. One shot a second until the door moves; an
+                // enemy in sight comes first (dukebot aims and fires for the
+                // path only with nobody in sight).
+                int16_t const w = Path_FanWeapon(playerNum);
+                Path_ClearMove(out);
+                out->faceAngle  = getangle(sw->pos.x - p->pos.x, sw->pos.y - p->pos.y);
+                out->aimSprite  = sw->spriteNum;
+                out->aimZ       = Path_SpriteCentreZ(sw->spriteNum);
+                out->wantWeapon = (w != KNEE_WEAPON) ? w : -1;
+                out->fire       = (w != KNEE_WEAPON && bp->useCooldown <= 0);
+                if (p->curr_weapon == w && p->kickback_pic > 0)
+                    bp->useCooldown = REALGAMETICSPERSEC;  // Fired: give the door a second to move.
+                else if (bp->useCooldown > 0)
+                    bp->useCooldown--;
+                bp->progressTick   = gameTick;
+                bp->switchWaitLast = gameTick;
+                if (bot_debug && (gameTick & 15) == 0)
+                    OSD_Printf("SHOOTSW p%d spr %d pic %d for locked sect %d: from %d %d %d sect %d (node %d, %d away), weapon %d/%d fire %d\n", playerNum,
+                               sw->spriteNum, (int)sprite[sw->spriteNum].picnum, bp->detourSect, p->pos.x, p->pos.y, p->pos.z, p->cursectnum, sw->standNode, d,
+                               p->curr_weapon, w, out->fire);
                 return;
             }
 
@@ -2337,10 +2503,32 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
                 // (fresh presses only). A switch low on the wall is under a
                 // standing eye's probes: crouch, and press once the lowest
                 // probe is down to it.
+                // Aim from where the bot stands, not from its stand node: a
+                // switch in a slot several sectors away (Nav_SwitchStandFar)
+                // is a narrow target, and Use's probe must pass within its
+                // half width of a sprite's middle.
                 Path_ClearMove(out);
-                out->faceAngle = sw->faceAngle;
-                out->faceUse   = 1;
-                bool eyeLow    = true;
+                bp->switchWaitLast   = gameTick;
+                int32_t const swDist = Path_Dist2D(sw->pos.x - p->pos.x, sw->pos.y - p->pos.y);
+                out->faceAngle       = (swDist >= 32) ? getangle(sw->pos.x - p->pos.x, sw->pos.y - p->pos.y) : sw->faceAngle;
+                out->faceUse         = 1;
+                int32_t pressAngle   = 96;
+                if (sw->spriteNum >= 0 && !sw->touch && swDist >= 256)
+                {
+                    // try_facespr_intersect: within siz / sqrt(128) of the
+                    // middle, siz = tile width * xrepeat. Half of that, as an
+                    // angle (326 angle units to a radian).
+                    int32_t const siz = tilesiz[sprite[sw->spriteNum].picnum].x * sprite[sw->spriteNum].xrepeat;
+                    pressAngle        = clamp((siz * 326 / 11 / 2) / swDist, 4, 96);
+                }
+                else if (sw->wallNum >= 0 && swDist >= 256)
+                {
+                    // A wall: anywhere along it, so within half its length.
+                    auto const    w = &wall[sw->wallNum], w2 = &wall[w->point2];
+                    int32_t const half = Path_Dist2D(w2->x - w->x, w2->y - w->y) >> 1;
+                    pressAngle         = clamp((half * 326 / 2) / swDist, 4, 96);
+                }
+                bool eyeLow = true;
                 if (sw->spriteNum >= 0 && !sw->touch && (unsigned)p->cursectnum < (unsigned)numsectors
                     && Path_SwitchUseReach(sw, getflorzofslope(p->cursectnum, p->pos.x, p->pos.y)) == 2)
                 {
@@ -2349,8 +2537,8 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
                     out->bits |= BIT(SK_CROUCH);
                     eyeLow = p->pos.z + (16 << 8) >= top;
                 }
-                int32_t const delta = G_GetAngleDelta(fix16_to_int(p->q16ang), sw->faceAngle);
-                if (klabs(delta) < 96 && bp->useCooldown <= 0 && eyeLow)
+                int32_t const delta = G_GetAngleDelta(fix16_to_int(p->q16ang), out->faceAngle);
+                if (klabs(delta) < pressAngle && bp->useCooldown <= 0 && eyeLow)
                 {
                     out->bits |= BIT(SK_OPEN);
                     bp->useCooldown = 20;
@@ -2387,9 +2575,16 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
             Path_StartBlast(playerNum);
             // The cost check took a switch it could not rule out within its
             // node budget, and the full search finds no way there (E4L1: switch
-            // 33 for sector 115 stands behind locked sectors 93 and 97). Give
-            // up now, not after failing every plan for the detour's 30 seconds.
-            if (out->failed && bp->noWay)
+            // 33 for sector 115 stands behind locked sectors 93 and 97). Open
+            // the first lock on the way if a switch for it is in reach (E2L2:
+            // switch 290 for doors 99 and 100 is in room 241, behind mover
+            // doors 83-87); else give up now, not after failing every plan for
+            // the detour's 30 seconds. A search that reached all it could and
+            // stopped short of the switch is no way either: it plans to the
+            // closest node, and the bot would wait there (E2L6: by door 312,
+            // the other side of which switch 3 stands). A detour that was
+            // itself such a rescue gives up: no chains of them.
+            if (((out->failed && bp->noWay) || (bp->valid && bp->unreached)) && (bp->detourRescue || !Path_DetourToInnerLock(playerNum, bp->detourSect)))
                 Path_DetourGiveUp(playerNum, "no way");
             return;
         }
@@ -2429,13 +2624,18 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
                 bp->valid = 0;  // Nothing opens it any more: plan around it.
             else if (sw == -2)
             {
-                // Its switches are all behind other shut locks: plan around it
-                // for a while instead of setting out on a detour that fails.
-                bp->giveUpSect  = lockSect;
-                bp->giveUpUntil = gameTick + 15 * REALGAMETICSPERSEC;
-                bp->valid       = 0;
-                if (bot_debug)
-                    OSD_Printf("bot %d: sector %d is locked and no switch for it can be reached\n", playerNum, lockSect);
+                // Its switches are all behind other shut locks: open the first
+                // of those on the way, if a switch for it is in reach; else
+                // plan around it for a while instead of setting out on a
+                // detour that fails.
+                if (!Path_DetourToInnerLock(playerNum, lockSect))
+                {
+                    bp->giveUpSect  = lockSect;
+                    bp->giveUpUntil = gameTick + 15 * REALGAMETICSPERSEC;
+                    bp->valid       = 0;
+                    if (bot_debug)
+                        OSD_Printf("bot %d: sector %d is locked and no switch for it can be reached\n", playerNum, lockSect);
+                }
             }
             else if (sw >= 0)
             {
@@ -2443,6 +2643,7 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
                 bp->detourSect   = lockSect;
                 bp->detourUntil  = gameTick + 30 * REALGAMETICSPERSEC;
                 bp->valid        = 0;
+                bp->detourRescue = 0;
                 if (bot_debug)
                     OSD_Printf("bot %d: sector %d is locked, going to switch %d (lotag %d, key %d)\n", playerNum, lockSect, sw, g_nav.switches[sw].lotag,
                                g_nav.switches[sw].keyBit);

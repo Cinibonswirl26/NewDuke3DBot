@@ -52,7 +52,7 @@ typedef struct
     int16_t goalSect;
     int32_t goalNode;
     uint8_t valid;
-    uint8_t partial;  // Search hit its budget; path ends near the goal.
+    uint8_t partial;  // The path ends near the goal, not at it: the search hit its budget or never reached the goal.
     uint8_t onFrame;  // Path crosses a moving sector.
 
     int32_t planTick;      // Game tick of the last plan.
@@ -64,10 +64,12 @@ typedef struct
     int32_t failGoalNode;  // Last goal node we could not path to...
     int32_t failUntil;     // ...and when we may try it again.
     uint8_t noWay;         // The last plan searched the graph and found no way (not just no start node).
+    uint8_t unreached;     // The last plan searched all it could and never reached the goal (a partial path to the closest node).
 
     int32_t detourSwitch;  // Switch we are going to press (-1 = none)...
     int16_t detourSect;    // ...to unlock this sector...
     int32_t detourUntil;   // ...giving up at this tick.
+    uint8_t detourRescue;  // The detour was found by Path_InnerLock: if it finds no way either, give up (two doors whose switches are each behind the other, E3L6 7 and 10).
     int16_t detourRepeatSect;  // Locked sector we opened with a switch but have not got through yet...
     int16_t detourRepeats;     // ...how many times in a row.
     uint8_t finalCredited;     // The link into the path's last node has been credited.
@@ -119,6 +121,7 @@ typedef struct
     int32_t liftWaitStart;  // Tick we began waiting for (or riding) a lift...
     int32_t liftWaitLast;   // ...and the last tick we were still at it.
     int32_t        swingWaitStart, swingWaitLast;  // The same for keeping clear of a turning swing door.
+    int32_t        switchWaitLast;                 // The last tick we stood at a detour's switch (the stuck split only).
 
     int32_t lastCallTick;  // Last tick MoveTo ran (combat skips it).
 
@@ -195,6 +198,10 @@ int32_t BotPath_CostToNode(int32_t node);
 // Did the last cost field reach every node it could (not stopped by its
 // budget)? Then a node it did not reach cannot be reached now.
 bool BotPath_CostFieldComplete(void);
+
+// Is locked or remote door SECT shut now (a lock a bot must open first)? The
+// nav build asks it once at load, for the locks that stand open at the start.
+bool BotPath_SectorLockedShut(int16_t sect);
 
 // Safety net for any movement not planned by the follower (combat strafing,
 // dodging): cancels velocity that would carry the bot off a deadly ledge or
