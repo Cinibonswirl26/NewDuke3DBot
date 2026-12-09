@@ -1866,8 +1866,10 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
     // Nor under a ledge B stands on: a node within the clip radius (163) of a
     // higher floor stands at its height, but the walk stops at PLAYER_WALLDIST
     // (164) from the wall, where the floor is the low one (E3L1: nodes beside
-    // ramp 309 stand 70 units over the water of 241 that "walked" up to them).
-    if (!swim && prevFloor - b->pos.z > PLAYER_STEP_HEIGHT + (4 << 8))
+    // ramp 309 stand 70 units over the water of 241 that "walked" up to them;
+    // E2L7 125: nodes along a stair front stand at the steps' heights, and
+    // with 4 units of slack the floor below "walked" to those 24 units up).
+    if (!swim && prevFloor - b->pos.z > PLAYER_STEP_HEIGHT)
     {
         info->fail = NAVFAIL_UNDER;
         return false;
@@ -5948,7 +5950,11 @@ bool BotNav_CanWalkTo(vec3_t const *eyePos, int16_t sect, int32_t to, int32_t *m
         a.flags |= NNF_UNDERWATER;
 
     NavMoveInfo_t info;
-    bool const    ok = Nav_TestMoveInner(&a, &g_nav.nodes[to], false, &info);
+    bool          ok = Nav_TestMoveInner(&a, &g_nav.nodes[to], false, &info);
+    // In a crawl space, crouched (E2L11 65: a spawn in a cubby whose nodes
+    // a standing walk never reached, so the start node fell back to a dead one).
+    if (!ok && info.fail == NAVFAIL_HEADROOM)
+        ok = Nav_TestMoveInner(&a, &g_nav.nodes[to], true, &info);
     *maxDrop         = info.maxDrop;
     if (blockedByPlayer)
     {

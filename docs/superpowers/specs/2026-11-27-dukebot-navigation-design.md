@@ -1272,6 +1272,30 @@ Stranded time rose on E2L11 and E4L8 by chance, not because of these changes. On
 
 `determinism.sh` identical on E1L1, E2L4, E4L2, E4L11 and E2L6; the determinism-reviewer found no hazards. `stuckwhy.py` now counts a bot re-arriving at a taken item it cannot stand on (an item by a wall) as a respawn wait, not path following.
 
+### Walks that end a step under their target; the start node in a crawl space (2026-12-09)
+
+- **A stair front.** E2L7 sector 125 is a room whose floor runs along a stair: steps 86-90, each 8 units above the last, the first 8 units over the room. The nodes in 125 along the stair front take the steps' heights (24 and 32 units up), as nodes beside a ledge do (above). The walk test let a walk end up to `PLAYER_STEP_HEIGHT` + 4 units (24) under its target. So the room's floor got walk links to front nodes exactly 24 units up, which no player can make. Bots followed them into the riser, took the node as reached within the 28-unit height tolerance, met the next node 32 units up, and replanned. Each bot did this 25 to 31 seconds per match. A walk now fails when it ends more than a step (20 units) under its target, and is tried as a jump like any other walk under a ledge. E2L7 125: 31 and 25 stuck seconds (2 seeds) → 0 and 0; repaths there 61 and 47 → 0 and 0.
+- **Tried first, not kept:** counting a jump's landing as reached only within 8 units of its floor. It did not change E2L7, whose links were walks. On E4L6 it left bots waiting under node 4160/4161: that node stands on a crate (sprite 311) lying on conveyor 32, which carries the crate away. Jump stuck events on eight maps rose from 48 to 80.
+- **The start node in a crawl space.** The run-time walk test (`BotNav_CanWalkTo`) walked standing, so a bot in a crawl space found no node it could reach: E2L11's cubby 65, behind ceiling door 66, where a bot spawned and planned from a dead node for the whole match. A walk that fails for headroom is now tried again crouched. E2L11: stranded 2.01 s/bot-min → 0, failed goals 22 → 0.
+
+All 41 maps, 2 seeds, against the build before (b697761):
+
+| metric | before | after |
+|---|---|---|
+| stuck s /bot-min | 5.37 | 5.22 |
+| of which path | 2.55 | 2.46 |
+| of which noway | 0.07 | 0.02 |
+| stuck events /bot-min | 1.29 | 1.20 |
+| repaths /bot-min | 2.98 | 2.69 |
+| stranded s /bot-min | 2.15 | 2.08 |
+| goals failed | 343 | 265 |
+| kills /bot-min | 4.98 | 5.05 |
+| rooms visited % | 80.4 | 80.6 |
+
+Walk links fell by 5,956 and jump links rose by 990 on seed 1's maps. Jump stuck events rose from 252 to 268; door stuck events fell from 166 to 130. Main components are the same except on E3L4, where one node of crawl space 94 lost its only link out to 95. The other two nodes there still link through. E1L5's stranded time rose by chance (+2.1 s/bot-min): bots that fall into pit 227 stay there, and how many fall in varies by seed (one bot spent 6,360 ticks there on seed 2 before this change).
+
+`determinism.sh` identical on E1L1, E2L4, E4L2, E2L7, E2L11 and E3L4; the determinism-reviewer found no hazards.
+
 ### The browser build: watch the bots or play them (2026-12-09)
 
 The game and the bots build to WebAssembly with Emscripten (`tools/web/build.sh`), and `platform/web/index.html` is a page that runs them. It is published as a private artifact, "Bot Arena". The page carries no game data. The player picks the shareware's `emulator.zip` (archive.org item `3dduke13SW`, unzipped in the browser) or a full `DUKE3D.GRP`, which also opens episodes 2-4. The page keeps the file in IndexedDB. The artifact viewer's security policy (`connect-src 'self'`) stops a page fetching from other sites, and archive.org sends no CORS headers, so the page cannot download the shareware itself.
