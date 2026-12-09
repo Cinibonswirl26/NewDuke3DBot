@@ -1925,10 +1925,14 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
 }
 
 // The engine eases the eye toward its height above the floor and stops when
-// half the gap is under 256, so the eye rests up to 511 off, often below it
-// after a step up. A step of PLAYER_STEP_HEIGHT needs the eye at its height or
-// above: from a settled eye, rises within this of a step block.
-#define NAV_EYE_SETTLE ((2 << 8) - 1)
+// half the gap, rounded away from zero, is under 256 (P_ProcessInput's
+// Zdiff), so the eye rests up to 510 below that height (511 above), often
+// below it after a step up. An eye 511 low is not at rest: it rises 256 in the
+// next tick, before clipmove, so a replay started there tests an eye 255 low
+// (E1L1's hydrant 215, whose clip box a real bot 347 low could not walk onto).
+// A step of PLAYER_STEP_HEIGHT needs the eye at its height or above: from a
+// settled eye, rises within this of a step block.
+#define NAV_EYE_SETTLE ((2 << 8) - 2)
 
 // Prove a jump from A onto B with the physics replica. Returns the number
 // of ticks the jump took, or 0 if it fails; *damage (if given): the fall
@@ -2120,6 +2124,8 @@ static bool Nav_TestWalkSim(NavNode_t const *a, NavNode_t const *b)
 
         if (BotSim_Step(&st, &in) < 0 || Nav_IsExitSector(st.sect))
             return false;
+        if (navVerbose)
+            OSD_Printf("  walk sim t %d: %d,%d,%d sect %d ground %d\n", t, st.pos.x, st.pos.y, st.pos.z, st.sect, st.on_ground);
         if (st.on_ground && ed < 64 && klabs(st.pos.z + NAV_EYE_STAND - b->pos.z) < (10 << 8))
             return true;
     }
@@ -5268,6 +5274,7 @@ static void Nav_WhyPair(int32_t ai, int32_t bi)
     OSD_Printf(" stand: %d\n", Nav_TestMove(a, b, false, &info));
     OSD_Printf(" crouch: %d\n", Nav_TestMove(a, b, true, &info));
     OSD_Printf(" jump: %d ticks\n", Nav_TestJump(a, b));
+    OSD_Printf(" walk sim: %d\n", Nav_TestWalkSim(a, b));
     navVerbose = 0;
     Nav_RestoreLifts(savedLifts);
     Nav_RestoreWorld();

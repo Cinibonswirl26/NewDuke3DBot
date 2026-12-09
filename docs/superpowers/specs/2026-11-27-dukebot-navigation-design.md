@@ -1010,7 +1010,7 @@ Determinism: `determinism.sh` identical on E1L1, E2L4, E4L2, E4L8, E1L3, E2L5, E
 ### 20-unit steps and standing on a panel (2026-12-09)
 
 **Fixed.**
-- **Steps of a full step height.** The engine eases the eye toward 40 units above the floor and stops when half the gap is under 256, so the eye rests up to 511 z units (2 units) off that height. After a step up it rests below it. `clipmove` lets a player up a red wall only if the eye is at least `PLAYER_STEP_HEIGHT` (20 units) above the next floor, so a 20-unit step needs the eye at its height exactly or above, and usually blocks. Rises between 18 and 20 units were never replayed with the physics replica (only rises of more than a step were), and passed as walks. The build now replays every rise above `PLAYER_STEP_HEIGHT - NAV_EYE_SETTLE` (about 18 units), starting the replica's eye 511 below its height. A walk that fails becomes a jump link where the jump test passes. Across the 41 maps, 12,539 links changed type (11,455 of them rises of exactly 20 units, most walk to jump; 43 jumps became walks, because the lower eye clears a ceiling), and 18 were lost, where neither works. Main components are unchanged on every map; E2L3 has one more trap node. E4L7's ceiling door 241 was one such spot: nodes beside the corridor behind it take the corridor's floor from `getzrange` (20 units up), and bots on the room's floor pushed into the step.
+- **Steps of a full step height.** The engine eases the eye toward 40 units above the floor and stops when half the gap is under 256, so the eye rests up to 510 z units (2 units) below that height (511 above; 511 in this section's first version, see 2026-12-09). After a step up it rests below it. `clipmove` lets a player up a red wall only if the eye is at least `PLAYER_STEP_HEIGHT` (20 units) above the next floor, so a 20-unit step needs the eye at its height exactly or above, and usually blocks. Rises between 18 and 20 units were never replayed with the physics replica (only rises of more than a step were), and passed as walks. The build now replays every rise above `PLAYER_STEP_HEIGHT - NAV_EYE_SETTLE` (about 18 units), starting the replica's eye 511 below its height (510 since 2026-12-09). A walk that fails becomes a jump link where the jump test passes. Across the 41 maps, 12,539 links changed type (11,455 of them rises of exactly 20 units, most walk to jump; 43 jumps became walks, because the lower eye clears a ceiling), and 18 were lost, where neither works. Main components are unchanged on every map; E2L3 has one more trap node. E4L7's ceiling door 241 was one such spot: nodes beside the corridor behind it take the corridor's floor from `getzrange` (20 units up), and bots on the room's floor pushed into the step.
 - **Standing on a turned-out bridge or in an open door.** A* skips links with an end on a turned-out bridge, and links across an open swing door's panels. A bot already standing in that sector (it rode the bridge out, or stood in the doorway as the door opened) had no usable link out: on E3L11 in seed 2, two bots stood on bridge 223 for minutes, 569 failed plans. A link from the search's start node is no longer blocked by the panel of the sector that node is in (`astarStart`), and the follower does not drop such a path either.
 
 **Results, 2 seeds, all 41 maps, against the plan-cut commit:**
@@ -1365,7 +1365,7 @@ Bots kept jumping short of E4L3's ledge at sector 47 (84 units up): 29 failed ju
 The jump test (`Nav_TestJumpInner`) now starts where a moving player stands:
 
 - **Away from walls.** The engine's pushmove, with walldist 169, moves the start to 165 or more from every wall that stops a player at that height. It looks at the walls of neighbouring sectors too and keeps the sector up to date. The walk sweep's `Nav_SweepStart` misses those walls, and it undoes a push that leaves the start sector. That is why it fixed one of the five E4L3 jumps and not the other four.
-- **With the eye settled low.** The eye starts `NAV_EYE_SETTLE` (2 units) low, as the walk replay's does: the engine lets the eye rest up to 511 low, and the bot that failed stood 1.35 units low.
+- **With the eye settled low.** The eye starts `NAV_EYE_SETTLE` (2 units) low, as the walk replay's does: the engine lets the eye rest up to 510 low (511 here at first, see 2026-12-09), and the bot that failed stood 1.35 units low.
 - **On lines beside the straight one.** If the straight line fails, the jump is tried on the same line 16 units to either side. Nodes sit on a sampling grid. E2L4's ceiling door 369, 28 units up, leaves a player a gap 56 units wide between its side walls, and the grid put both nodes 4 units outside that gap. From a pushed-out start the straight line jumped into the end of a side wall. Bots on the old graph did get through that door (3 of 7 sent there with `bot_goto 374`, after 6 failed jumps), and without the side lines the 609 nodes behind it would have had no way in.
 
 Graph changes over all 41 maps:
@@ -1416,3 +1416,46 @@ The game and the bots build to WebAssembly with Emscripten (`tools/web/build.sh`
   - Touch play on a phone profile (Pixel 7, landscape).
   - In the real artifact viewer: the WebAssembly starts, a 7-bot E1L1 match runs, and the file is still there after a reload.
   - Not checked: desktop pointer-lock play and iOS Safari.
+
+### Pushing into walls: an eye that was not at rest; shallow water, tried and not adopted (2026-12-09)
+
+"pushing-wall" was the largest stuck cause: about 300 events a seed (28%). Two causes explained most of the spots that repeat.
+
+**The settled eye was one z unit too low (fixed).** `P_ProcessInput` eases the eye toward its height above the floor by half the gap each tick, and stops when that half, rounded away from zero, is under 256. So a low eye rests up to 510 units below its height, not 511. An eye 511 low is not at rest: it rises 256 in its next tick, before clipmove. Every replay meant to start from a worst-case low eye (`NAV_EYE_SETTLE`: the walk replay of rises over about 18 units, and the jump test) really tested an eye 255 low. E1L1's fire hydrant (sprite 215) is where this showed. getzrange stands a player on a blocking sprite's top anywhere in a square of walldist + clipdist × 4 around it, and the hydrant is 19 units high, so the graph has a plateau 584 units across at its top height. The walk replay onto it passed from 255 low, but bots stood 347 units low at its edge (`STUCK p7 pos 13659 61147`), and clipmove stopped them on the sprite's clip box. `NAV_EYE_SETTLE` is now 510.
+
+Graph changes over all 41 maps: 1,165 walk links became 993 jumps where the rise is a full step; the rest are lost where neither works. The main component is unchanged on 39 maps. E4L2's crawl vent 155 (6 nodes) left it: its one remaining way in is a 36-unit jump from a node outside the main component. E4L9 gained 7 nodes in sector 57.
+
+All 41 maps, 2 seeds, against 518e54c:
+
+| metric | before | after |
+|---|---|---|
+| stuck s /bot-min | 4.90 | 4.84 |
+| of which door | 0.21 | 0.16 |
+| of which path | 2.24 | 2.19 |
+| stuck events /bot-min | 1.10 | 1.06 |
+| repaths /bot-min | 2.33 | 2.20 |
+| stranded s /bot-min | 1.92 | 2.00 |
+| link-JUMP stuck events | 228 | 206 |
+| E1L1 stuck lines around the hydrant | 20 | 8 |
+
+The stranded time moved on E4L7 (+3.9 s/bot-min) and E3L6 (+1.9) and the other way on E1L3 (−1.9); their traps are the same in both graphs.
+
+**Shallow water (tried, not adopted).** About a third of the pushing-wall events, about 140 stuck events a seed of all kinds, were bots in shallow water (ST1, lotag 1) heading for a node on a higher floor in the next sector: E1L5 161 → 246, E1L3 459 → 434, E1L4 80 → 243, E4L4 188 → 172/173, E2L7 374 → 375 and others, ledges 8 to 12 units up. In shallow water the engine holds the eye about 17 units over the highest floor getzrange finds, which near a ledge is the ledge's. Before every move, `P_ProcessInput` calls pushmove with flordist `PLAYER_STEP_HEIGHT`, which takes a red wall as solid unless the eye is a step (20 units) over the next floor, and puts the player back about 160 units out. clipmove, with flordist 4 in water, does not block. So a player gets out of the water onto a floor more than a curb (`CLIPCURBHEIGHT`) higher only when one tick's move is longer than 160 across the wall: a fast run straight at it (E2L6 292 → 122 crosses at tick 7), never at an angle (E1L3 459 → 434). The `bot_simwalk` probe showed it: from a bot's stuck spot in E1L3 459 the replica walks into the ledge and stops about 25 units short, every tick. The build's walk sweep uses only clipmove's rule, so the graph has walk links out of the water that a player rarely walks.
+
+What was tried: the walk sweep failing a step from an ST1 sector into a sector whose floor is more than a curb higher (`NAVFAIL_WADE`), with a jump tested instead, for any rise (water nodes beside a ledge take the ledge's height, so E2L6 292's node had rise 0 and lost its only way out until the jump was tried there too). Variants kept the walk where the replica got over (it does on E2L6), tried 16 start nodes instead of 6 so a wading bot starts from a node in the water, and made a node up a ledge count as reached only from the ledge (the follower's height test sees the ledge's floor from the water too). All 41 maps, 2 seeds, against the settled eye alone:
+
+| metric | settled eye | + jumps out of water, 16 start nodes | + reached only from the ledge |
+|---|---|---|---|
+| stuck s /bot-min | 4.84 | 4.97 | 5.01 |
+| of which path | 2.19 | 2.28 | 2.37 |
+| stuck events /bot-min | 1.06 | 1.11 | 1.16 |
+| repaths /bot-min | 2.20 | 2.52 | 2.29 |
+| pushing-wall stuck events | 290 | 242 | 360 |
+| link-JUMP stuck events | 206 | 238 | 225 |
+| water-ledge stuck events | 278 | 148 | 398 |
+
+The jumps halved the stuck events at water ledges, but bots that "arrived" at a ledge node from the water (getzrange gives a wading bot the ledge's floor, so the follower's height test passes 80 to 110 units out) then walked at the next node and looped: STUCK-LOOP lines 564 → 746, on E1L3 459 → 434, E1L7 and E4L4. Refusing that arrival broke E1L7's pools (72/74, 84/86, 61/63, 40/42), whose ledge nodes sit on the vertex the pool shares with the ledge, 37 units from a wading bot that cannot reach them. Neither was kept. A fix needs water nodes sampled at the water's own floor rather than getzrange's, which touches every pool on every map.
+
+`bot_simwalk <x> <y> <eyez> <sect> <tx> <ty> [ticks]` (offline) replays a walk with the physics replica from any spot and prints each tick, and `bot_nav_why` on a node pair now prints the walk replay too.
+
+`determinism.sh` identical on E1L1, E2L4, E4L2, E1L3 and E2L6; the determinism-reviewer found no hazards.

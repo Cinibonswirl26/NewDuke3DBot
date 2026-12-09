@@ -154,7 +154,8 @@ Things that will bite you:
   <sectA> <sectB> [liftLevel]` (queued until the map is built, up to 16), `bot_nav_dump`,
   `bot_physics`, `bot_give_jetpack` (offline test cheat), `bot_goto <sector>` (offline
   test: all bots head there, e.g. to check a breakable wall or a puzzle door),
-  `bot_nav_show`, `bot_path_show`.
+  `bot_simwalk <x> <y> <eyez> <sect> <tx> <ty> [ticks]` (offline: the physics replica walks
+  toward a point, printing each tick), `bot_nav_show`, `bot_path_show`.
 - `bot_split_report [file]` (offline): every region outside the main graph component, its
   closest border pairs tested both ways (existing link, dry-run link test, or why not).
 - Level and downward jump links (sills, windows, gaps) are made only by the joining pass
@@ -202,6 +203,9 @@ Things that will bite you:
   without flying) are never entered by A*; the report's stranded seconds count bots on them.
 - Never rebuild `./netduke32` while a sweep runs in the background: the maps started
   after the rebuild use the new binary and the sweep is mixed.
+- Two sweeps at once share `botrun-par/<map>` and spoil each other's runs ("no report")
+  unless each has its own `RUN_TAG`. Give each sweep a fresh `LOGOUT`: waiting for a
+  folder to hold 41 reports ends at once if an old sweep left them there.
 - Swing doors (ST23 + SE11) keep their heights as they turn: open means lotag bit 0x8000,
   turning means an SE11 with the door's hitag has T5 or T6 set, and Use on an open one shuts it.
   SE11 stops turning while any player is within 128 of a panel wall. Links across where a
@@ -253,8 +257,18 @@ Things that will bite you:
   level ground; the game swaps in the detonator after the throw (PIPEBOMB_CONTROL remote).
   Anyone not full picks up a resting bomb within 788 units, its owner too.
 - A 20-unit step (`PLAYER_STEP_HEIGHT`) only works with the eye exactly at its height, and the
-  engine lets the eye rest up to 2 units low, so the build replays rises over about 18 units with
-  the replica from a low eye (`NAV_EYE_SETTLE`) and makes them jumps when the walk fails.
+  engine lets the eye rest up to 510 z units (2 units) low, so the build replays rises over about
+  18 units with the replica from a low eye (`NAV_EYE_SETTLE`) and makes them jumps when the walk
+  fails. An eye 511 low is not at rest: it rises 256 in the next tick, before clipmove. Sprites
+  count too: getzrange stands a player on a blocking sprite's top anywhere in a square of
+  walldist + clipdist*4 around it (E1L1's hydrant 215, 19 units high and 584 across).
+- Shallow water (ST1) holds the eye 17 units over the highest floor nearby, and the pushmove
+  before every move (flordist `PLAYER_STEP_HEIGHT`) puts a wading player back 160 from any ledge
+  more than a curb high. Only a tick's move longer than that gets out: a fast run straight at the
+  wall (E2L6 292 -> 122), never one at an angle (E1L3 459 -> 434). The walk sweep doesn't model
+  this, and getzrange gives a wading bot the ledge's floor, so it "reaches" ledge nodes from the
+  water. Making those walks jumps was tried and not kept (design doc, 2026-12-09).
+  `bot_simwalk` replays a walk tick by tick from any spot.
 - pushmove leaves a player (and a node) anywhere 160 to 164 units from a wall, but clipmove holds a moving
   player 164 away and ignores a wall's line for a move that starts on or behind it. A replica test
   from a node in that band can slip through a wall no moving player passes (E4L3 47's ledge). The
