@@ -848,7 +848,24 @@ static void BotDebug_UpdateMetrics(void)
             {
                 m->stuckSeconds++;
                 if (g_player[i].isBot)
-                    m->stuckBy[BotDebug_StuckWhy(i, botAI[i].statSeeTicks - m->windowSee)]++;
+                {
+                    int const why = BotDebug_StuckWhy(i, botAI[i].statSeeTicks - m->windowSee);
+                    m->stuckBy[why]++;
+                    if (bot_debug && why >= STUCKBY_NOPLAN)
+                    {
+                        // A dumb stuck second: what the bot was after and why it
+                        // had no plan or got nowhere (tools/bottest/stuckwhy.py).
+                        auto const bp = &botPaths[i];
+                        auto const ai = &botAI[i];
+                        OSD_Printf("STUCKW p%d %s pos %d %d %d sect %d ctx %d goal sect %d node %d valid %d wp %d/%d partial %d unreached %d noway %d "
+                                   "planned %d ago, failgoal %d for %d, detour %d, blast %d, roam %d, item %d hidden %d, player %d, confined %d, giveup %d\n",
+                                   i, stuckByName[why], p->pos.x, p->pos.y, p->pos.z, p->cursectnum, bp->dbgCtx, bp->goalSect, bp->goalNode, bp->valid, bp->cur,
+                                   bp->len, bp->partial, bp->unreached, bp->noWay, gameTick - bp->planTick, bp->failGoalNode, max(bp->failUntil - gameTick, 0),
+                                   bp->detourSwitch, bp->blastSect, ai->roamNode, ai->goalSprite,
+                                   ai->goalSprite >= 0 && (sprite[ai->goalSprite].cstat & 32768), ai->goalPlayer, ai->confinedUntil > gameTick,
+                                   bp->giveUpUntil > gameTick ? bp->giveUpSect : -1);
+                    }
+                }
             }
             m->windowPos   = p->pos;
             m->windowTicks = 0;

@@ -1218,8 +1218,30 @@ A dip, tech or alien switch sharing its lotag with others is part of a combinati
 Checked on the maps with combinations, 2 seeds:
 - **E4L3:** lock 150 now opens in both seeds (one `COMBO` step, then `DETOUR-OPEN`); before, both seeds timed out at it twice.
 - **E2L11:** a bot set two of the four switches for lotag 7654 and was killed four times on the way to the third, so that detour timed out.
+- **All 41 maps** (2 seeds, against the build before): stuck events 1.31 → 1.30 per bot-minute, E4L3 −0.61. Time a bot stands at a detour's switch now counts as door in the stuck split (door +0.30, path −0.36 stuck s/bot-min). Every other headline number moved within noise.
 
 `determinism.sh` identical on E1L1, E2L4, E4L2, E4L3, E2L11 and E4L1; the determinism-reviewer found no hazards. The reviewer noted that a press the Use safety vetoes keeps its switch claim for its 8 ticks; that is harmless.
+
+### What the dumb stuck seconds were: waiting on taken items (2026-12-09)
+
+With `bot_debug 1`, every stuck second counted as noplan, noway or path now logs a `STUCKW` line: what the bot was after (item, roam spot, player, detour, blast) and the state of its plan. `tools/bottest/stuckwhy.py` groups them. On E2L6 and E3L1, 48% of these seconds were bots standing on the spot of an item someone had taken, waiting for it to come back: `DukeBot_ChooseItem` took any taken item due back within 20 s, however short the walk, and a bot that arrived waited out the rest. A bot standing still for 15 s is an easy target and does nothing else.
+
+- **The choice:** a taken item counts only if it is back about when the bot gets there: its respawn time may exceed the trip by at most 3 s, or 6 s for items worth 100 or more (`DukeBot_RespawnSlack`).
+- **On arrival:** a bot whose item is still more than that slack plus 2 s away lets it go.
+
+All 41 maps, 2 seeds, against the build before:
+
+| metric | before | after |
+|---|---|---|
+| stuck s /bot-min | 8.96 | 5.66 |
+| of which noplan | 3.17 | 0.67 |
+| of which fight | 2.29 | 1.60 |
+| items picked | 11,964 | 13,134 |
+| kills /bot-min | 4.75 | 4.98 |
+| speed u/s | 3,025 | 3,245 |
+| rooms visited % | 79.3 | 80.1 |
+
+Fight stuck time fell too: bots waiting on an item fought from where they stood. Secrets found moved by −4, within the ±6 noise. `determinism.sh` identical on E1L1, E2L4, E4L2 and E2L6; the determinism-reviewer found no hazards. What is left of the dumb seconds is mostly path following (70%): bots on a path that gets nowhere (E4L11 206 and 111, E1L1 269), then short respawn waits (15%) and partial paths (11%).
 
 ### The browser build: watch the bots or play them (2026-12-09)
 

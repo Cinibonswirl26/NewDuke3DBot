@@ -321,6 +321,12 @@ static int32_t DukeBot_ItemRespawnTicks(int32_t spriteNum)
     return -1;
 }
 
+// How long a bot will stand on a taken item's spot waiting for it (ticks).
+static inline int32_t DukeBot_RespawnSlack(int32_t score)
+{
+    return (score >= 100 ? 6 : 3) * REALGAMETICSPERSEC;
+}
+
 static bool DukeBot_IsGoalItemValid(int32_t spriteNum)
 {
     return DukeBot_IsSpriteValid(spriteNum) || DukeBot_ItemRespawnTicks(spriteNum) >= 0;
@@ -387,9 +393,15 @@ static void DukeBot_ChooseItem(int snum)
             else
                 cost = (DukeBot_GetDistWithDummy(snum, &spr->xyz) * NAV_COST_SCALE) / NAV_RUNSPEED;
 
-            // Waiting for a respawn costs time too.
+            // Waiting for a respawn costs time too, and a bot standing on the spot
+            // is an easy target doing nothing: a taken item counts only if it is
+            // back about when we get there (a little longer for the big ones).
             if (respawn > 0)
+            {
+                if (respawn * NAV_COST_SCALE > cost + DukeBot_RespawnSlack(baseScore) * NAV_COST_SCALE)
+                    continue;
                 cost = max(cost, respawn * NAV_COST_SCALE);
+            }
 
             // Exploring: only what is close, valuable, or needed to survive.
             if (exploring && cost > 2 * REALGAMETICSPERSEC * NAV_COST_SCALE && baseScore < 50 && sprite[g_player[snum].ps->i].extra >= 40)
@@ -1081,7 +1093,11 @@ void DukeBot_GetInput(int snum, input_t *syn)
             if (mv.failed)
                 bot->seekSpriteFailCount = BOT_SEEK_GIVEUP + 1;  // Abandon now; pick something else.
             else if (mv.arrived && DukeBot_ItemRespawnTicks(bot->goalSprite) >= 0)
-                ;  // Waiting for it to respawn.
+            {
+                // Waiting for it to respawn, unless that is still a long way off.
+                if (DukeBot_ItemRespawnTicks(bot->goalSprite) > DukeBot_RespawnSlack(bot->goalSpriteScore) + 2 * REALGAMETICSPERSEC)
+                    bot->seekSpriteFailCount = BOT_SEEK_GIVEUP + 1;
+            }
             else if (mv.arrived)
                 bot->seekSpriteFailCount += 30;  // On top of it but it's still there: let it go.
             else if (botPaths[snum].stuckEvents && (bot->cycleCount & 15) == 0)
