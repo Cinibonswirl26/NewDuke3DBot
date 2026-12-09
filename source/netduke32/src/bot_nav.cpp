@@ -1924,6 +1924,12 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
     return false;
 }
 
+// The engine eases the eye toward its height above the floor and stops when
+// half the gap is under 256, so the eye rests up to 511 off, often below it
+// after a step up. A step of PLAYER_STEP_HEIGHT needs the eye at its height or
+// above: from a settled eye, rises within this of a step block.
+#define NAV_EYE_SETTLE ((2 << 8) - 1)
+
 // Prove a jump from A onto B with the physics replica. Returns the number
 // of ticks the jump took, or 0 if it fails; *damage (if given): the fall
 // damage on landing (a jump down, or through a window to a lower floor).
@@ -1970,23 +1976,57 @@ static int16_t Nav_DoorWithinReach(int16_t sect, int32_t x, int32_t y)
 static int32_t Nav_TestJumpInner(NavNode_t const *a, NavNode_t const *b, int32_t *damage, int16_t *door, int16_t *nearDoor)
 {
     static int32_t const jumpDelays[] = { 0, 3 };
+    // The line from A to B, then the same line 16 units to either side
+    // (straight away only). Nodes sit on a sampling grid: E2L4's door 369,
+    // 28 units up, leaves a player a gap 56 wide between its side walls, and
+    // the grid put both nodes 4 units outside it, so the line jumped into
+    // the end of a side wall. A bot takes off anywhere near A, and bots got
+    // through that door.
+    static int32_t const jumpShifts[] = { 0, 16, -16 };
     // Into a crouch-only space (raised vent): jump, then hold crouch.
-    bool const crouchJump = (b->flags & NNF_CROUCH) != 0;
+    bool const    crouchJump = (b->flags & NNF_CROUCH) != 0;
+    int32_t const ldx = b->pos.x - a->pos.x, ldy = b->pos.y - a->pos.y, llen = max(Nav_Dist2D(ldx, ldy), 1);
 
+    for (int32_t const shift : jumpShifts)
     for (int32_t const delay : jumpDelays)
     {
+        int32_t const sx = -ldy * shift / llen, sy = ldx * shift / llen;
+        if (shift != 0 && (delay != 0 || inside(a->pos.x + sx, a->pos.y + sy, a->sect) != 1))
+            continue;
         BotSimState st;
         Bmemset(&st, 0, sizeof(st));
-        st.pos       = { a->pos.x, a->pos.y, a->pos.z - Nav_EyeOffset(a->sect, false) };
-        st.sect      = a->sect;
+        // From where a moving player stands, eye settled low as a bot's often
+        // is. Pushmove leaves a node up to 4 units inside clipmove's wall
+        // distance (164), and clipmove ignores a wall's line for a move that
+        // starts on or behind it: the box slips toward the wall, onto a ledge
+        // no player clears. E4L3's ledge at sector 47 is 84 units up; from its
+        // nodes 160-164 from the wall the jumps passed, from 165 (where a
+        // moving player stops, and the bots stood) even a settled eye peaks
+        // 0.4 units short, and bots jumped short of it again and again. The
+        // engine's pushmove (walls of the sectors around too, sector kept up
+        // to date) moves the start to 165 or more from every wall that stops
+        // a player at this height (its box test is half open: walldist-4 =
+        // 165 leaves 165 on one side, 166 on the other); where it cannot, the
+        // node stays the start.
+        st.pos  = { a->pos.x + sx, a->pos.y + sy, a->pos.z - Nav_EyeOffset(a->sect, false) + NAV_EYE_SETTLE };
+        st.sect = a->sect;
+        {
+            vec3_t  sp = st.pos;
+            int16_t ss = st.sect;
+            if (pushmove(&sp, &ss, PLAYER_WALLDIST + 5, PMINHEIGHT, (Nav_SectLotag(a->sect) == ST_1_ABOVE_WATER) ? (4L << 8) : PLAYER_STEP_HEIGHT, CLIPMASK0) >= 0
+                && ss >= 0)
+                st.pos = sp, st.sect = ss;
+        }
         st.runspeed  = g_playerFriction;
         st.on_ground = 1;
         *door = *nearDoor = -1;
+        if (navVerbose)
+            OSD_Printf("  jump start %d,%d,%d sect %d (node %d,%d, shift %d)\n", st.pos.x, st.pos.y, st.pos.z, st.sect, a->pos.x, a->pos.y, shift);
 
         for (int32_t t = 0; t < 32; t++)
         {
             BotSimInput   in;
-            int32_t const ex = b->pos.x - st.pos.x, ey = b->pos.y - st.pos.y;
+            int32_t const ex = b->pos.x + sx - st.pos.x, ey = b->pos.y + sy - st.pos.y;
             int32_t const ed = Nav_Dist2D(ex, ey);
 
             in.fvel = (ed > 16) ? (ex * 2880) / ed : 0;
@@ -2052,12 +2092,6 @@ static bool Nav_JumpNeedsDoor(NavNode_t const *a, NavNode_t const *b, int16_t do
     sec->floorz = of, sec->ceilingz = oc;
     return !ok;
 }
-
-// The engine eases the eye toward its height above the floor and stops when
-// half the gap is under 256, so the eye rests up to 511 off, often below it
-// after a step up. A step of PLAYER_STEP_HEIGHT needs the eye at its height or
-// above: from a settled eye, rises within this of a step block.
-#define NAV_EYE_SETTLE ((2 << 8) - 1)
 
 // The sweep in Nav_TestMove follows getzrange, which near a ledge reports the
 // ledge's floor and lets the sweep "climb" it. Real movement only steps up

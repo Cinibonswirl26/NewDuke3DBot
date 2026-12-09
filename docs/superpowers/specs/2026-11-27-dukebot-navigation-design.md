@@ -1358,6 +1358,43 @@ STUCK lines in sectors 157 and 158: E4L3 74 → 7, all maps 122 → 46. The main
 
 `determinism.sh` identical on E1L1, E2L4, E4L2, E4L3 and E1L4; the determinism-reviewer found no hazards.
 
+### Jumps that only passed from inside clipmove's wall distance (2026-12-09)
+
+Bots kept jumping short of E4L3's ledge at sector 47 (84 units up): 29 failed jumps there over 2 seeds. The build's jump test passed from node 8016, 163 units from the ledge wall. pushmove leaves nodes anywhere from 160 to 164 units from a wall (it pushes only within walldist−4), while clipmove keeps a moving player 164 away. clipmove also ignores a wall's line for a move that starts on or behind it, so from 163 the simulated box slipped 80 units toward the wall in one tick. getzrange then saw the ledge's floor and pulled the player up onto it. At runtime the bot stood at 165, where every moving player stops, and its eye peaked 1.1 units short. From 164 or more, even a perfectly settled eye peaks 0.4 units short: the ledge is just past a jump's reach.
+
+The jump test (`Nav_TestJumpInner`) now starts where a moving player stands:
+
+- **Away from walls.** The engine's pushmove, with walldist 169, moves the start to 165 or more from every wall that stops a player at that height. It looks at the walls of neighbouring sectors too and keeps the sector up to date. The walk sweep's `Nav_SweepStart` misses those walls, and it undoes a push that leaves the start sector. That is why it fixed one of the five E4L3 jumps and not the other four.
+- **With the eye settled low.** The eye starts `NAV_EYE_SETTLE` (2 units) low, as the walk replay's does: the engine lets the eye rest up to 511 low, and the bot that failed stood 1.35 units low.
+- **On lines beside the straight one.** If the straight line fails, the jump is tried on the same line 16 units to either side. Nodes sit on a sampling grid. E2L4's ceiling door 369, 28 units up, leaves a player a gap 56 units wide between its side walls, and the grid put both nodes 4 units outside that gap. From a pushed-out start the straight line jumped into the end of a side wall. Bots on the old graph did get through that door (3 of 7 sent there with `bot_goto 374`, after 6 failed jumps), and without the side lines the 609 nodes behind it would have had no way in.
+
+Graph changes over all 41 maps:
+
+- **Jump links:** 254,735 → 254,682.
+- **E3L8:** a 1,120-node region that bots could enter but not leave now has a way out (a 36-unit jump from sector 284 to 314).
+- **E2L7 (+596 nodes) and E3L11 (+57):** regions that joined the main component the same way.
+- **E3L7's vent 219 (13 nodes) left the main component.** It is 24 units high with its floor 24 units up, so clipmove lets a player in only with the eye at exactly one z. Bots had failed that jump 5 times over 2 seeds, aiming for an item in the vent.
+- **Other losses:** 1 to 4 nodes each on E2L2, E3L1, E3L4 and E4L11.
+- **Build time:** jump tests take 54 s against 37.5 s, summed over the 41 maps (4 runs at once on 4 cores), so about 0.4 s more per map load. Skipping the side lines when the straight jump never got a step over B's floor would have cut that, but it changed the graph on 25 maps: some side lines pass under a ceiling the straight line bumps.
+
+All 41 maps, 2 seeds, against 1f5e854:
+
+| metric | before | after |
+|---|---|---|
+| stuck s /bot-min | 4.91 | 4.90 |
+| of which path | 2.31 | 2.24 |
+| stuck events /bot-min | 1.12 | 1.10 |
+| stranded s /bot-min | 2.02 | 1.92 |
+| link-JUMP stuck events | 255 | 228 |
+| secrets reachable | 140 | 142 |
+| items picked | 13,352 | 13,310 |
+
+Failed jumps on E4L3: 20 → 4 over these 2 seeds, and 66 → 10 over seeds 3 to 6. E4L8's stranded time rose on seeds 1 and 2 (bots that fell into the slime pool at sector 171 stayed all match) and fell on seeds 3 to 6 (mean 2,267 → 842 s). Its trap is the same in both graphs, so that is noise.
+
+A walk replay started like this (pushed out by `Nav_SweepStart`) changed only 3 links on E4L6, so it was left as it is.
+
+`determinism.sh` identical on E1L1, E2L4, E4L2, E4L3 and E3L8; the determinism-reviewer found no hazards.
+
 ### The browser build: watch the bots or play them (2026-12-09)
 
 The game and the bots build to WebAssembly with Emscripten (`tools/web/build.sh`), and `platform/web/index.html` is a page that runs them. It is published as a private artifact, "Bot Arena". The page carries no game data. The player picks the shareware's `emulator.zip` (archive.org item `3dduke13SW`, unzipped in the browser) or a full `DUKE3D.GRP`, which also opens episodes 2-4. The page keeps the file in IndexedDB. The artifact viewer's security policy (`connect-src 'self'`) stops a page fetching from other sites, and archive.org sends no CORS headers, so the page cannot download the shareware itself.

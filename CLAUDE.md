@@ -255,6 +255,10 @@ Things that will bite you:
 - A 20-unit step (`PLAYER_STEP_HEIGHT`) only works with the eye exactly at its height, and the
   engine lets the eye rest up to 2 units low, so the build replays rises over about 18 units with
   the replica from a low eye (`NAV_EYE_SETTLE`) and makes them jumps when the walk fails.
+- pushmove leaves a player (and a node) anywhere 160 to 164 units from a wall, but clipmove holds a moving
+  player 164 away and ignores a wall's line for a move that starts on or behind it. A replica test
+  from a node in that band can slip through a wall no moving player passes (E4L3 47's ledge). The
+  jump test starts from pushmove with `PLAYER_WALLDIST + 5`, at 165 or more.
 - Windows headers define `near` and `far` as macros: don't use them as names (the Windows
   CI build catches this).
 
