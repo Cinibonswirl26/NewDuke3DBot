@@ -107,6 +107,7 @@ python3 -I tools/bottest/summarize.py tools/bottest/logs-s1 tools/bottest/logs-s
 python3 -I tools/bottest/compare.py OLD-s1,OLD-s2 NEW-s1,NEW-s2 [--count REGEX] [--pairs]  # before/after: deltas, maps, stuck causes, stranded bots
 python3 -I tools/bottest/stuckreport.py tools/bottest/logs --examples 5   # classify STUCK events
 python3 -I tools/bottest/stucklinks.py NAVDIR LOGDIR... [--maps E1L3] [--examples 5]  # STUCK events by link type and crouch nodes (NAVDIR: DUMP=1 dumps)
+python3 -I tools/bottest/doorstuck.py $DUKE3D_GRP LOGDIR... [--lotag 25] [--maps E2L5]  # STUCK events by the door type (sector lotag) of their link
 python3 -I tools/bottest/mapinfo.py $DUKE3D_GRP E1L1 sect 12 34          # sector tags, SEs, activators from the GRP
 python3 -I tools/bottest/navquery.py navdump.txt sect 201 | comp 51 | node 123 | split | png 201 out.png  # graph around a spot / how a map falls apart
 python3 -I tools/bottest/navquery.py old.nav diff new.nav   # two builds of one map: sectors that left/joined the main part, link changes
@@ -170,6 +171,11 @@ Things that will bite you:
   SE11 stops turning while any player is within 128 of a panel wall. Links across where a
   panel stands when open are in `g_nav.linkSwing` (A* skips them while it is open);
   `navquery.py` marks them.
+- Sliding doors (ST25 + SE15) keep their heights too: open is lotag bit 0x8000, moving is
+  the SE15's T5 (`BotNav_SlideMoving`). An ST25 sector without an SE15 is the doorway the
+  panel slides out of; Use on it does nothing.
+- Use probes straight ahead (P_CheckSectors), so a bot must face a door or switch to press
+  it: the path code sets `faceUse`, which beats combat aim.
 - Windows headers define `near` and `far` as macros: don't use them as names (the Windows
   CI build catches this).
 

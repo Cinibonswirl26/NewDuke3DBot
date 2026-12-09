@@ -997,8 +997,10 @@ void DukeBot_GetInput(int snum, input_t *syn)
         syn->bits |= mv.bits;
         t.navWeapon = mv.wantWeapon;
 
-        if (!seePlayer && mv.faceAngle >= 0)
+        if ((!seePlayer || mv.faceUse) && mv.faceAngle >= 0)
             t.faceAngle = mv.faceAngle;
+        if (seePlayer && mv.faceUse)
+            syn->bits &= ~BIT(SK_FIRE);  // Turned away to open a door: don't waste the shot.
 
         // Blowing open a breakable wall: right weapon, aim (pitch as in
         // combat), fire once lined up. A visible enemy comes first.

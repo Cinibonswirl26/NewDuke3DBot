@@ -46,6 +46,17 @@ static inline int32_t Path_Dist2D(int32_t dx, int32_t dy)
     return ksqrt((uint32_t)(dx * dx + dy * dy));
 }
 
+// neartag finds a sprite only at a probe height (P_CheckSectors: eye level,
+// 8 and 16 units lower) that its picture spans (try_facespr_intersect). One
+// well above or below, on another floor, can't be pressed this tick.
+static bool Path_SpriteAtUseHeight(int32_t i, int32_t eyeZ)
+{
+    int32_t       siz;
+    int32_t const bottom = sprite[i].z + spriteheightofsptr((uspriteptr_t)&sprite[i], &siz, 1);
+    int32_t const margin = 64 << 8;  // More than a tick of jumping or falling.
+    return bottom >= eyeZ - margin && bottom - siz <= eyeZ + (16 << 8) + margin;
+}
+
 // Use presses whatever neartag finds first. Never press it when that is an
 // exit switch or the nuke button: in deathmatch it would end the round.
 static bool Path_SafeToUse(DukePlayer_t const *p, int32_t angle)
@@ -77,13 +88,15 @@ static bool Path_SafeToUse(DukePlayer_t const *p, int32_t angle)
     // sprite[p->i].sectnum, so the probe above can miss what it will find:
     // E4L8 seed 1 ended at tick 794 that way. Nuke buttons are STAT_MISC, so
     // scan every stat list; the radius covers the 1280 Use reach plus a tick
-    // of movement.
+    // of movement. Sprites on another floor are out of the probes' reach
+    // (E2L5's nuke buttons stand above two doors and a door switch).
     int32_t const reach = USE_BACKSTOP_DIST;
     for (int32_t stat = 0; stat < MAXSTATUS; stat++)
         for (int32_t i = headspritestat[stat]; i >= 0; i = nextspritestat[i])
         {
             bool const nuke = tileGetMapping(sprite[i].picnum) >= NUKEBUTTON__ && tileGetMapping(sprite[i].picnum) <= NUKEBUTTON__ + 3;
-            if ((nuke || (uint16_t)sprite[i].lotag == 65535) && klabs(sprite[i].x - p->pos.x) < reach && klabs(sprite[i].y - p->pos.y) < reach)
+            if ((nuke || (uint16_t)sprite[i].lotag == 65535) && klabs(sprite[i].x - p->pos.x) < reach && klabs(sprite[i].y - p->pos.y) < reach
+                && Path_SpriteAtUseHeight(i, p->pos.z))
                 return false;
         }
     for (int32_t w = 0; w < numwalls; w++)
@@ -102,6 +115,7 @@ void BotPath_Reset(int playerNum)
     Bmemset(bp, 0, sizeof(BotPath_t));
     bp->goalNode     = -1;
     bp->detourSwitch = -1;
+    bp->detourUntil  = INT32_MIN / 2;  // No pause before the first detour (gameTick starts at 0).
     bp->startNode    = -1;
     bp->blastSect    = -1;
     // Keep statistics across respawns.
@@ -134,7 +148,8 @@ void BotPath_ResetAll(void)
 {
     Bmemset(botPaths, 0, sizeof(botPaths));
     Bmemset(doorUseClaim, 0, sizeof(doorUseClaim));
-    for (int i = 0; i < MAXPLAYERS; i++) botPaths[i].goalNode = -1, botPaths[i].detourSwitch = -1, botPaths[i].startNode = -1, botPaths[i].blastSect = -1;
+    for (int i = 0; i < MAXPLAYERS; i++)
+        botPaths[i].goalNode = -1, botPaths[i].detourSwitch = -1, botPaths[i].startNode = -1, botPaths[i].blastSect = -1, botPaths[i].detourUntil = INT32_MIN / 2;
 }
 
 // ---- A* -------------------------------------------------------------------
@@ -239,6 +254,8 @@ static bool Path_DoorOpening(int16_t sect)
         return BotNav_SEDoorMoving(sect);  // Operating it again would stop it.
     if (Path_IsSwingDoor(sect))
         return BotNav_SwingMoving(sect);  // Turning either way: Use does nothing until it stops.
+    if (BotNav_SlideSE(sect) >= 0)
+        return (sector[sect].lotag & 0x8000) && BotNav_SlideMoving(sect);
     bool const moving = GetAnimationGoal(sect, SECTANIM_CEILING) != -1 || GetAnimationGoal(sect, SECTANIM_FLOOR) != -1;
     return (sector[sect].lotag & 0x8000) && moving;
 }
@@ -258,8 +275,10 @@ static inline bool Path_SectorLockedShut(int16_t sect)
                           || BotNav_IsSEDoor(sect);
     bool const    shut       = (sector[sect].floorz - sector[sect].ceilingz) < (44 << 8);
 
+    // Swing and sliding doors keep their heights: open is bit 0x8000.
+    bool const stateDoor = Path_IsSwingDoor(sect) || BotNav_SlideSE(sect) >= 0;
     if (locked)
-        return !heightDoor || shut;
+        return stateDoor ? !(sector[sect].lotag & 0x8000) : (!heightDoor || shut);
     if (!BotNav_IsRemoteDoor(sect))
         return false;
     // Remote door: shut and not already on its way open.
@@ -958,9 +977,26 @@ static bool Path_AtNodeHeight(DukePlayer_t const *p, NavNode_t const *n, int32_t
     return klabs(n->pos.z - Path_FeetZ(p)) < tolerance || (p->on_ground && klabs(n->pos.z - p->truefz) < tolerance);
 }
 
+// Can a search leave node `node` now? A node in a wall's clip band may have
+// links out only one way (E2L7 node 0: only through locked door 1), and a
+// bot whose search starts there fails every plan while that way is shut.
+static bool Path_NodeHasWayOut(int playerNum, int32_t node)
+{
+    auto const p = g_player[playerNum].ps;
+    astarFuel    = p->inv_amount[GET_JETPACK];
+    astarHeld    = p->transporter_hold != 0;
+    astarBot     = &botPaths[playerNum];
+    auto const n = &g_nav.nodes[node];
+    for (int32_t l = n->firstLink, le = l + n->numLinks; l < le; l++)
+        if (Path_LinkUsable(&g_nav.links[l], node))
+            return true;
+    return false;
+}
+
 // The node a search starts from: of the nearest few, the first the bot can
 // really walk to from where it stands (the nearest one may be behind a fence,
-// up a ledge or across a gap). Cached for a moment: it costs a few sweeps.
+// up a ledge or across a gap) and leave again. Cached for a moment: it costs
+// a few sweeps.
 static int32_t Path_BotNode(int playerNum)
 {
     auto const p  = g_player[playerNum].ps;
@@ -976,19 +1012,33 @@ static int32_t Path_BotNode(int playerNum)
     pos.z      = Path_FeetZ(p);
 
     int32_t       cand[6];
-    int32_t const count = BotNav_NearestNodesEx(&pos, p->cursectnum, 1024, p->on_ground != 0, 0, cand, 6);
+    int32_t       count = BotNav_NearestNodesEx(&pos, p->cursectnum, 1024, p->on_ground != 0, 0, cand, 6);
+    // Where a train stood when the graph was built, its track has no nodes
+    // (E3L6 sector 184, about 1000 across): look further.
+    if (count == 0)
+        count = BotNav_NearestNodesEx(&pos, p->cursectnum, 4096, p->on_ground != 0, 0, cand, 6);
     int32_t       best  = (count > 0) ? cand[0] : -1;
 
     if (p->on_ground && sector[p->cursectnum].lotag != ST_2_UNDERWATER)
-        for (int32_t i = 0; i < count; i++)
+    {
+        int32_t walkable = -1, leavable = -1;
+        for (int32_t i = 0; i < count && leavable < 0; i++)
         {
             int32_t maxDrop;
             if (BotNav_CanWalkTo(&p->pos, p->cursectnum, cand[i], &maxDrop, NULL, Path_FeetZ(p)) && maxDrop < (48 << 8))
             {
-                best = cand[i];
-                break;
+                if (walkable < 0)
+                    walkable = cand[i];
+                if (Path_NodeHasWayOut(playerNum, cand[i]))
+                    leavable = cand[i];
             }
         }
+        // None has a way out now: the nearest we can walk to.
+        if (leavable >= 0)
+            best = leavable;
+        else if (walkable >= 0)
+            best = walkable;
+    }
 
     bp->startNode = best;
     bp->startSect = p->cursectnum;
@@ -1285,6 +1335,9 @@ static bool Path_DoorClosed(int16_t sect)
     // (bit 0x8000 set), and pressing Use on an open one shuts it again.
     if (Path_IsSwingDoor(sect))
         return !(sector[sect].lotag & 0x8000);
+    // A sliding door's panel is in the way until it has slid all the way.
+    if (BotNav_SlideSE(sect) >= 0)
+        return !(sector[sect].lotag & 0x8000) || BotNav_SlideMoving(sect);
     return (sector[sect].floorz - sector[sect].ceilingz) < (44 << 8);
 }
 
@@ -1559,9 +1612,11 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
 
             if (d < 96)
             {
-                // At the switch: face it and press Use (fresh presses only).
+                // At the switch: face it (even in a fight) and press Use
+                // (fresh presses only).
                 Path_ClearMove(out);
                 out->faceAngle      = sw->faceAngle;
+                out->faceUse        = 1;
                 int32_t const delta = G_GetAngleDelta(fix16_to_int(p->q16ang), sw->faceAngle);
                 if (klabs(delta) < 96 && bp->useCooldown <= 0)
                 {
@@ -2199,10 +2254,20 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
             if (!Path_IsSwingDoor(wp->linkSect))
                 bp->progressTick = gameTick;  // Waiting for it to open is not being stuck (swing doors: below).
         }
-        else if (bp->useCooldown <= 0 && Path_ClaimDoorUse(wp->linkSect))
+        else if (bp->useCooldown <= 0 && !BotNav_IsRemoteDoor(wp->linkSect) && !(sector[wp->linkSect].lotag & 16384))
         {
-            out->bits |= BIT(SK_OPEN);
-            bp->useCooldown = 8;
+            // (Use does nothing to a locked or remote door: the switch detour
+            // takes care of those.)
+            // Use probes straight ahead: face the door first, even in a fight
+            // (combat faces the enemy otherwise, and the press goes nowhere).
+            int32_t const doorAng = getangle(target.x - p->pos.x, target.y - p->pos.y);
+            out->faceAngle        = doorAng;
+            out->faceUse          = 1;
+            if (klabs(G_GetAngleDelta(fix16_to_int(p->q16ang), doorAng)) < 256 && Path_ClaimDoorUse(wp->linkSect))
+            {
+                out->bits |= BIT(SK_OPEN);
+                bp->useCooldown = 8;
+            }
         }
     }
     else if ((wp->linkFlags & NLF_DOOR) && dist < 512 && gameTick - bp->progressTick > 10 && bp->useCooldown <= 0 && BotNav_FieldWall(wp->linkSect) < 0
@@ -2329,6 +2394,7 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
         auto const fan = &sprite[bp->fanSprite];
         out->fvel = out->svel = 0;
         out->faceAngle        = getangle(fan->x - p->pos.x, fan->y - p->pos.y);
+        out->faceUse          = 0;  // Facing the fan to shoot it, not a door: don't hold fire.
         out->fire             = 1;
         out->aimSprite        = bp->fanSprite;
         out->aimZ             = Path_SpriteCentreZ(bp->fanSprite);

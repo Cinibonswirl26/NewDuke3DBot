@@ -272,6 +272,10 @@ bool    BotNav_SwingMoving(int16_t sect);
 // across link `link` when open (-1: none)?
 bool    BotNav_SwingInWay(int16_t sect);
 int16_t BotNav_LinkSwing(int32_t link);
+// Sliding doors (ST25): the door's SE15 sprite (-1: none, so not a door),
+// and whether it is sliding either way.
+int16_t BotNav_SlideSE(int16_t sect);
+bool    BotNav_SlideMoving(int16_t sect);
 int32_t BotNav_RemoteLotag(int16_t sect);
 int32_t BotNav_KeyCardSprite(uint8_t keyBit);
 

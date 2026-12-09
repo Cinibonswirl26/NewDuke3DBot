@@ -881,3 +881,39 @@ The largest drops in stuck events per bot-minute are on E1L2 (−1.69), E4L7 (�
 **Still open.** Of the 43 remaining stuck events, E4L2 333–341 (13) and E1L4 280 (9) are locked swing doors (`door|locked` links): bots push on them at the lock. A bot in a doorway when an SE10 door shuts on it steps away from the hinge, which in a double door can lead toward the other panel. Waiting counts as progress for only 4 seconds, so this ends as a stuck event, not a bot held for good.
 
 Determinism: `determinism.sh` identical on E1L1, E2L4, E4L2, E1L2, E4L5 and E3L7 (seed 1, 4,000 ticks, 8 bots).
+
+### Sliding doors, door Use and start nodes (2026-12-09)
+
+**Fixed.**
+- **Sliding doors (ST25).** A sliding door keeps its heights: its SE15 drags the wall points sideways (`ms()`), so the floor-to-ceiling test always said open. Use on the sector toggles every SE15 with the same hitag. Lotag bit 0x8000 flips, and T5 is 1 while the door opens and 2 while it closes (actors.cpp). Bots now read that state (`BotNav_SlideSE`, `BotNav_SlideMoving`): the door counts as shut while 0x8000 is clear or while it moves. An ST25 sector without an SE15 is the doorway the panel slides out of. Use on it does nothing, so the graph no longer counts it as a door sector.
+- **Nuke buttons by height.** The Use backstop in `Path_SafeToUse` refused a press whenever an exit sprite (a nuke button) was within reach in 2D. But neartag hits a sprite only when a probe height falls within the sprite's picture (`try_facespr_intersect`). E2L5's nuke buttons stand above two doors and a door switch, and bots never opened them. Now only sprites that span the probe heights, within 64 units, count (`Path_SpriteAtUseHeight`).
+- **Facing the door.** Use probes straight ahead, along the angle at the start of the tick (P_CheckSectors). In a fight the bot faced its enemy, so its Use went nowhere. The door branch now sets the face angle with `faceUse`, which overrides combat aim. It presses only within 256 angle units (45°) of the door, and holds fire while turned away. Switch presses set `faceUse` too; shooting a fan in the way clears it. Locked doors (lotag 16384) and remote doors get no Use: the switch detour handles them.
+- **The first detour.** A switch detour may start only 10 seconds after the last one ended. `detourUntil` started at 0, so no bot took a detour in the first 10 seconds of a match. It now starts far in the past.
+- **Start nodes with a way out.** Of the six nearest nodes a bot can walk to, `Path_BotNode` took the first. E2L7's node 0 lies in a wall's clip band, and its only way out is through locked door 1, so a bot that started there failed every plan. `Path_BotNode` now prefers a node with a usable link out (`Path_NodeHasWayOut`).
+- **Sealed breakables next to the bot.** E3L6's sector 80 is a pit under the track, sealed (floor = ceiling) until its C-9 charges go off. Its nodes are at the blown-open floor, 46 units under the track. The nearest-node search scored them like any neighbour's nodes, so a bot on the track by the pit started its plans inside the pit and failed every one: 172 failed plans for one bot. E2L6's sector 277 did the same next to a spawn. `BotNav_NearestNodesEx` no longer looks into a neighbouring breakable that is still shut. Where a train stood at build time, the track has no nodes for about 1,000 units, so a bot there now looks up to 4,096 units for a start node when none is within 1,024.
+- **Switches behind a sealed wall.** `Nav_IndexLockReach` marks a locked link "far" when, from where the link starts, no switch that opens it can be reached without locked links, the same rule the switch detour plans by. It allowed paths through sealed breakables, which a detour doesn't use either. E3L6 has 39 sectors behind door 66, whose access switch is outside. From inside, the only other way to that switch is through the sealed wall of sector 81. Bots there planned through the door, started a detour that could not plan, and failed every replan: 65 failed plans in one match, and 87 and 30 in the baseline's two seeds. Such links are now far: 103 more on E3L6, 29 on E2L6 and 3 on E1L3. Bots plan through the wall instead, which they can blast, or stay inside.
+
+`tools/bottest/doorstuck.py GRP DIR...` counts STUCK events by the sector lotag of the link they were on. It marks ST23/25/27 sectors that lack their effector, and with `--lotag N` it lists the worst sectors.
+
+**Results, 2 seeds, all 41 maps, against the swing-door commit:**
+
+| | Before | After |
+|---|---|---|
+| Stuck events per bot-minute | 1.94 | 1.82 |
+| Stuck seconds per bot-minute | 10.75 | 10.38 |
+| Repaths per bot-minute | 3.05 | 2.84 |
+| Stuck events, door cause | 254 | 126 |
+| Stuck on links through sliding doors (ST25) | 99 | 9 |
+| Stuck on links through ceiling doors (ST20) | 331 | 196 |
+| Failed goals | 1,341 | 1,092 |
+| Items picked | 11,156 | 11,520 |
+| Secret pickups | 980 | 1,022 |
+| Stranded seconds per bot-minute | 4.89 | 5.14 |
+| Self-damage per bot-minute | 7.47 | 8.08 |
+| Kills per bot-minute | 4.54 | 4.46 |
+
+Failed goals fell most on E4L8 (−127), E3L6 (−63) and E2L6 (−46). E1L3 rose (+65), from bots spawning in the 10 sectors around sector 378, whose only ways out are through the sealed breakable 233: the same failures occur in the earlier sweeps, at a rate that depends on how often a bot spawns there. The stranded time is on known trap spots that earlier builds' sweeps show too, at rates that vary with the run: E2L8 540 and 288, E1L4 64 and 540, E4L7 271 and 193. Self-damage rose with the facing step (7.38 → 8.06). Two seeds of one build differ by up to 1.3 (7.07 to 8.73), and the change per map goes both ways (E4L8 +564, E2L3 −486), so the cause is not settled.
+
+**Still open.** The track where a train stood at build time has no nodes, so a bot there starts its plans from up to 4,096 units away; sampling the track with the train moved away would fix it. E3L2 40/41 is one link through two doors, and only the first is recorded.
+
+Determinism: `determinism.sh` identical on E1L1, E2L4, E4L2, E2L5, E2L7, E3L6 and E2L6 (seed 1, 4,000 ticks, 8 bots).

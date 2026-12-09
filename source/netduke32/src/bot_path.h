@@ -143,6 +143,7 @@ typedef struct
     int32_t  fvel, svel;  // World-space velocity request.
     uint32_t bits;        // SK_JUMP / SK_CROUCH / SK_OPEN / SK_JETPACK.
     int32_t  faceAngle;   // Angle the bot would like to look at (-1 = don't care).
+    uint8_t  faceUse;     // faceAngle is for a Use press: it beats combat aim.
     int32_t  waypointDist;
     uint8_t  arrived;  // Reached the goal.
     uint8_t  failed;   // No path to the goal.

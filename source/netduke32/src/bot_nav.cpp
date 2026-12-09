@@ -116,6 +116,28 @@ int16_t BotNav_LinkSwing(int32_t link)
     return (g_nav.linkSwing && (unsigned)link < (unsigned)g_nav.numLinks) ? g_nav.linkSwing[link] : -1;
 }
 
+// The SE15 of an ST25 sliding door: Use on an ST25 sector looks for one in
+// that sector and slides every SE15 with its hitag (G_OperateSectors). An
+// ST25 sector without one is a doorway the next sector's panel drags open,
+// not a door: Use on it does nothing.
+int16_t BotNav_SlideSE(int16_t sect)
+{
+    if ((unsigned)sect >= (unsigned)numsectors || (sector[sect].lotag & 0x3fff) != ST_25_SLIDING_DOOR)
+        return -1;
+    for (int32_t i = headspritesect[sect]; i >= 0; i = nextspritesect[i])
+        if (sprite[i].statnum == STAT_EFFECTOR && sprite[i].lotag == SE_15_SLIDING_DOOR)
+            return (int16_t)i;
+    return -1;
+}
+
+// Sliding either way (t_data[4]: 1 opening, 2 closing). Its panel is only
+// out of the way once it has slid all the way open.
+bool BotNav_SlideMoving(int16_t sect)
+{
+    int16_t const se = BotNav_SlideSE(sect);
+    return se >= 0 && actor[se].t_data[4] != 0;
+}
+
 static bool Nav_IsDoorLotag(int32_t lotag);
 
 // ST27 stretch sectors you can stand in are doors or bridges: stretched out
@@ -129,6 +151,10 @@ static bool Nav_IsStretchDoor(int sect)
 // Door lotags, plus SE31/SE32 movers that close a sector.
 static bool Nav_IsDoorSector(int sect)
 {
+    // A sliding-door sector without its own SE15 is a doorway: the
+    // wall-door test (Nav_TestMove) names the panel's sector instead.
+    if (Nav_SectLotag(sect) == ST_25_SLIDING_DOOR)
+        return BotNav_SlideSE((int16_t)sect) >= 0;
     return Nav_IsDoorLotag(Nav_SectLotag(sect)) || BotNav_IsSEDoor(sect) || Nav_IsStretchDoor(sect);
 }
 
@@ -2862,9 +2888,12 @@ int32_t BotNav_NearestNodesEx(vec3_t const *pos, int16_t sect, int32_t maxDist, 
         }
     };
 
+    // A neighbouring breakable wall that is still sealed has no room inside:
+    // its nodes are below or behind the wall, never where anyone stands
+    // (E3L6 sector 80, a pit sealed under the track).
     consider(sect);
     for (int32_t w = sector[sect].wallptr, we = w + sector[sect].wallnum; w < we; w++)
-        if (wall[w].nextsector >= 0)
+        if (wall[w].nextsector >= 0 && !BotNav_BreakShut(wall[w].nextsector))
             consider(wall[w].nextsector);
 
     return count;
@@ -3190,10 +3219,16 @@ static void Nav_IndexLockReach(void)
         return;
     }
 
-    // Reverse links (CSR) over what a detour may use: no flights, no locks.
+    // Reverse links (CSR) over what a detour may use: no flights, no locks,
+    // and no breakable walls still sealed (a bot on a switch detour doesn't
+    // blast: Path_LinkUsable). E3L6: door 66's switch is outside; from inside,
+    // the only other way to it is the sealed wall of sector 81.
     int32_t *start = (int32_t *)Xcalloc(n + 1, sizeof(int32_t));
     int32_t *from  = (int32_t *)Xmalloc(max(numLinks, 1) * sizeof(int32_t));
-    auto     ok    = [](NavLink_t const *l) { return l->type != NL_JETPACK && !(l->flags & NLF_LOCKED); };
+    auto     ok    = [](NavLink_t const *l)
+    {
+        return l->type != NL_JETPACK && !(l->flags & NLF_LOCKED) && !((l->flags & NLF_BREAK) && BotNav_BreakShut(l->sect));
+    };
     for (int32_t l = 0; l < numLinks; l++)
         if (ok(&g_nav.links[l]))
             start[g_nav.links[l].to + 1]++;
