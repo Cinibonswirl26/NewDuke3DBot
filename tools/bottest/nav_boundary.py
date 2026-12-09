@@ -31,7 +31,7 @@ print("nodes %d, main component %d nodes" % (len(nodes), len(main)))
 
 out_main = Counter()   # (sectA, sectB) main->other
 in_main = Counter()    # other->main
-for a, b, typ, flags, cost in links:
+for a, b, typ, flags, cost, *_ in links:
     ia, ib = a in main, b in main
     if ia and not ib:
         out_main[(nodes[a][3], nodes[b][3])] += 1
@@ -63,7 +63,7 @@ for line in open(src):
         walls.append([int(x) for x in p[1:]])
 main_sects = Counter(nodes[i][3] for i in main)
 linked = set()
-for a, b, typ, flags, cost in links:
+for a, b, typ, flags, cost, *_ in links:
     linked.add((nodes[a][3], nodes[b][3]))
 print("\nred walls from main sectors into non-main sectors with no links either way:")
 seen = set()

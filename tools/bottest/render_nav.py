@@ -71,7 +71,7 @@ def main():
         d.line([P(w[0], w[1]), P(w[2], w[3])], fill=(90, 30, 30) if w[4] else (200, 200, 200), width=1)
 
     if draw_links:
-        for a, b, typ, flags, cost in links:
+        for a, b, typ, flags, cost, *_ in links:
             na, nb = nodes[a], nodes[b]
             d.line([P(na[0], na[1]), P(nb[0], nb[1])], fill=LINK_COLOURS.get(typ, (128, 128, 128)), width=1)
 

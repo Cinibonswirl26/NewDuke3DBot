@@ -165,6 +165,11 @@ Things that will bite you:
   without flying) are never entered by A*; the report's stranded seconds count bots on them.
 - Never rebuild `./netduke32` while a sweep runs in the background: the maps started
   after the rebuild use the new binary and the sweep is mixed.
+- Swing doors (ST23 + SE11) keep their heights as they turn: open means lotag bit 0x8000,
+  turning means an SE11 with the door's hitag has T5 or T6 set, and Use on an open one shuts it.
+  SE11 stops turning while any player is within 128 of a panel wall. Links across where a
+  panel stands when open are in `g_nav.linkSwing` (A* skips them while it is open);
+  `navquery.py` marks them.
 - Windows headers define `near` and `far` as macros: don't use them as names (the Windows
   CI build catches this).
 

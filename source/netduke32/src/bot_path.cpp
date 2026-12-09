@@ -30,6 +30,7 @@ int32_t   bot_path_show;
 #define BOTPATH_REPLAN_TICKS (3 * REALGAMETICSPERSEC)
 #define BOTPATH_MAXINPUT     2880
 #define BOTPATH_LIFTWAIT_TICKS (10 * REALGAMETICSPERSEC)  // Longest lift wait or ride before it counts as stuck.
+#define BOTPATH_SWINGWAIT_TICKS (4 * REALGAMETICSPERSEC)   // Longest wait for a swing door to stop turning.
 #define USE_BACKSTOP_DIST    (1280 + 512)  // Use reach plus more than a tick of movement.
 
 // A move that does nothing: no weapon wish, nothing to aim at.
@@ -220,6 +221,12 @@ static inline int32_t AStar_Heuristic(int32_t node, vec3_t const *goal)
 
 #define BOTPATH_LOCKED_PENALTY (20 * REALGAMETICSPERSEC * NAV_COST_SCALE)
 
+// A swing door: an ST23 sector with its SE11 (the panel the bot opens).
+static inline bool Path_IsSwingDoor(int16_t sect)
+{
+    return (unsigned)sect < (unsigned)numsectors && (sector[sect].lotag & 0x3fff) == ST_23_SWINGING_DOOR && BotNav_SwingSE(sect) >= 0;
+}
+
 // Use reverses a door that is moving (G_OperateSectors toggles lotag bit
 // 0x8000, which is set while the door is opening or open). Pressing it again
 // while the door opens would shut it in our face: only press when it is not
@@ -230,6 +237,8 @@ static bool Path_DoorOpening(int16_t sect)
         return false;
     if (BotNav_IsSEDoor(sect))
         return BotNav_SEDoorMoving(sect);  // Operating it again would stop it.
+    if (Path_IsSwingDoor(sect))
+        return BotNav_SwingMoving(sect);  // Turning either way: Use does nothing until it stops.
     bool const moving = GetAnimationGoal(sect, SECTANIM_CEILING) != -1 || GetAnimationGoal(sect, SECTANIM_FLOOR) != -1;
     return (sector[sect].lotag & 0x8000) && moving;
 }
@@ -584,6 +593,14 @@ static bool Path_LinkUsable(NavLink_t const *l, int32_t from)
 
     if (l->type == NL_JETPACK)
         return astarFuel >= l->damage + NAV_JETPACK_RESERVE;
+
+    // An open (or turning) swing-door panel stands across it.
+    if (g_nav.linkSwing)
+    {
+        int16_t const panel = g_nav.linkSwing[l - g_nav.links];
+        if (panel >= 0 && BotNav_SwingInWay(panel))
+            return false;
+    }
 
     // Locked doors/lifts are usable if we know which switch unlocks them, but
     // not on the way to that switch (no detours inside detours: the card for
@@ -1264,7 +1281,73 @@ static bool Path_DoorClosed(int16_t sect)
 {
     if ((unsigned)sect >= (unsigned)numsectors)
         return false;
+    // A swing door's panel keeps its heights: it is shut until Use turns it
+    // (bit 0x8000 set), and pressing Use on an open one shuts it again.
+    if (Path_IsSwingDoor(sect))
+        return !(sector[sect].lotag & 0x8000);
     return (sector[sect].floorz - sector[sect].ceilingz) < (44 << 8);
+}
+
+// Swing doors: while a panel turns, a player within clipdist << 1 (128) of
+// any of its walls (a box test) holds it still, and it stays held while they
+// stay (SE11 in actors.cpp). A bot that waits by the door it opened keeps it
+// shut. Inside the reach of a turning panel, keep clear: out of its way, back
+// from the hinge (out past the end of the panel, which then turns past us),
+// or another way if a wall or a drop is behind us; or hold still nearby.
+// Returns whether it changed the move.
+#define BOTPATH_SWINGCLEAR (128 + 48)
+static bool Path_KeepClearOfSwing(int playerNum, int16_t doorSect, int32_t *fvel, int32_t *svel)
+{
+    int16_t const se = BotNav_SwingSE(doorSect);
+    if (se < 0)
+        return false;
+    auto const    p     = g_player[playerNum].ps;
+    int32_t const floor = Path_FeetZ(p);
+    bool          hold  = false;
+
+    for (int32_t i = headspritestat[STAT_EFFECTOR]; i >= 0; i = nextspritestat[i])
+    {
+        if (!BotNav_SwingPartner(i, se) || !(actor[i].t_data[4] || actor[i].t_data[5] > 0))
+            continue;
+        auto const pivot = &sprite[i];
+        auto const sec   = &sector[pivot->sectnum];
+        int32_t    reach = 0, nearWall = -1, nearDist = INT32_MAX;
+        for (int32_t w = sec->wallptr, we = w + sec->wallnum; w < we; w++)
+        {
+            reach = max(reach, Path_Dist2D(wall[w].x - pivot->x, wall[w].y - pivot->y));
+            if (clipinsidebox(p->pos.xy, w, BOTPATH_SWINGCLEAR) == 1)
+            {
+                // Nearest point of the wall, to step away from.
+                auto const    w1 = &wall[wall[w].point2];
+                int64_t const wx = w1->x - wall[w].x, wy = w1->y - wall[w].y, len2 = wx * wx + wy * wy;
+                int64_t const t  = len2 ? clamp<int64_t>(((p->pos.x - wall[w].x) * wx + (p->pos.y - wall[w].y) * wy) * 1024 / len2, 0, 1024) : 0;
+                int32_t const nx = wall[w].x + (int32_t)(wx * t / 1024), ny = wall[w].y + (int32_t)(wy * t / 1024);
+                int32_t const d = Path_Dist2D(p->pos.x - nx, p->pos.y - ny);
+                if (d < nearDist)
+                    nearDist = d, nearWall = getangle(p->pos.x - nx, p->pos.y - ny);
+            }
+        }
+        int32_t const dx = p->pos.x - pivot->x, dy = p->pos.y - pivot->y;
+        if (nearWall >= 0)
+        {
+            int32_t const away = (dx || dy) ? getangle(dx, dy) : nearWall;
+            for (int32_t const a : { away, nearWall, (away + 512) & 2047, (away - 512) & 2047 })
+            {
+                if (BotPath_FeelerDist(playerNum, a, 256) < 192 || !Path_SideFloorOk(p, a, floor))
+                    continue;
+                *fvel = (sintable[(a + 512) & 2047] * BOTPATH_MAXINPUT) >> 14;
+                *svel = (sintable[a] * BOTPATH_MAXINPUT) >> 14;
+                return true;
+            }
+            *fvel = (sintable[(away + 512) & 2047] * BOTPATH_MAXINPUT) >> 14;  // Boxed in: back off anyway.
+            *svel = (sintable[away] * BOTPATH_MAXINPUT) >> 14;
+            return true;
+        }
+        hold |= Path_Dist2D(dx, dy) < reach + BOTPATH_SWINGCLEAR + 64;
+    }
+    if (hold)
+        *fvel = *svel = 0;
+    return hold;
 }
 
 static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalSect, BotMove_t *out);
@@ -1586,6 +1669,19 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
         bp->valid = 0;
         return;
     }
+
+    // Someone opened a swing door since we planned, and its panel now stands
+    // across one of our next links: plan around it.
+    if (g_nav.linkSwing && bp->valid)
+        for (int32_t k = max(bp->cur, 1); k < min(bp->cur + 2, bp->len); k++)
+        {
+            int16_t const panel = BotNav_LinkSwing(Path_FindLink(bp->wp[k - 1].node, bp->wp[k].node));
+            if (panel >= 0 && BotNav_SwingInWay(panel))
+            {
+                bp->valid = 0;
+                break;
+            }
+        }
 
     // Replan when there is no path, the goal moved, or the path is stale.
     int32_t const goalMoved = Path_Dist2D(goal->x - bp->goalPos.x, goal->y - bp->goalPos.y);
@@ -2099,7 +2195,10 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
     if ((wp->linkFlags & NLF_DOOR) && Path_DoorClosed(wp->linkSect) && dist < 768 && BotNav_FieldWall(wp->linkSect) < 0)
     {
         if (Path_DoorOpening(wp->linkSect))
-            bp->progressTick = gameTick;  // Waiting for it to open is not being stuck.
+        {
+            if (!Path_IsSwingDoor(wp->linkSect))
+                bp->progressTick = gameTick;  // Waiting for it to open is not being stuck (swing doors: below).
+        }
         else if (bp->useCooldown <= 0 && Path_ClaimDoorUse(wp->linkSect))
         {
             out->bits |= BIT(SK_OPEN);
@@ -2107,14 +2206,27 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
         }
     }
     else if ((wp->linkFlags & NLF_DOOR) && dist < 512 && gameTick - bp->progressTick > 10 && bp->useCooldown <= 0 && BotNav_FieldWall(wp->linkSect) < 0
-             && (!(sector[wp->linkSect].lotag & 0x8000) || gameTick - bp->progressTick > 2 * REALGAMETICSPERSEC) && Path_ClaimDoorUse(wp->linkSect))
+             && !Path_IsSwingDoor(wp->linkSect) && (!(sector[wp->linkSect].lotag & 0x8000) || gameTick - bp->progressTick > 2 * REALGAMETICSPERSEC)
+             && Path_ClaimDoorUse(wp->linkSect))
     {
-        // Wall-moving doors (swinging / sliding) do not change height: try Use
-        // when stalled, but not while one is already opening (bit 0x8000),
-        // which would reverse it. Never at a force field: Use there hits its
-        // switch, which turns the field back on.
+        // Sliding doors do not change height (swing doors have their own
+        // open state, above): try Use when stalled, but not while one is
+        // already opening (bit 0x8000), which would reverse it. Never at a
+        // force field: Use there hits its switch, which turns the field back on.
         out->bits |= BIT(SK_OPEN);
         bp->useCooldown = 15;
+    }
+
+    // A swing door on our way that is turning (either way): keep out of its
+    // way until it stops. Waiting is not being stuck, for a while: a door held
+    // by a player who stays in its way becomes a stuck event.
+    if ((wp->linkFlags & NLF_DOOR) && dist < 1536 && BotNav_SwingMoving(wp->linkSect) && Path_KeepClearOfSwing(playerNum, wp->linkSect, &out->fvel, &out->svel))
+    {
+        if (gameTick - bp->swingWaitLast > 1)
+            bp->swingWaitStart = gameTick;
+        bp->swingWaitLast = gameTick;
+        if (gameTick - bp->swingWaitStart < BOTPATH_SWINGWAIT_TICKS)
+            bp->progressTick = gameTick;
     }
 
     // Lifts: call them, wait for them, ride them. Waiting is not being stuck,

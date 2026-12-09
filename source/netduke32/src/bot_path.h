@@ -113,6 +113,7 @@ typedef struct
     uint8_t progressSoft;   // progressDist is unset: next distance is a baseline, not progress.
     int32_t liftWaitStart;  // Tick we began waiting for (or riding) a lift...
     int32_t liftWaitLast;   // ...and the last tick we were still at it.
+    int32_t        swingWaitStart, swingWaitLast;  // The same for keeping clear of a turning swing door.
 
     int32_t lastCallTick;  // Last tick MoveTo ran (combat skips it).
 

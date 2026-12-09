@@ -847,3 +847,37 @@ With the dedupe fix alone, E3L10's bots found start nodes but then got stuck on 
 Most of the failed goals were E3L10's (−3,024); E3L7's swing door accounts for another −1,184 by chance (no bot rode it into the trap this time). The secret lost is E2L4's 384, in the 141/381–384 region that only the overlap link 13 ↔ 384 joined to the rest: no bot ever found it in any earlier sweep. How a player gets there (the border report says the nearest gap is 3,136 units) is open.
 
 Determinism: `determinism.sh` identical on E3L10, E1L1, E2L4, E4L2 and E2L11 (seed 1, 4,000 ticks, 8 bots).
+
+### Swing doors (2026-12-09)
+
+A swing door is an ST23 sector (the panel) holding an SE11, which turns it a quarter turn about the sprite when Use operates it; every SE11 with the same hitag turns with it (actors.cpp, sector.cpp). There are 133 panels that can turn, on 24 maps. Before this fix bots got stuck at them 295 times in a two-seed sweep (E4L2 86, E1L2 41, E2L2 23, E4L5 23, E1L1 20, E2L7 20).
+
+**Fixed.**
+- **Open or shut.** `Path_DoorClosed` measured the floor-to-ceiling gap, but a panel keeps its heights as it turns (E1L2's secret door 162 is a 32-unit gap 64 units up), so a swing door always looked shut. Bots pressed Use on it every 8 ticks: one press opened it, the next shut it again. In one E1L2 match the secret door was operated 33 times, alternately opened and shut. A swing door is now shut while its lotag bit 0x8000 is clear. It is turning while any SE11 with its hitag has T5 or T6 set, and Use does nothing then (`BotNav_SwingMoving`). The stalled-Use branch for wall-moving doors no longer applies to swing doors, so nothing presses Use on an open one.
+- **Keeping clear.** SE11 holds its panel still while any player is within clipdist << 1 (128) of one of its walls (a box test), and keeps holding it while they stay. A bot that waited by the door it opened, or pushed on, kept it shut: 70 holds in that E1L2 match, one bot for 40 ticks in a row. While the door on its path turns, `Path_KeepClearOfSwing` acts within 176 of a moving panel. It steps away from the hinge: out past the end of the panel, which then turns past it to the doorway side. If a wall or a drop is that way, it tries straight away from the panel, then the two sideways directions. Within the panel's reach (plus 240) it holds still. At most 4 seconds of this count as progress.
+- **The open panel.** The graph is built with the panel gone, so it had links across the floor the panel turns onto. E1L2's slab lies open across 1,000 × 255 units of the room in front of the secret door, and bots walked into it from both sides. At map load, `Nav_MarkSwingSweeps` turns each panel that can turn (some ST23 sector holds an SE11 with its hitag) to its open position. The position is the wall offsets from spawn (`g_origins`) turned +512 for ang ≤ 1024 and −512 otherwise, as SE11's T4 and `ms()` do. It marks the links (`g_nav.linkSwing`) that end within 160 units of the open panel, cross it, or, starting clear of it, pass within 96 units. A\* skips them while that panel is open or turning, and a bot replans when one of its next two links gets blocked. In all, 23,246 links are marked on the 24 maps.
+- **Leaving the side of an open panel.** In the first version, links that started within 160 units of the panel were marked too. A bot standing there when the door opened then failed every plan: 337 failed plans for one E4L2 bot, 184 on E4L5 and 168 on E2L7. Links that start beside the panel and lead away are no longer marked.
+- The panel test follows each wall's `point2`, so a panel with two wall loops (E3L7 62, a rim around an inner floor) is handled.
+
+Doors with an SE10 (E1L1 86/87 and 96/97, many on E4L2) shut on their own after their hitag in ticks: their open/shut cycles are the map, not the bots. The nav dump writes the panel sector as a sixth field on `L` lines, and `navquery.py` shows such links as "blocked while swing door N is open".
+
+**Results, 2 seeds, all 41 maps, against the overlapping-sector commit:**
+
+| | Before | After |
+|---|---|---|
+| Stuck events per bot-minute | 2.15 | 1.94 |
+| Stuck seconds per bot-minute | 11.10 | 10.75 |
+| Repaths per bot-minute | 3.63 | 3.05 |
+| Stranded seconds per bot-minute | 4.99 | 4.89 |
+| Stuck events at swing doors | 295 | 43 |
+| Stuck events, door cause (all doors) | 372 | 254 |
+| Items picked | 10,918 | 11,156 |
+| Failed goals | 1,366 | 1,341 |
+| Rooms visited | 76.5% | 76.7% |
+| Self-damage per bot-minute | 6.57 | 7.47 |
+
+The largest drops in stuck events per bot-minute are on E1L2 (−1.69), E4L7 (−1.59), E4L2 (−1.10) and E4L5 (−1.02). E4L8's extra stranded time and failed goals come from bots caught in its underwater rotating sectors (40, 41 and 323, part of a moving frame), far from its two swing doors. Those spots strand bots in the earlier sweeps too. Self-damage is a combat number and this change touches no combat code; it is not explained yet.
+
+**Still open.** Of the 43 remaining stuck events, E4L2 333–341 (13) and E1L4 280 (9) are locked swing doors (`door|locked` links): bots push on them at the lock. A bot in a doorway when an SE10 door shuts on it steps away from the hinge, which in a double door can lead toward the other panel. Waiting counts as progress for only 4 seconds, so this ends as a stuck event, not a bot held for good.
+
+Determinism: `determinism.sh` identical on E1L1, E2L4, E4L2, E1L2, E4L5 and E3L7 (seed 1, 4,000 ticks, 8 bots).

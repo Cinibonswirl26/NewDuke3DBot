@@ -63,7 +63,7 @@ class Dump:
                 self.nodes[v[0]] = dict(x=v[1], y=v[2], z=v[3], sect=v[4], flags=v[5], comp=v[7],
                                         trap=v[8] if len(v) > 8 else -1, frame=v[9] if len(v) > 9 else -1)
             elif t == "L":
-                l = dict(frm=v[0], to=v[1], type=v[2], flags=v[3], cost=v[4])
+                l = dict(frm=v[0], to=v[1], type=v[2], flags=v[3], cost=v[4], swing=v[5] if len(v) > 5 else -1)
                 self.out[v[0]].append(l)
                 self.inc[v[1]].append(l)
         self.by_sect = collections.defaultdict(list)
@@ -81,9 +81,10 @@ class Dump:
 
     def link_str(self, l, other):
         n = self.nodes.get(other, {})
-        return "%s%s -> node %d sect %s comp %s z %s cost %d" % (
+        return "%s%s -> node %d sect %s comp %s z %s cost %d%s" % (
             LINK_TYPES[l["type"]] if l["type"] < len(LINK_TYPES) else l["type"],
-            "" if not l["flags"] else "[" + flags(l["flags"], LINK_FLAGS) + "]", other, n.get("sect"), n.get("comp"), n.get("z"), l["cost"])
+            "" if not l["flags"] else "[" + flags(l["flags"], LINK_FLAGS) + "]", other, n.get("sect"), n.get("comp"), n.get("z"), l["cost"],
+            " (blocked while swing door %d is open)" % l["swing"] if l["swing"] >= 0 else "")
 
 
 def sect_report(d, s):

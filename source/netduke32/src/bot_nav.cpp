@@ -74,6 +74,48 @@ bool BotNav_SEDoorMoving(int16_t sect)
     return false;
 }
 
+// Swing doors (ST23): the panel sector holds an SE11 that turns it a quarter
+// turn about the sprite, and every SE11 with the same hitag turns with it
+// (partner panels need not be ST23 sectors themselves).
+int16_t BotNav_SwingSE(int16_t sect)
+{
+    if ((unsigned)sect >= (unsigned)numsectors)
+        return -1;
+    for (int32_t i = headspritesect[sect]; i >= 0; i = nextspritesect[i])
+        if (sprite[i].statnum == STAT_EFFECTOR && sprite[i].lotag == SE_11_SWINGING_DOOR)
+            return (int16_t)i;
+    return -1;
+}
+
+bool BotNav_SwingPartner(int32_t i, int16_t se)
+{
+    return sprite[i].lotag == SE_11_SWINGING_DOOR && sprite[i].hitag == sprite[se].hitag;
+}
+
+bool BotNav_SwingMoving(int16_t sect)
+{
+    int16_t const se = BotNav_SwingSE(sect);
+    if (se < 0)
+        return false;
+    // Turning (T5), or held still for a player in the way (T6). Use does
+    // nothing to it then (G_OperateSectors).
+    for (int32_t i = headspritestat[STAT_EFFECTOR]; i >= 0; i = nextspritestat[i])
+        if (BotNav_SwingPartner(i, se) && (actor[i].t_data[4] || actor[i].t_data[5] > 0))
+            return true;
+    return false;
+}
+
+// An open (or turning) panel stands across the floor it swings over.
+bool BotNav_SwingInWay(int16_t sect)
+{
+    return (unsigned)sect < (unsigned)numsectors && ((sector[sect].lotag & 0x8000) || BotNav_SwingMoving(sect));
+}
+
+int16_t BotNav_LinkSwing(int32_t link)
+{
+    return (g_nav.linkSwing && (unsigned)link < (unsigned)g_nav.numLinks) ? g_nav.linkSwing[link] : -1;
+}
+
 static bool Nav_IsDoorLotag(int32_t lotag);
 
 // ST27 stretch sectors you can stand in are doors or bridges: stretched out
@@ -216,6 +258,7 @@ void BotNav_Free(void)
     DO_FREE_AND_NULL(g_nav.secretNeedsJet);
     DO_FREE_AND_NULL(g_nav.nodeTrap);
     DO_FREE_AND_NULL(g_nav.linkLockFar);
+    DO_FREE_AND_NULL(g_nav.linkSwing);
     DO_FREE_AND_NULL(g_nav.trapRegion);
     DO_FREE_AND_NULL(g_nav.trapRegionSize);
     DO_FREE_AND_NULL(g_nav.trapExitFuel);
@@ -4369,6 +4412,139 @@ void BotNav_WhyReason(int32_t sa, int32_t sb, char *out, int32_t outSize)
     Nav_RestoreWorld();
 }
 
+// ---- Swing doors' open panels ---------------------------------------------
+// The graph is built with each swing door's panel gone (Nav_OpenDoors), so
+// links run across the floor the panel turns onto when it opens: a quarter
+// turn about its SE11, +512 for ang <= 1024 and -512 otherwise (SE11 spawn
+// sets T4 to -2 / 2 and the first Use negates it; ms() puts each wall at the
+// sprite plus its spawn offset turned by T3). Mark those links with the
+// panel's sector: they are blocked while it is open or turning.
+
+static int32_t Nav_Orient(vec2_t a, vec2_t b, vec2_t c)
+{
+    int64_t const v = (int64_t)(b.x - a.x) * (c.y - a.y) - (int64_t)(b.y - a.y) * (c.x - a.x);
+    return (v > 0) - (v < 0);
+}
+
+static int32_t Nav_SegPointDist(vec2_t p, vec2_t a, vec2_t b)
+{
+    int64_t const dx = b.x - a.x, dy = b.y - a.y, len2 = dx * dx + dy * dy;
+    int64_t const t = len2 ? clamp<int64_t>(((int64_t)(p.x - a.x) * dx + (int64_t)(p.y - a.y) * dy) * 1024 / len2, 0, 1024) : 0;
+    return Nav_Dist2D(p.x - (a.x + (int32_t)(dx * t / 1024)), p.y - (a.y + (int32_t)(dy * t / 1024)));
+}
+
+// Distance between segments ab and cd (0 where they cross).
+static int32_t Nav_SegSegDist(vec2_t a, vec2_t b, vec2_t c, vec2_t d)
+{
+    if (Nav_Orient(a, b, c) * Nav_Orient(a, b, d) < 0 && Nav_Orient(c, d, a) * Nav_Orient(c, d, b) < 0)
+        return 0;
+    return min(min(Nav_SegPointDist(a, c, d), Nav_SegPointDist(b, c, d)), min(Nav_SegPointDist(c, a, b), Nav_SegPointDist(d, a, b)));
+}
+
+// Even-odd test over a sector's edges (pts[k] to pts[next[k]], every loop),
+// so a point in an inner loop is outside.
+static bool Nav_InPolygon(vec2_t p, vec2_t const *pts, uint8_t const *next, int32_t n)
+{
+    bool in = false;
+    for (int32_t j = 0; j < n; j++)
+    {
+        vec2_t const a = pts[j], b = pts[next[j]];
+        if ((b.y > p.y) != (a.y > p.y))
+        {
+            // Crossing x of edge a-b at height p.y, compared without division.
+            int64_t const lhs = (int64_t)(p.x - a.x) * (b.y - a.y), rhs = (int64_t)(b.x - a.x) * (p.y - a.y);
+            if ((b.y > a.y) ? lhs < rhs : lhs > rhs)
+                in = !in;
+        }
+    }
+    return in;
+}
+
+#define NAV_SWING_MARGIN   160  // A player's clip radius (164), less a little: no standing closer to the panel.
+#define NAV_SWING_GRAZE    96   // Passing closer than this, a walk runs into the panel instead of sliding by.
+#define NAV_SWING_MAXWALLS 32
+
+// How close point p is to the open panel (0: on or inside it).
+static int32_t Nav_PanelDist(vec2_t p, vec2_t const *pts, uint8_t const *next, int32_t n)
+{
+    if (Nav_InPolygon(p, pts, next, n))
+        return 0;
+    int32_t best = INT32_MAX;
+    for (int32_t k = 0; k < n; k++) best = min(best, Nav_SegPointDist(p, pts[k], pts[next[k]]));
+    return best;
+}
+
+static void Nav_MarkSwingSweeps(void)
+{
+    int32_t doors = 0, marked = 0;
+    for (int32_t i = headspritestat[STAT_EFFECTOR]; i >= 0; i = nextspritestat[i])
+    {
+        if (sprite[i].lotag != SE_11_SWINGING_DOOR)
+            continue;
+        int16_t const ps  = sprite[i].sectnum;
+        int32_t const nw  = sector[ps].wallnum;
+        int32_t const org = actor[i].t_data[1];
+        if (nw < 3 || nw > NAV_SWING_MAXWALLS || org < 0 || org + nw > ARRAY_SSIZE(g_origins))
+            continue;
+        // Only panels that turn: Use turns a swing door's own SE11 and its
+        // partners, so some ST23 sector must hold one with this hitag.
+        bool turns = false;
+        for (int32_t j = headspritestat[STAT_EFFECTOR]; j >= 0 && !turns; j = nextspritestat[j])
+            turns = BotNav_SwingPartner(j, (int16_t)i) && Nav_SectLotag(sprite[j].sectnum) == ST_23_SWINGING_DOOR;
+        if (!turns)
+            continue;
+
+        // The open panel's walls (every loop of its sector).
+        int16_t const openAng = (sprite[i].ang > 1024) ? -512 : 512;
+        vec2_t        pts[NAV_SWING_MAXWALLS];
+        uint8_t       next[NAV_SWING_MAXWALLS];  // Edge k runs from pts[k] to pts[next[k]] (wall point2).
+        vec2_t        lo = { INT32_MAX, INT32_MAX }, hi = { INT32_MIN, INT32_MIN };
+        for (int32_t k = 0; k < nw; k++)
+        {
+            vec2_t r;
+            rotatevec(g_origins[org + k], openAng, &r);
+            pts[k]  = { sprite[i].x + r.x, sprite[i].y + r.y };
+            next[k] = (uint8_t)clamp(wall[sector[ps].wallptr + k].point2 - sector[ps].wallptr, 0, nw - 1);
+            lo.x = min(lo.x, pts[k].x), lo.y = min(lo.y, pts[k].y), hi.x = max(hi.x, pts[k].x), hi.y = max(hi.y, pts[k].y);
+        }
+        lo.x -= NAV_SWING_MARGIN, lo.y -= NAV_SWING_MARGIN, hi.x += NAV_SWING_MARGIN, hi.y += NAV_SWING_MARGIN;
+
+        if (!g_nav.linkSwing)
+        {
+            g_nav.linkSwing = (int16_t *)Xmalloc(max(g_nav.numLinks, 1) * sizeof(int16_t));
+            for (int32_t l = 0; l < g_nav.numLinks; l++) g_nav.linkSwing[l] = -1;
+        }
+        doors++;
+
+        for (int32_t a = 0; a < g_nav.numNodes; a++)
+        {
+            auto const na = &g_nav.nodes[a];
+            for (int32_t l = na->firstLink, le = l + na->numLinks; l < le; l++)
+            {
+                auto const   nb = &g_nav.nodes[g_nav.links[l].to];
+                vec2_t const pa = { na->pos.x, na->pos.y }, pb = { nb->pos.x, nb->pos.y };
+                if (g_nav.linkSwing[l] >= 0 || max(pa.x, pb.x) < lo.x || min(pa.x, pb.x) > hi.x || max(pa.y, pb.y) < lo.y || min(pa.y, pb.y) > hi.y)
+                    continue;
+                // Blocked: it ends where no one can stand beside the open
+                // panel, crosses it, or (from clear of it) runs into it. A
+                // link that starts beside the panel and leads away is not:
+                // a bot standing there when the door opened must get out.
+                bool       hit       = Nav_PanelDist(pb, pts, next, nw) < NAV_SWING_MARGIN;
+                bool const fromClear = Nav_PanelDist(pa, pts, next, nw) >= NAV_SWING_MARGIN;
+                for (int32_t k = 0; k < nw && !hit; k++)
+                {
+                    int32_t const dist = Nav_SegSegDist(pa, pb, pts[k], pts[next[k]]);
+                    hit                = dist == 0 || (fromClear && dist < NAV_SWING_GRAZE);
+                }
+                if (hit)
+                    g_nav.linkSwing[l] = ps, marked++;
+            }
+        }
+    }
+    if (doors)
+        LOG_F(INFO, "BotNav: %d swing-door panels, %d links across where they open", doors, marked);
+}
+
 void BotNav_BuildForMap(void)
 {
     BotNav_Free();
@@ -4444,6 +4620,7 @@ void BotNav_BuildForMap(void)
     }
     if (bot_debug >= 2)
         Nav_DebugPuzzles();
+    Nav_MarkSwingSweeps();
     Nav_ComputeReachStats();
 
     uint64_t const freq = max<uint64_t>(timerGetPerformanceFrequency(), 1);
@@ -4683,7 +4860,7 @@ static void Nav_Dump(char const *fileName)
     {
         auto const n = &g_nav.nodes[i];
         for (int32_t l = n->firstLink, le = l + n->numLinks; l < le; l++)
-            fprintf(f, "L %d %d %d %d %d\n", i, g_nav.links[l].to, g_nav.links[l].type, g_nav.links[l].flags, g_nav.links[l].cost);
+            fprintf(f, "L %d %d %d %d %d %d\n", i, g_nav.links[l].to, g_nav.links[l].type, g_nav.links[l].flags, g_nav.links[l].cost, BotNav_LinkSwing(l));
     }
     // Moving sectors: index, effector sprite, sector, effector lotag.
     for (int32_t i = 0; i < g_nav.numFrames; i++)

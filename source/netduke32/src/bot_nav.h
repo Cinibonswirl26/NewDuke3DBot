@@ -177,6 +177,7 @@ typedef struct
     uint8_t     *secretNeedsJet;    // Per secret target: only reachable by flying (jetpack links).
     uint8_t     *nodeTrap;          // Per node: cannot get back to the main component without flying.
     uint8_t     *linkLockFar;       // Bitmap per link: locked, and no switch that opens it is reachable from its start.
+    int16_t           *linkSwing;         // Per link: the swing-door panel sector that stands across it when open (-1: none); NULL without swing doors.
     int32_t     *trapRegion;        // Per trap node: its region (strongly connected over walkable links), else -1.
     int32_t     *trapRegionSize;    // Per trap region: its node count...
     int32_t     *trapExitFuel;      // ...and the fuel of its cheapest jetpack flight out (INT32_MAX: none).
@@ -262,6 +263,15 @@ vec2_t BotNav_FramePredict(int32_t f, vec2_t p, int32_t ticks);
 vec2_t BotNav_FrameUnpredict(int32_t f, vec2_t q, int32_t ticks);
 bool   BotNav_FrameMoving(int32_t f);
 bool BotNav_SEDoorMoving(int16_t sect);
+// Swing doors (ST23): the door's SE11 sprite (-1: not a swing door), whether
+// SE11 sprite i turns with it, and whether the door is turning or held still.
+int16_t BotNav_SwingSE(int16_t sect);
+bool    BotNav_SwingPartner(int32_t i, int16_t se);
+bool    BotNav_SwingMoving(int16_t sect);
+// Is panel sector sect open or turning, and which panel (if any) stands
+// across link `link` when open (-1: none)?
+bool    BotNav_SwingInWay(int16_t sect);
+int16_t BotNav_LinkSwing(int32_t link);
 int32_t BotNav_RemoteLotag(int16_t sect);
 int32_t BotNav_KeyCardSprite(uint8_t keyBit);
 
