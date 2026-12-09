@@ -393,6 +393,7 @@ void BotNav_Free(void)
     DO_FREE_AND_NULL(g_nav.sectUnlockSwitch);
     DO_FREE_AND_NULL(g_nav.sectRemote);
     DO_FREE_AND_NULL(g_nav.sectRemoteLotag);
+    DO_FREE_AND_NULL(g_nav.sectLockLotag);
     DO_FREE_AND_NULL(g_nav.sectField);
     DO_FREE_AND_NULL(navFields);
     navNumFields = 0;
@@ -1761,7 +1762,11 @@ static int32_t Nav_TestJumpInner(NavNode_t const *a, NavNode_t const *b, int32_t
             if (crouchJump && t >= delay + 4)
                 in.bits |= BIT(SK_CROUCH);
 
-            if (BotSim_Step(&st, &in) < 0)
+            int32_t const stepRet = BotSim_Step(&st, &in);
+            if (navVerbose)
+                OSD_Printf("  jump delay %d t %d in %d,%d -> pos %d,%d,%d sect %d ground %d jc %d vel %d,%d,%d ret %d\n", delay, t, in.fvel, in.svel, st.pos.x,
+                           st.pos.y, st.pos.z, st.sect, st.on_ground, st.jumping_counter, st.vel.x, st.vel.y, st.vel.z, stepRet);
+            if (stepRet < 0)
                 break;
 
             // Never through an exit sector (it ends the round), and never
@@ -3185,6 +3190,23 @@ static void Nav_ComputeReachStats(void)
 // any switch with lotag L toggles the lock (G_OperateActivators). Access
 // switches additionally need a keycard (ud.got_access, shared by everyone).
 
+// The closest switch with this lotag to (x, y), in index order on ties. With
+// allowKey, access switches count too: the follower fetches the card first,
+// and in dukematch everyone has every card from the start.
+static int32_t Nav_ClosestSwitch(int32_t lotag, int32_t x, int32_t y, bool allowKey)
+{
+    int32_t best = -1, bestD = INT32_MAX;
+    for (int32_t i = 0; i < g_nav.numSwitches; i++)
+    {
+        if (g_nav.switches[i].lotag != lotag || (g_nav.switches[i].keyBit && !allowKey))
+            continue;
+        int32_t const d = Nav_Dist2D(g_nav.switches[i].pos.x - x, g_nav.switches[i].pos.y - y);
+        if (d < bestD)
+            bestD = d, best = i;
+    }
+    return best;
+}
+
 static bool Nav_IsSwitchPic(int picnum)
 {
     for (int k = 0; k < 2; k++)
@@ -3315,6 +3337,7 @@ static void Nav_IndexPuzzles(void)
 
     g_nav.sectUnlockSwitch = (int16_t *)Xmalloc(numsectors * sizeof(int16_t));
     for (int s = 0; s < numsectors; s++) g_nav.sectUnlockSwitch[s] = -1;
+    g_nav.sectLockLotag = (int16_t *)Xcalloc(numsectors, sizeof(int16_t));
 
     for (int32_t a = headspritestat[STAT_ACTIVATOR]; a >= 0; a = nextspritestat[a])
     {
@@ -3339,7 +3362,7 @@ static void Nav_IndexPuzzles(void)
         }
 
         if (best >= 0 && g_nav.sectUnlockSwitch[sect] < 0)
-            g_nav.sectUnlockSwitch[sect] = (int16_t)best;
+            g_nav.sectUnlockSwitch[sect] = (int16_t)best, g_nav.sectLockLotag[sect] = sprite[a].lotag;
     }
 
     // Remote doors: any switch or touchplate with the activator's lotag
@@ -3351,25 +3374,19 @@ static void Nav_IndexPuzzles(void)
             continue;
 
         // A door can hold several activators: use the first whose lotag has a
-        // switch we can press. Activators with hitag 2 only close the door.
+        // switch we can press, one that needs no card if there is one (E2L5's
+        // door 121 has only access switches). Activators with hitag 2 only
+        // close the door.
         int32_t best = -1;
-        for (int32_t a = headspritesect[sect]; a >= 0 && best < 0; a = nextspritesect[a])
-        {
-            if ((sprite[a].picnum != ACTIVATOR && sprite[a].picnum != MASTERSWITCH) || (sprite[a].picnum == ACTIVATOR && sprite[a].hitag == 2))
-                continue;
-
-            int32_t bestD = INT32_MAX;
-            for (int32_t i = 0; i < g_nav.numSwitches; i++)
+        for (int32_t pass = 0; pass < 2 && best < 0; pass++)
+            for (int32_t a = headspritesect[sect]; a >= 0 && best < 0; a = nextspritesect[a])
             {
-                if (g_nav.switches[i].lotag != sprite[a].lotag || g_nav.switches[i].keyBit)
+                if ((sprite[a].picnum != ACTIVATOR && sprite[a].picnum != MASTERSWITCH) || (sprite[a].picnum == ACTIVATOR && sprite[a].hitag == 2))
                     continue;
-                int32_t const d = Nav_Dist2D(g_nav.switches[i].pos.x - sprite[a].x, g_nav.switches[i].pos.y - sprite[a].y);
-                if (d < bestD)
-                    bestD = d, best = i;
+                best = Nav_ClosestSwitch(sprite[a].lotag, sprite[a].x, sprite[a].y, pass == 1);
+                if (best >= 0)
+                    g_nav.sectRemoteLotag[sect] = sprite[a].lotag;
             }
-            if (best >= 0)
-                g_nav.sectRemoteLotag[sect] = sprite[a].lotag;
-        }
         g_nav.sectUnlockSwitch[sect] = (int16_t)best;
     }
 
@@ -3380,22 +3397,15 @@ static void Nav_IndexPuzzles(void)
         if (BotNav_BridgeSE(sect) < 0)
             continue;
         int32_t best = -1;
-        for (int32_t a = headspritesect[sect]; a >= 0 && best < 0; a = nextspritesect[a])
-        {
-            if (sprite[a].picnum != ACTIVATOR || sprite[a].hitag != 0)
-                continue;
-            int32_t bestD = INT32_MAX;
-            for (int32_t i = 0; i < g_nav.numSwitches; i++)
+        for (int32_t pass = 0; pass < 2 && best < 0; pass++)
+            for (int32_t a = headspritesect[sect]; a >= 0 && best < 0; a = nextspritesect[a])
             {
-                if (g_nav.switches[i].lotag != sprite[a].lotag || g_nav.switches[i].keyBit)
+                if (sprite[a].picnum != ACTIVATOR || sprite[a].hitag != 0)
                     continue;
-                int32_t const d = Nav_Dist2D(g_nav.switches[i].pos.x - sprite[a].x, g_nav.switches[i].pos.y - sprite[a].y);
-                if (d < bestD)
-                    bestD = d, best = i;
+                best = Nav_ClosestSwitch(sprite[a].lotag, sprite[a].x, sprite[a].y, pass == 1);
+                if (best >= 0)
+                    g_nav.sectRemoteLotag[sect] = sprite[a].lotag;
             }
-            if (best >= 0)
-                g_nav.sectRemoteLotag[sect] = sprite[a].lotag;
-        }
         g_nav.sectUnlockSwitch[sect] = (int16_t)best;
     }
 
@@ -3407,15 +3417,9 @@ static void Nav_IndexPuzzles(void)
             continue;
         auto const    w1 = &wall[navFields[f].wall], w2 = &wall[w1->point2];
         int32_t const mx = (w1->x + w2->x) >> 1, my = (w1->y + w2->y) >> 1;
-        int32_t       best = -1, bestD = INT32_MAX;
-        for (int32_t i = 0; i < g_nav.numSwitches; i++)
-        {
-            if (g_nav.switches[i].lotag != w1->lotag || g_nav.switches[i].keyBit)
-                continue;
-            int32_t const d = Nav_Dist2D(g_nav.switches[i].pos.x - mx, g_nav.switches[i].pos.y - my);
-            if (d < bestD)
-                bestD = d, best = i;
-        }
+        int32_t       best = Nav_ClosestSwitch(w1->lotag, mx, my, false);
+        if (best < 0)
+            best = Nav_ClosestSwitch(w1->lotag, mx, my, true);
         g_nav.sectUnlockSwitch[navFields[f].sect] = (int16_t)best;
     }
 }
@@ -3439,9 +3443,16 @@ static void Nav_IndexLockReach(void)
     auto opens = [](int32_t i, int16_t sect) {
         if (BotNav_UnlockSwitch(sect) == i)
             return true;
-        int32_t const lotag = BotNav_RemoteLotag(sect);
-        auto const    sw    = &g_nav.switches[i];
-        return lotag && sw->lotag == lotag && !sw->keyBit && sw->standNode >= 0;
+        auto const sw = &g_nav.switches[i];
+        if (sw->standNode < 0)
+            return false;
+        // Every switch with the lotag of a remote door's activator, or of a
+        // locked door's, on either side (E4L7 door 60, E1L2 door 80: an access
+        // switch inside and one outside). Access switches too (Nav_ClosestSwitch).
+        if (int32_t const lotag = BotNav_RemoteLotag(sect))
+            return sw->lotag == lotag;
+        int32_t const lock = BotNav_LockLotag(sect);
+        return lock && sw->lotag == lock;
     };
     uint8_t *used = (uint8_t *)Xcalloc(g_nav.numSwitches, 1);
     bool     any  = false;
@@ -4300,6 +4311,11 @@ bool BotNav_IsRemoteDoor(int16_t sect)
 int32_t BotNav_RemoteLotag(int16_t sect)
 {
     return g_nav.sectRemoteLotag && (BotNav_IsRemoteDoor(sect) || BotNav_BridgeSE(sect) >= 0) ? g_nav.sectRemoteLotag[sect] : 0;
+}
+
+int32_t BotNav_LockLotag(int16_t sect)
+{
+    return (g_nav.sectLockLotag && (unsigned)sect < (unsigned)numsectors) ? g_nav.sectLockLotag[sect] : 0;
 }
 
 static void Nav_DebugPuzzles(void)

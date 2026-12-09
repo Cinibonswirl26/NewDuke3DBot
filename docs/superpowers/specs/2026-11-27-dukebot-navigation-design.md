@@ -967,3 +967,42 @@ They fell on E2L5 (−48) and E3L5 (−39).
 - On E1L2, plans fail within one component from sector 183 to 158, from 89 to 218, and from 155 (the gap between the stretch walls) to 187.
 
 Determinism: `determinism.sh` identical on E1L1, E2L4, E4L2, E1L2, E2L3, E4L11 and E3L11 (seed 1, 4,000 ticks, 8 bots), with the final binary. Its nav dumps match the swept binary on 40 maps. On E4L11, 4 links beside the remote sliding doors 228 and 229, which share wall points, are now locked: the shut test puts shared points back in the right order.
+
+### Why plans fail inside one component: the cut report (2026-12-09)
+
+A failed plan whose start and goal share a component used to log only its two ends. With `bot_debug 1` it now also logs a `PLANCUT` line (`Path_DebugPlanCut`, observation only): how many nodes the failed search reached, and the links that cut that part off from the rest, grouped by reason (the tests of `Path_LinkUsable`, in its order), sector pair and door or panel sector. `tools/bottest/plancut.py LOGDIR...` tallies them per map and cause. With `bot_debug 2`, every switch press also logs a `USEPROBE` line: what Use's three probes find from there, the switch's picture, whether its activators are in motion, and the door's heights. A blast detour that finds nowhere to shoot from logs `BLASTNONE`: each trigger of the breakable, the nodes in range the bot can reach, and how many of those see it.
+
+**Fixed.**
+- **The Use backstop and E4L8's window.** E4L8's sector 323 is a small room behind door 320, a remote ceiling door with one switch outside (sprite 912) and one inside (916). A nuke button (911) stands in the alcove behind the room's south window. The backstop vetoed every Use within 1,792 units of a level-ender in x and y, whatever the bot faced, so a bot shut in 323 pressed the inside switch every 20 ticks and nothing happened. It gave up, and every plan failed for a minute: 268 failed plans in two seeds. A sprite now counts only when it is ahead of the Use direction, within the probe's width plus 512 units for a tick of movement (`Path_SpriteAhead`; neartag tests every sprite as a face sprite, `try_facespr_intersect`). The engine probes along the angle at the start of the tick, so the backstop checks both the bot's current angle and the angle it is turning to. E4L8's failed plans within one component: 268 → 17.
+- **Locked and remote doors with switches on both sides.** A locked door (ACTIVATORLOCKED) toggles its lock from every switch with the activator's lotag, but only the switch closest to the door was recorded. E4L7's door 60 and E1L2's door 80 shut by themselves (SE10), and each has an access switch inside and one outside. From inside, only the outside one counted, so the region behind each door (1,929 nodes with a spawn on E4L7, 1,410 on E1L2) had no way out. The lock's lotag is now recorded (`BotNav_LockLotag`), and the reach index, the live-switch test and the switch choice take every switch with it (`Path_SwitchOpens`). Access switches (ACCESSSWITCH, ACCESSSWITCH2) now count for remote doors, bridges and force fields too, after the plain switches (`Nav_ClosestSwitch`, two passes), while the shared cards allow them: in dukematch everyone holds every card from the start, and using one doesn't use it up (`GAMETYPE_ACCESSATSTART`). E2L5's door 121 opens only from access switches; its nodes were traps. Failed plans within one component: E2L5 146 → 2, E4L7 97 → 25, E1L2 74 → 38, E4L9 55 → 3.
+- **Which charge to shoot.** A blast detour picked the first trigger of the breakable by index and gave up if no node in range could see it. It now tries every trigger and keeps the cheapest place to shoot from (`Path_ForEachBreakTrigger`; one cost field per detour). This changed only E2L6, E3L2 and E4L8; failed goals −22.
+
+**Results, 2 seeds, all 41 maps, against the star-door commit:**
+
+| | Before | After |
+|---|---|---|
+| Stuck events per bot-minute | 1.79 | 1.71 |
+| Stuck seconds per bot-minute | 10.14 | 9.66 |
+| Repaths per bot-minute | 2.80 | 2.68 |
+| Stranded seconds per bot-minute | 3.28 | 3.19 |
+| Feeler avoids per bot-minute | 2.75 | 2.85 |
+| Rooms visited | 76.5% | 76.1% |
+| Items picked | 11,608 | 11,716 |
+| Item reach | 79.7% | 81.0% |
+| Secret pickups | 1,048 | 1,061 |
+| Fall deaths | 22 | 24 |
+| Failed goals | 1,187 | 896 |
+| Failed plans within one component | 1,852 | 1,284 |
+| Self-damage per bot-minute | 7.98 | 8.89 |
+| Kills per bot-minute | 4.52 | 4.69 |
+
+Completed trips fell from 5,432 to 4,936, nearly all on E2L5 (−483): bots now leave the region behind door 121, and their trips there are about twice as long (planned 17 and 14 seconds on average before, 30 and 24 after). Stranded time rose on E4L7 (+1.95 s per bot-minute) in its known trap region (8,084 nodes, 3 spawns): its trap nodes are the same as before, and bots that spawn there now get through door 60 and range further inside it. Door STUCK events rose from 128 to 156, mostly on E4L7's ceiling doors 103 and 241, which bots now use: the corridor behind 241 is a 20-unit step up (see Still open). Self-damage is a combat number, and this change touches no combat code.
+
+**Still open.**
+- **E4L7's river.** Sector 217 is a shallow-water channel (lotag 1, with SE24 currents) 240 units below the main floor (212) and 28 units below the bank on either side (215, 216). Every way into the region beyond it (83 sectors) leads down into the river, and no link climbs out. In shallow water the step height is 4 units and the jump is cut short (`jumping_counter > 768`), but the replica still rises about 39 units, enough to reach the bank. It then stands on the bank's edge with its centre still over the water, and `clipmove` will not move it into 216: it returns no hit and moves it a few units a tick. Whether a player can climb out there in the real game is not settled.
+- **E1L3's breakable 233.** Its three visible charges (570 to 572, in sectors 336 and 337) are seen from no node the bots behind it can reach; the charges those bots can see (in 210 and 212) are hidden ones that only go off in the chain. Only a bot outside can open it.
+- **E3L1's breakable 74:** no trigger at all (`break-notrigger`).
+- **20-unit steps.** The build replays only rises of more than a step (`rise > PLAYER_STEP_HEIGHT`) with the physics replica, and starts the replica's eye exactly 40 units above the floor. In the game the eye settles within 2 units of that height, often below it, and a 20-unit step then blocks. 325 STUCK events in the two seeds are against a node exactly 20 units up (39 at 19 units, 11 at 21).
+- E4L3's door 150, a swing door locked by four dip switches; E2L6's region behind the red-key sliding doors 319 and 320 (1,501 nodes with a spawn, the only switch outside).
+
+Determinism: `determinism.sh` identical on E1L1, E2L4, E4L2, E4L8, E1L3, E2L5, E4L7 and E1L2 (seed 1, 4,000 ticks, 8 bots); E1L1 again with the final binary (a bounded log buffer).

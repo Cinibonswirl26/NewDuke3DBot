@@ -32,6 +32,7 @@ int32_t   bot_path_show;
 #define BOTPATH_LIFTWAIT_TICKS (10 * REALGAMETICSPERSEC)  // Longest lift wait or ride before it counts as stuck.
 #define BOTPATH_SWINGWAIT_TICKS (4 * REALGAMETICSPERSEC)   // Longest wait for a swing door to stop turning.
 #define USE_BACKSTOP_DIST    (1280 + 512)  // Use reach plus more than a tick of movement.
+#define USE_MOVE_MARGIN         512           // More than a tick of movement.
 
 // A move that does nothing: no weapon wish, nothing to aim at.
 static inline void Path_ClearMove(BotMove_t *out)
@@ -55,6 +56,20 @@ static bool Path_SpriteAtUseHeight(int32_t i, int32_t eyeZ)
     int32_t const bottom = sprite[i].z + spriteheightofsptr((uspriteptr_t)&sprite[i], &siz, 1);
     int32_t const margin = 64 << 8;  // More than a tick of jumping or falling.
     return bottom >= eyeZ - margin && bottom - siz <= eyeZ + (16 << 8) + margin;
+}
+
+// Could a Use probe along angle, from up to a tick of movement away, reach
+// sprite i? neartag tests every sprite like a face sprite: its centre must
+// lie ahead of the probe, within tile width * xrepeat / sqrt(128) of the ray
+// (try_facespr_intersect). The margin covers more than a tick of movement.
+static bool Path_SpriteAhead(int32_t i, DukePlayer_t const *p, int32_t angle)
+{
+    int32_t const dx = sprite[i].x - p->pos.x, dy = sprite[i].y - p->pos.y;
+    int32_t const c = sintable[(angle + 512) & 2047], s = sintable[angle & 2047];
+    int32_t const ahead = (dx * c + dy * s) >> 14;  // |dx|, |dy| < USE_BACKSTOP_DIST: no overflow.
+    int32_t const side  = klabs(dx * s - dy * c) >> 14;
+    int32_t const width = tilesiz[sprite[i].picnum].x * sprite[i].xrepeat / 11 + 1;
+    return ahead > -USE_MOVE_MARGIN && side <= width + USE_MOVE_MARGIN;
 }
 
 // Use presses whatever neartag finds first. Never press it when that is an
@@ -89,14 +104,16 @@ static bool Path_SafeToUse(DukePlayer_t const *p, int32_t angle)
     // E4L8 seed 1 ended at tick 794 that way. Nuke buttons are STAT_MISC, so
     // scan every stat list; the radius covers the 1280 Use reach plus a tick
     // of movement. Sprites on another floor are out of the probes' reach
-    // (E2L5's nuke buttons stand above two doors and a door switch).
+    // (E2L5's nuke buttons stand above two doors and a door switch), and so
+    // are sprites off to the side or behind: E4L8's nuke button behind the
+    // window of sector 323 kept bots from the switch that lets them out.
     int32_t const reach = USE_BACKSTOP_DIST;
     for (int32_t stat = 0; stat < MAXSTATUS; stat++)
         for (int32_t i = headspritestat[stat]; i >= 0; i = nextspritestat[i])
         {
             bool const nuke = tileGetMapping(sprite[i].picnum) >= NUKEBUTTON__ && tileGetMapping(sprite[i].picnum) <= NUKEBUTTON__ + 3;
             if ((nuke || (uint16_t)sprite[i].lotag == 65535) && klabs(sprite[i].x - p->pos.x) < reach && klabs(sprite[i].y - p->pos.y) < reach
-                && Path_SpriteAtUseHeight(i, p->pos.z))
+                && Path_SpriteAtUseHeight(i, p->pos.z) && Path_SpriteAhead(i, p, angle))
                 return false;
         }
     for (int32_t w = 0; w < numwalls; w++)
@@ -315,6 +332,19 @@ static inline bool Path_SwitchSpent(NavSwitch_t const *sw)
     return sw->touch && (unsigned)sw->spriteNum < MAXSPRITES && actor[sw->spriteNum].t_data[5] == 1;
 }
 
+// May a detour for sect use switch sw? A remote door's switches or
+// touchplates with its lotag, or a locked door's switches with its activator's
+// lotag; access switches with the card (in dukematch everyone has every card
+// from the start). Spent touchplates never.
+static bool Path_SwitchOpens(NavSwitch_t const *sw, int16_t sect)
+{
+    if (sw->standNode < 0 || Path_SwitchSpent(sw) || (sw->keyBit && !(ud.got_access & sw->keyBit)))
+        return false;
+    int32_t const lotag = BotNav_RemoteLotag(sect);
+    int32_t const lock  = lotag ? 0 : BotNav_LockLotag(sect);
+    return (lotag && sw->lotag == lotag) || (lock && sw->lotag == lock);
+}
+
 // Is there a switch that opens sect, other than a spent touchplate? (E1L4's
 // water sector 540 rises once, at a touchplate with hitag 1.)
 static bool Path_HasLiveSwitch(int16_t sect)
@@ -322,15 +352,11 @@ static bool Path_HasLiveSwitch(int16_t sect)
     int32_t const known = BotNav_UnlockSwitch(sect);
     if (known >= 0 && !Path_SwitchSpent(&g_nav.switches[known]))
         return true;
-    int32_t const lotag = BotNav_RemoteLotag(sect);
-    if (!lotag)
+    if (!BotNav_RemoteLotag(sect) && !BotNav_LockLotag(sect))
         return false;
     for (int32_t i = 0; i < g_nav.numSwitches; i++)
-    {
-        auto const sw = &g_nav.switches[i];
-        if (sw->lotag == lotag && !sw->keyBit && sw->standNode >= 0 && !Path_SwitchSpent(sw))
+        if (Path_SwitchOpens(&g_nav.switches[i], sect))
             return true;
-    }
     return false;
 }
 
@@ -386,7 +412,9 @@ static int32_t Path_HitscanWeapon(DukePlayer_t const *p)
 // What we can set off to open breakable sector `sect`: the trigger sprite
 // (charges first, any gun; then cracks, needing a rocket or devastator), or
 // -1. *weapon gets the weapon to use.
-static int32_t Path_BreakTrigger(int playerNum, int16_t sect, int32_t *weapon)
+// Calls fn(sprite, weapon) for every trigger of breakable sect this bot can
+// set off now, charges first, in index order; stops when fn returns true.
+template <typename F> static void Path_ForEachBreakTrigger(int playerNum, int16_t sect, F fn)
 {
     auto const    p     = g_player[playerNum].ps;
     int32_t const hitag = BotNav_BreakHitag(sect);
@@ -419,11 +447,23 @@ static int32_t Path_BreakTrigger(int playerNum, int16_t sect, int32_t *weapon)
             }
             if (w < 0)
                 continue;
-            if (weapon)
-                *weapon = w;
-            return t->sprite;
+            if (fn((int32_t)t->sprite, w))
+                return;
         }
-    return -1;
+}
+
+static int32_t Path_BreakTrigger(int playerNum, int16_t sect, int32_t *weapon)
+{
+    int32_t found = -1;
+    Path_ForEachBreakTrigger(playerNum, sect,
+                             [&](int32_t spr, int32_t w)
+                             {
+                                 found = spr;
+                                 if (weapon)
+                                     *weapon = w;
+                                 return true;
+                             });
+    return found;
 }
 
 static inline int32_t Path_SpriteCentreZ(int32_t i)
@@ -496,16 +536,13 @@ bool    BotPath_CostField(int playerNum, int32_t maxExpand);
 int32_t BotPath_CostToNode(int32_t node);
 
 // A node to shoot from: sees the trigger, at least minDist from it, and the
-// cheapest for the bot to get to (one bounded cost-field search). Scans the
-// nodes once per detour (rare).
-static int32_t Path_BlastSpot(int playerNum, int32_t triggerSprite, int32_t minDist, int32_t *outCost)
+// cheapest for the bot to get to, by the cost field the caller computed (one
+// bounded search per detour, which is rare).
+static int32_t Path_BlastSpot(int32_t triggerSprite, int32_t minDist, int32_t *outCost)
 {
     auto const    trg     = &sprite[triggerSprite];
     vec3_t const  aim     = { trg->x, trg->y, Path_SpriteCentreZ(triggerSprite) };
     int32_t const maxDist = Path_BlastMaxDist(triggerSprite);
-
-    if (!BotPath_CostField(playerNum, BOTPATH_MAXEXPAND / 2))
-        return -1;
 
     int32_t best = -1, bestCost = INT32_MAX;
     for (int32_t i = 0; i < g_nav.numNodes; i++)
@@ -528,6 +565,41 @@ static int32_t Path_BlastSpot(int playerNum, int32_t triggerSprite, int32_t minD
     if (outCost)
         *outCost = bestCost;
     return best;
+}
+
+// bot_debug only: a blast detour found nowhere to shoot from. Logs every
+// trigger of the breakable: whether it counts, and how many nodes in range the
+// bot can reach, and of those how many see it.
+static void Path_DebugBlastNone(int playerNum, int16_t sect)
+{
+    int32_t const hitag = BotNav_BreakHitag(sect);
+    OSD_Printf("BLASTNONE p%d sector %d hitag %d:", playerNum, sect, hitag);
+    for (int32_t i = 0; i < g_nav.numBreakTriggers; i++)
+    {
+        auto const t = &g_nav.breakTriggers[i];
+        if (t->hitag != hitag)
+            continue;
+        auto const    spr = &sprite[t->sprite];
+        int32_t const md = Path_BlastMinDist(t->sprite), xd = Path_BlastMaxDist(t->sprite);
+        int32_t       inRange = 0, reach = 0, see = 0;
+        vec3_t const  aim = { spr->x, spr->y, Path_SpriteCentreZ(t->sprite) };
+        for (int32_t n = 0; n < g_nav.numNodes; n++)
+        {
+            auto const    nd = &g_nav.nodes[n];
+            int32_t const d  = Path_Dist2D(nd->pos.x - aim.x, nd->pos.y - aim.y);
+            if (d < 512 || d > xd)
+                continue;
+            inRange++;
+            if (BotPath_CostToNode(n) < 0)
+                continue;
+            reach++;
+            if (cansee(nd->pos.x, nd->pos.y, nd->pos.z - NAV_EYE_STAND, nd->sect, aim.x, aim.y, aim.z, spr->sectnum))
+                see++;
+        }
+        OSD_Printf(" [spr %d pic %d sect %d stat %d xr %d cstat %d expl %d min %d: nodes %d reach %d see %d]", (int)t->sprite, (int)spr->picnum, (int)spr->sectnum,
+                   (int)spr->statnum, (int)spr->xrepeat, (int)spr->cstat, t->explosive, md, inRange, reach, see);
+    }
+    OSD_Printf("\n");
 }
 
 static int32_t Path_FeetZ(DukePlayer_t const *p);
@@ -1120,6 +1192,101 @@ static void Path_TripDone(BotPath_t *bp)
         bp->stats.tripsSlow++;
 }
 
+// bot_debug only: after a failed search within one component, which links
+// cut the part it reached off from the rest, and why (the same tests as
+// Path_LinkUsable, in the same order). Reads the closed set the search left
+// behind; changes nothing.
+static void Path_DebugPlanCut(int playerNum, int32_t start)
+{
+    struct
+    {
+        char const *why;
+        int16_t     a, b, sect;
+        int32_t     n;
+    } cuts[16];
+    int32_t        numCuts = 0, reached = 0, other = 0;
+    uint32_t const closedStamp = astarGen * 2 + 1;
+    bool const     ignore      = astarIgnoreBlocks;
+    astarIgnoreBlocks          = true;
+
+    for (int32_t i = 0; i < g_nav.numNodes; i++)
+    {
+        if (astarStamp[i] != closedStamp)
+            continue;
+        reached++;
+        auto const    node     = &g_nav.nodes[i];
+        int32_t const padState = (node->flags & NNF_TELEPORTER) ? Path_PadState(i, start) : -1;
+        for (int32_t li = node->firstLink, le = li + node->numLinks; li < le; li++)
+        {
+            auto const l = &g_nav.links[li];
+            if (astarStamp[l->to] == closedStamp)
+                continue;
+            char const   *why   = NULL;
+            int16_t       sect  = l->sect;
+            int16_t const panel = g_nav.linkSwing ? g_nav.linkSwing[li] : -1;
+            if (padState >= 0 && Path_PadBlocks(padState, l))
+                why = "pad";
+            else if (Path_IntoTrap(i, l->to))
+                why = "trap";
+            else if ((l->flags & NLF_BREAK) && BotNav_BreakShut(l->sect))
+            {
+                if (!astarBot || astarBot->detourSwitch >= 0 || astarBot->blastSect >= 0)
+                    why = "break-busy";
+                else if (Path_BlastGaveUp(astarBot, l->sect))
+                    why = "break-gaveup";
+                else if (Path_BreakTrigger((int)(astarBot - botPaths), l->sect, NULL) < 0)
+                    why = "break-notrigger";
+            }
+            else if (l->type == NL_JETPACK && astarFuel < l->damage + NAV_JETPACK_RESERVE)
+                why = "fuel";
+            else if (panel >= 0 && BotNav_SwingInWay(panel) && !Path_LinkUsable(l, i))
+                why = BotNav_BridgeSE(panel) >= 0 ? (Path_BridgeSwitchable(panel) ? "bridge-detour" : "bridge") : "swing", sect = panel;
+            else if (Path_StillLocked(l))
+            {
+                if (astarBot && astarBot->detourSwitch >= 0)
+                    why = "locked-detour";
+                else if (astarBot && astarBot->giveUpSect == l->sect && gameTick < astarBot->giveUpUntil)
+                    why = "locked-gaveup";
+                else if (!Path_HasLiveSwitch(l->sect))
+                    why = "locked-spent";
+                else if (!BotNav_LockedLinkOk(li))
+                    why = "locked-far";
+            }
+            else if (!Path_FrameLinkOk(i, l->to))
+                why = "frame";
+            if (!why)
+            {
+                other++;
+                continue;
+            }
+            int16_t const a = node->sect, b = g_nav.nodes[l->to].sect;
+            int32_t       k = 0;
+            while (k < numCuts && !(cuts[k].why == why && cuts[k].a == a && cuts[k].b == b && cuts[k].sect == sect)) k++;
+            if (k == numCuts)
+            {
+                if (numCuts == ARRAY_SSIZE(cuts))
+                    continue;
+                cuts[numCuts++] = { why, a, b, sect, 0 };
+            }
+            cuts[k].n++;
+        }
+    }
+    astarIgnoreBlocks = ignore;
+
+    char    buf[512];
+    int32_t len = Bsnprintf(buf, sizeof(buf), "PLANCUT p%d reached %d nodes, %d kinds of cut link (%d other):", playerNum, reached, numCuts, other);
+    for (int32_t shown = 0; shown < 6 && numCuts > 0 && len < (int32_t)sizeof(buf) - 64; shown++)
+    {
+        int32_t best = 0;
+        for (int32_t k = 1; k < numCuts; k++)
+            if (cuts[k].n > cuts[best].n)
+                best = k;
+        len += Bsnprintf(buf + len, sizeof(buf) - len, " %s %d->%d (sect %d) x%d;", cuts[best].why, cuts[best].a, cuts[best].b, cuts[best].sect, cuts[best].n);
+        cuts[best] = cuts[--numCuts];
+    }
+    OSD_Printf("%s\n", buf);
+}
+
 bool BotPath_Plan(int playerNum, vec3_t const *goal, int16_t goalSect)
 {
     auto bp = &botPaths[playerNum];
@@ -1167,6 +1334,8 @@ bool BotPath_Plan(int playerNum, vec3_t const *goal, int16_t goalSect)
             OSD_Printf("PLANFAIL p%d start %d (sect %d frame %d comp %d) goal %d (sect %d frame %d comp %d)\n", playerNum, start, g_nav.nodes[start].sect,
                        BotNav_NodeFrame(start), g_nav.nodes[start].component, goalNode, g_nav.nodes[goalNode].sect, BotNav_NodeFrame(goalNode),
                        g_nav.nodes[goalNode].component);
+        if (bot_debug && g_nav.nodes[start].component == g_nav.nodes[goalNode].component)
+            Path_DebugPlanCut(playerNum, start);
         return false;
     }
 
@@ -1521,21 +1690,20 @@ void BotPath_MoveTo(int playerNum, vec3_t const *goal, int16_t goalSect, BotMove
     doorClaimedNow = -1;
 }
 
-// The switch to press for a locked / remote sector. For remote doors, any
-// switch or touchplate with the activator's lotag works: take the cheapest to
-// reach (switches in index order, so ties break the same on every peer).
+// The switch to press for a locked / remote sector. Any switch with the
+// activator's lotag works (Path_SwitchOpens): take the cheapest to reach
+// (switches in index order, so ties break the same on every peer).
 static int32_t Path_PickUnlockSwitch(int playerNum, int16_t sect)
 {
-    int32_t       fallback = BotNav_UnlockSwitch(sect);
-    int32_t const lotag    = BotNav_RemoteLotag(sect);
+    int32_t fallback = BotNav_UnlockSwitch(sect);
     if (fallback >= 0 && Path_SwitchSpent(&g_nav.switches[fallback]))
         fallback = -1;
-    if (!lotag)
+    if (!BotNav_RemoteLotag(sect) && !BotNav_LockLotag(sect))
         return fallback;
 
     int32_t candidates = 0, only = -1;
     for (int32_t i = 0; i < g_nav.numSwitches; i++)
-        if (g_nav.switches[i].lotag == lotag && !g_nav.switches[i].keyBit && g_nav.switches[i].standNode >= 0 && !Path_SwitchSpent(&g_nav.switches[i]))
+        if (Path_SwitchOpens(&g_nav.switches[i], sect))
             candidates++, only = i;
     if (candidates < 2)
         return (fallback >= 0 || candidates == 0) ? fallback : only;
@@ -1545,7 +1713,7 @@ static int32_t Path_PickUnlockSwitch(int playerNum, int16_t sect)
     for (int32_t i = 0; i < g_nav.numSwitches && tried < 3; i++)
     {
         auto const sw = &g_nav.switches[i];
-        if (sw->lotag != lotag || sw->keyBit || sw->standNode < 0 || Path_SwitchSpent(sw))
+        if (!Path_SwitchOpens(sw, sect))
             continue;
         tried++;
         auto const    n    = &g_nav.nodes[sw->standNode];
@@ -1689,6 +1857,28 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
                 {
                     out->bits |= BIT(SK_OPEN);
                     bp->useCooldown = 20;
+                    if (bot_debug >= 2)
+                    {
+                        // What Use will find from here (P_CheckSectors' probes).
+                        char    buf[512];  // Worst case about 320; the clamps keep a cut line safe.
+                        int32_t len = Bsnprintf(
+                        buf, sizeof(buf), "USEPROBE p%d pos %d %d %d sect %d ang %d -> switch %d (wall %d sprite %d, lotag %d) for %d:", playerNum, p->pos.x,
+                        p->pos.y, p->pos.z, p->cursectnum, fix16_to_int(p->q16ang), bp->detourSwitch, sw->wallNum, sw->spriteNum, sw->lotag, bp->detourSect);
+                        for (int32_t k = 0; k < 3; k++)
+                        {
+                            int16_t ns, nw, nsp;
+                            int32_t nd;
+                            neartag(p->pos.x, p->pos.y, p->pos.z + ((8 * k) << 8), sprite[p->i].sectnum, fix16_to_int(p->q16ang), &ns, &nw, &nsp, &nd, 1280, 1,
+                                    NULL);
+                            len = min<int32_t>(len, sizeof(buf) - 1);
+                            len += Bsnprintf(buf + len, sizeof(buf) - len, " [sect %d wall %d sprite %d]", ns, nw, nsp);
+                        }
+                        len = min<int32_t>(len, sizeof(buf) - 1);
+                        int16_t const ds = bp->detourSect;
+                        len += Bsnprintf(buf + len, sizeof(buf) - len, " pic %d motion %d door f %d c %d", sw->spriteNum >= 0 ? sprite[sw->spriteNum].picnum : -1,
+                                         check_activator_motion(sw->lotag), (int)sector[ds].floorz, (int)sector[ds].ceilingz);
+                        OSD_Printf("%s\n", buf);
+                    }
                 }
                 if (bp->useCooldown > 0)
                     bp->useCooldown--;
@@ -1744,16 +1934,32 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
         }
         else if ((wp->linkFlags & NLF_BREAK) && BotNav_BreakShut(wp->linkSect) && bp->blastSect < 0)
         {
-            // Next link goes through a sealed breakable wall: shoot it open.
-            int32_t       weapon  = -1;
-            int32_t const trigger = Path_BreakTrigger(playerNum, wp->linkSect, &weapon);
-            int32_t const minDist = (trigger >= 0) ? Path_BlastMinDist(trigger) : 0;
-            int32_t       cost    = 0;
-            // Search as the detour will plan: no sealed breakable walls on the way.
+            // Next link goes through a sealed breakable wall: shoot it open,
+            // at whichever of its triggers is cheapest to get a shot at. The
+            // first in index order may be out of reach: E1L3's wall 233 has
+            // nine charges, three of them in the rooms behind it where bots
+            // spawn. Search as the detour will plan: no sealed breakable walls
+            // on the way.
+            int32_t weapon = -1, trigger = -1, minDist = 0, cost = 0, spot = -1;
             bp->blastSect = wp->linkSect;
-            int32_t spot  = (trigger >= 0) ? Path_BlastSpot(playerNum, trigger, minDist, &cost) : -1;
-            if (trigger >= 0 && spot < 0)
-                spot = Path_BlastSpot(playerNum, trigger, 512, &cost);  // Closer: take some blast damage.
+            if (Path_BreakTrigger(playerNum, wp->linkSect, NULL) >= 0 && BotPath_CostField(playerNum, BOTPATH_MAXEXPAND / 2))
+            {
+                // A safe distance first; then closer, taking some blast damage.
+                for (int32_t close = 0; close < 2 && spot < 0; close++)
+                {
+                    int32_t bestCost = INT32_MAX;
+                    Path_ForEachBreakTrigger(playerNum, wp->linkSect,
+                                             [&](int32_t t, int32_t w)
+                                             {
+                                                 int32_t const md = Path_BlastMinDist(t);
+                                                 int32_t       c  = 0;
+                                                 int32_t const s  = Path_BlastSpot(t, close ? 512 : md, &c);
+                                                 if (s >= 0 && c < bestCost)
+                                                     bestCost = c, spot = s, trigger = t, weapon = w, minDist = md, cost = c;
+                                                 return false;
+                                             });
+                }
+            }
             bp->blastSect = -1;
 
             if (spot >= 0)
@@ -1772,6 +1978,8 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
             }
             else
             {
+                if (bot_debug)
+                    Path_DebugBlastNone(playerNum, wp->linkSect);
                 Path_BlastGiveUp(bp, wp->linkSect);  // Nowhere to shoot from.
                 bp->valid = 0;
             }

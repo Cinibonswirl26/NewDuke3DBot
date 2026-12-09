@@ -165,6 +165,7 @@ typedef struct
     int16_t     *sectUnlockSwitch;  // Per sector: switch that toggles its lock, or -1.
     uint8_t     *sectRemote;        // Per sector: door that ignores Use (has an ACTIVATOR / MASTERSWITCH).
     int16_t     *sectRemoteLotag;   // ...and the lotag of the switches / touchplates that operate it.
+    int16_t           *sectLockLotag;     // Per locked sector: the lotag of its ACTIVATOR(LOCKED); every switch with it works (0: none).
     int16_t     *sectField;         // Per sector: its force-field wall (a remote door with the wall's lotag), or -1.
     uint8_t     *sectSEDoor;        // Per sector: SE31/SE32 floor/ceiling mover that is shut in one of its two states.
     uint8_t     *sectSecretArea;    // Per sector: a secret sector (lotag 32767 at map load) or next to one.
@@ -293,6 +294,9 @@ int16_t BotNav_StretchSE(int16_t sect);
 bool    BotNav_StretchOut(int16_t sect);
 bool    BotNav_StretchMoving(int16_t sect);
 int32_t BotNav_RemoteLotag(int16_t sect);
+// A locked door's activator lotag: every switch with it toggles the lock,
+// access switches too (0: not a locked door).
+int32_t BotNav_LockLotag(int16_t sect);
 int32_t BotNav_KeyCardSprite(uint8_t keyBit);
 
 // Lifts: is sector `sect` a lift, and is it resting at level 0 / 1?

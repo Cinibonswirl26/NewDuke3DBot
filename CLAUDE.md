@@ -112,6 +112,7 @@ python3 -I tools/bottest/mapinfo.py $DUKE3D_GRP E1L1 sect 12 34          # secto
 python3 -I tools/bottest/navquery.py navdump.txt sect 201 | comp 51 | node 123 | split | png 201 out.png  # graph around a spot / how a map falls apart
 python3 -I tools/bottest/navquery.py old.nav diff new.nav   # two builds of one map: sectors that left/joined the main part, link changes
 python3 -I tools/bottest/clipsprites.py $DUKE3D_GRP tools/bottest/logs-s1   # which sprites block bots (STUCKC), by type and worst sprites
+python3 -I tools/bottest/plancut.py tools/bottest/logs-s1 [--maps E1L2,E4L7]   # why plans fail inside one component (PLANCUT lines: the cut links by reason)
 DUMP=1 SEED=1 LOGOUT=/tmp/x JOBS=4 tools/bottest/logsweep.sh 9000 8 && python3 -I tools/bottest/splits.py /tmp/x $DUKE3D_GRP  # census of split regions, all maps
 SPLITS=1 SEED=1 LOGOUT=/tmp/y JOBS=4 tools/bottest/logsweep.sh 30 8 && python3 -I tools/bottest/borders.py /tmp/y  # why regions are cut off (border pairs tested both ways)
 ```
@@ -154,7 +155,11 @@ Things that will bite you:
   weapon, self-damage, deaths and stuck causes. The kill share moves by about 2 points
   between seeds.
 - `bot_debug 1` log lines worth grepping: `STUCK*`, `REPATH`, `STUCK-LOOP`, `PLANFAIL`,
-  `BLAST` (breakable-wall detours), `FAN` (shooting a fan in the way), `AIM`, `BREAKABLE`, `DEATH`, `AVOID` (feelers).
+  `BLAST` (breakable-wall detours), `FAN` (shooting a fan in the way), `AIM`, `BREAKABLE`, `DEATH`, `AVOID` (feelers),
+  `PLANCUT` (after a `PLANFAIL` inside one component: which links A* refused at the edge of what it
+  reached, and why: locked, swing, bridge, break, pad, trap), `BLASTNONE` (a breakable with nowhere to shoot
+  a trigger from: each trigger, nodes in range the bot reaches, and how many see it). `bot_debug 2` adds `USEPROBE` (each
+  switch press: the neartag hits at three heights and whether the activator is still moving).
 - Bots must never end the round: no exit sectors, exit switches or nuke buttons
   (`Path_SafeToUse`).
 - Sweep results are chaotic: any graph change alters the whole match, so "secrets found"
