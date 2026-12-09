@@ -15,6 +15,12 @@ Usage:
                                    sector borders between them and the links
                                    each way (a border with links one way only,
                                    or none, is where a way is missing)
+  navquery.py DUMP path A B [--nolocked]
+                                   fewest links from sector A to sector B, as
+                                   the links that change sector, type or
+                                   flags; --nolocked skips locked and jetpack
+                                   links (what a switch detour may use). If B
+                                   is not reached, the sectors that were
   navquery.py DUMP diff OTHER [N]  what changed from DUMP to OTHER (same map,
                                    two builds): sectors whose nodes left or
                                    joined the main component, and the N
@@ -157,6 +163,51 @@ def node_report(d, i):
         print("   in  " + d.link_str(l, l["frm"]))
 
 
+def path_report(d, a, b, nolocked):
+    """Fewest links from sector A (any node) to sector B, as a sector
+    sequence; with nolocked, without locked or jetpack links (what a switch
+    detour may use). If B is not reached, the sectors that were."""
+    locked = 1 << LINK_FLAGS.index("locked")
+    jet = LINK_TYPES.index("jetpack")
+    prev = {}
+    queue = collections.deque()
+    for i in sorted(d.by_sect.get(a, [])):
+        prev[i] = None
+        queue.append(i)
+    hit = None
+    while queue:
+        v = queue.popleft()
+        if d.nodes[v]["sect"] == b:
+            hit = v
+            break
+        for l in d.out.get(v, []):
+            if nolocked and (l["flags"] & locked or l["type"] == jet):
+                continue
+            if l["to"] not in prev:
+                prev[l["to"]] = (v, l)
+                queue.append(l["to"])
+    label = "sect %d -> sect %d%s" % (a, b, " (no locked or jetpack links)" if nolocked else "")
+    if hit is None:
+        seen = collections.Counter(d.nodes[i]["sect"] for i in prev)
+        print("%s: not reached; %d nodes in %d sectors reached: %s" % (
+            label, len(prev), len(seen), " ".join(str(s) for s in sorted(seen))))
+        return
+    steps = []
+    v = hit
+    while prev[v] is not None:
+        u, l = prev[v]
+        steps.append((u, v, l))
+        v = u
+    steps.reverse()
+    print("%s: %d links" % (label, len(steps)))
+    last = None
+    for u, v, l in steps:
+        su, sv = d.nodes[u]["sect"], d.nodes[v]["sect"]
+        if su != sv or l["type"] != 0 or l["flags"]:
+            print("  node %d sect %d: %s" % (u, su, d.link_str(l, v)))
+        last = v
+
+
 def split_report(d, minsize):
     size = collections.Counter(n["comp"] for n in d.nodes.values())
     big = {c for c, k in size.items() if k >= minsize}
@@ -288,6 +339,8 @@ def main():
             node_report(d, int(i))
     elif cmd == "split":
         split_report(d, int(a[2]) if len(a) > 2 else 200)
+    elif cmd == "path":
+        path_report(d, int(a[2]), int(a[3]), "--nolocked" in a)
     elif cmd == "diff":
         diff_report(d, Dump(a[2]), int(a[3]) if len(a) > 3 else 20)
     elif cmd == "png":
