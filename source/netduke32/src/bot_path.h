@@ -192,6 +192,9 @@ int32_t BotPath_EstimateCost(int playerNum, vec3_t const *goal, int16_t goalSect
 // Valid until the next search of any kind.
 bool    BotPath_CostField(int playerNum, int32_t maxExpand);
 int32_t BotPath_CostToNode(int32_t node);
+// Did the last cost field reach every node it could (not stopped by its
+// budget)? Then a node it did not reach cannot be reached now.
+bool BotPath_CostFieldComplete(void);
 
 // Safety net for any movement not planned by the follower (combat strafing,
 // dodging): cancels velocity that would carry the bot off a deadly ledge or

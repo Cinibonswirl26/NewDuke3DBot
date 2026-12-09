@@ -251,7 +251,8 @@ static void DukeBot_Init(int32_t playerNum)
     bot->rand = 1996 + playerNum + ((numplayers < 2) ? bot_seed * MAXPLAYERS : 0);
 
     bot->goalPos     = g_player[playerNum].ps->pos;
-    bot->patrolUntil = 0;
+    bot->patrolUntil   = 0;
+    bot->confinedUntil = 0;
     // Stagger the phases so bots don't all explore at once.
     bot->exploreUntil = 0;
     bot->phaseUntil   = gameTick + 10 * REALGAMETICSPERSEC + (playerNum * 4 * REALGAMETICSPERSEC) % BOT_COLLECT_TIME;
@@ -497,7 +498,53 @@ static int32_t DukeBot_ChoosePatrol(int snum)
             trapRegion = -1;  // We can fly out: patrol the main area.
     }
 
+    auto consider = [&](int32_t node, bool secret, bool jet, int32_t minDist)
+    {
+        auto const    n = &g_nav.nodes[node];
+        int32_t const d = ldist(pos, &n->pos);
+        if (d < minDist)
+            return;
+        int32_t const seen  = botVisit[snum][n->sect];
+        int32_t const stale = seen ? min(gameTick - seen, 180 * REALGAMETICSPERSEC) : 240 * REALGAMETICSPERSEC;
+        int64_t const score = ((int64_t)stale << (jet ? 13 : secret ? 12 : 10)) / (d / 64 + distWeight);  // Secrets count 4x, flying ones 8x.
+        if (score > bestScore)
+            bestScore = score, best = node;
+    };
+
     int32_t const numSecret = (DukeBot_Exploring(bot) && trapRegion < 0) ? g_nav.numSecretNodes : 0;
+
+    // Shut in for now, though not in a trap: the last plan searched the graph
+    // and found no way to its goal, and everything we can reach fits in one
+    // cost field (E2L6 sector 324, a spawn behind two locked doors whose
+    // switches are outside). Patrol a spread of what we can reach, and the
+    // secrets in it, for half a minute; random spots elsewhere fail to plan
+    // one after another. Once someone opens a way out, the field no longer
+    // fits and we patrol the map again.
+    if (trapRegion < 0 && (botPaths[snum].noWay || gameTick < bot->confinedUntil) && BotPath_CostField(snum, BOTPATH_MAXEXPAND / 2) && BotPath_CostFieldComplete())
+    {
+        if (botPaths[snum].noWay)
+            bot->confinedUntil = gameTick + 30 * REALGAMETICSPERSEC;
+        int32_t reached = 0;
+        for (int32_t i = 0; i < g_nav.numNodes; i++) reached += BotPath_CostToNode(i) >= 0;
+        int32_t const stride = max(reached / 32, 1);
+        int32_t       skip   = seed_krand(&bot->rand) % stride;
+        for (int32_t i = 0; i < g_nav.numNodes; i++)
+        {
+            if (BotPath_CostToNode(i) < 0 || skip-- > 0)
+                continue;
+            skip = stride - 1;
+            consider(i, false, false, 256);
+        }
+        for (int32_t k = 0; k < numSecret; k++)
+        {
+            int32_t const node = g_nav.secretNodes[k];
+            bool const    jet  = g_nav.secretNeedsJet[k];
+            if ((!jet || canFly) && BotPath_CostToNode(node) >= 0)
+                consider(node, true, jet, 256);
+        }
+        return best;
+    }
+
     for (int32_t k = 0; k < 16 + numSecret; k++)
     {
         bool const    secret = (k >= 16);
@@ -508,16 +555,7 @@ static int32_t DukeBot_ChoosePatrol(int snum)
         // Outside a trap, never aim into one (A* would refuse every plan).
         if (node < 0 || (trapRegion < 0 && BotNav_IsTrap(node)))
             continue;
-        auto const    n = &g_nav.nodes[node];
-        int32_t const d = ldist(pos, &n->pos);
-        if (d < ((trapRegion >= 0) ? 256 : 1024))  // A trap region may be small.
-            continue;
-
-        int32_t const seen  = botVisit[snum][n->sect];
-        int32_t const stale = seen ? min(gameTick - seen, 180 * REALGAMETICSPERSEC) : 240 * REALGAMETICSPERSEC;
-        int64_t const score = ((int64_t)stale << (jet ? 13 : secret ? 12 : 10)) / (d / 64 + distWeight);  // Secrets count 4x, flying ones 8x.
-        if (score > bestScore)
-            bestScore = score, best = node;
+        consider(node, secret, jet, (trapRegion >= 0) ? 256 : 1024);  // A trap region may be small.
     }
     return best;
 }

@@ -1154,3 +1154,23 @@ Against the previous commit, 2 seeds:
 - **Pipebomb blasts:** 7 in the two sweeps (E4L11 3, E3L1 2, E3L6 2).
 
 `determinism.sh` gave identical traces and reports on E4L11, E1L1, E2L8 and E3L6.
+
+### Bots shut in behind locked doors patrol what they can reach (2026-12-09)
+
+On E2L6, sector 324 holds a spawn in a region of about 1,535 nodes. Its exits are two locked doors: 319/320 (switch sprite 601 in sector 20) and 215/216 (switch sprite 74 in sector 98). Both switches are outside the region, so the only way in is a drop from sector 111 or a jetpack flight from 205. `DukeBot_ChoosePatrol` picked random spots across the whole map, so a bot spawned there planned, failed, waited a second, and tried again: `PLANCUT` blamed `locked-far` 319/320/215/216 for most of E2L6's failed plans.
+
+- `BotPath_CostFieldComplete()` says whether the last cost field ran out of nodes rather than budget. When it did, a node it did not reach cannot be reached now.
+- When the last plan found no way (`noWay`), the patrol chooser builds a cost field. If the field is complete, the chooser scores a spread of 32 reached nodes, plus the reached secrets while exploring. It keeps doing so for 30 seconds (`confinedUntil`). When someone opens a door, the field no longer fits in its budget and the bot patrols the whole map again.
+
+First measurement: an earlier version had no 30-second hold and no secrets. Against the previous commit on E2L6, 2 seeds, it cut failed goals from 56 to 24 and failed plans from 48/62 to 25/21. Rooms visited came out at 81.3/69.2 % against 82.5/84.0 %. The 69.2 % is the lowest E2L6 has scored since the graph matured; the confined bot behaved the same in both runs, so it looks like chance.
+
+**Not yet done for the committed version.** The 30-second hold and the secrets were not measured. It was committed at the end of a session after a `determinism.sh` run on E2L6 only, without the determinism-reviewer. Next session:
+1. Run the reviewer on this commit.
+2. Run `determinism.sh` on the default maps.
+3. Run E2L6 on seeds 1-4 against bf98a19 (the scratchpad worktree `wt48` was meant to hold that build), then a 2-seed sweep of all maps against the osN sweep.
+4. If rooms visited really falls, drop the hold.
+
+Next targets after that:
+- **Time stuck.** It has not moved: 8.9 s per bot-minute, while stuck events fell from 3.59 to 1.22 since 2026-12-08, so the stucks that remain last longer.
+- **The other locked regions:** E4L4 142/148, E4L3 166/150/20, E1L4 32/44/540 (locked-spent), E1L3 (374 break-notrigger, 217/218, 233).
+- **Open questions for the user:** whether E4L7's river (217) can be climbed out of onto 216; whether E1L5's pit 227 has an exit besides remote door 360; whether the starting rooms E2L1 4/18, E1L3 310/378 and E1L4 64 have a real exit.

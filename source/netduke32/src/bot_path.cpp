@@ -179,6 +179,7 @@ typedef struct
 } HeapItem_t;
 
 static uint32_t    costFieldClosed;
+static bool        costFieldComplete;  // ...and it ran out of nodes, not of budget.
 static bool        astarBudgetHit;  // The last AStar_Search stopped at its budget, not for want of links.
 static int32_t    *astarG;
 static int32_t    *astarParent;      // Parent node.
@@ -1546,7 +1547,8 @@ int32_t BotPath_EstimateCost(int playerNum, vec3_t const *goal, int16_t goalSect
 
 bool BotPath_CostField(int playerNum, int32_t maxExpand)
 {
-    costFieldClosed = 0;
+    costFieldClosed   = 0;
+    costFieldComplete = false;
     if (!g_nav.built)
         return false;
 
@@ -1618,8 +1620,14 @@ bool BotPath_CostField(int playerNum, int32_t maxExpand)
                                        });
     }
 
-    costFieldClosed = closedStamp;
+    costFieldClosed   = closedStamp;
+    costFieldComplete = heapLen == 0;
     return true;
+}
+
+bool BotPath_CostFieldComplete(void)
+{
+    return costFieldClosed && costFieldComplete;
 }
 
 int32_t BotPath_CostToNode(int32_t node)
