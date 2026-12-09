@@ -84,7 +84,7 @@ class Dump:
         return "%s%s -> node %d sect %s comp %s z %s cost %d%s" % (
             LINK_TYPES[l["type"]] if l["type"] < len(LINK_TYPES) else l["type"],
             "" if not l["flags"] else "[" + flags(l["flags"], LINK_FLAGS) + "]", other, n.get("sect"), n.get("comp"), n.get("z"), l["cost"],
-            " (blocked while swing door %d is open)" % l["swing"] if l["swing"] >= 0 else "")
+            " (blocked while swing door or bridge %d is moved)" % l["swing"] if l["swing"] >= 0 else "")
 
 
 def sect_report(d, s):

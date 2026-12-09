@@ -256,6 +256,10 @@ static bool Path_DoorOpening(int16_t sect)
         return BotNav_SwingMoving(sect);  // Turning either way: Use does nothing until it stops.
     if (BotNav_SlideSE(sect) >= 0)
         return (sector[sect].lotag & 0x8000) && BotNav_SlideMoving(sect);
+    if (BotNav_StarDoorMoving(sect))
+        return true;  // Use now would turn the panels back.
+    if (BotNav_IsFlatStretch(sect) && BotNav_StretchSE(sect) >= 0)
+        return (sector[sect].lotag & 0x8000) && BotNav_StretchMoving(sect);
     bool const moving = GetAnimationGoal(sect, SECTANIM_CEILING) != -1 || GetAnimationGoal(sect, SECTANIM_FLOOR) != -1;
     return (sector[sect].lotag & 0x8000) && moving;
 }
@@ -266,6 +270,11 @@ static inline bool Path_SectorLockedShut(int16_t sect)
 {
     if ((unsigned)sect >= (unsigned)numsectors)
         return false;
+    // A turning bridge out of its place (or on its way out): its switch
+    // turns it back (SE extra 3).
+    int16_t const bridge = BotNav_BridgeSE(sect);
+    if (bridge >= 0)
+        return !BotNav_BridgeAtRest(sect) && sprite[bridge].extra != 3;
     int16_t const field = BotNav_FieldWall(sect);
     if (field >= 0)
         return (wall[field].cstat & CSTAT_WALL_BLOCK) != 0;
@@ -274,6 +283,15 @@ static inline bool Path_SectorLockedShut(int16_t sect)
     bool const    heightDoor = (lotag == ST_20_CEILING_DOOR || lotag == ST_21_FLOOR_DOOR || lotag == ST_22_SPLITTING_DOOR || lotag == ST_29_TEETH_DOOR)
                           || BotNav_IsSEDoor(sect);
     bool const    shut       = (sector[sect].floorz - sector[sect].ceilingz) < (44 << 8);
+
+    // Star doors keep their heights: shut while their panels meet (an ST26
+    // also splits its heights).
+    if (BotNav_IsStarDoor(sect))
+    {
+        if (!locked && !BotNav_IsRemoteDoor(sect))
+            return false;
+        return BotNav_StarDoorShut(sect) || (lotag == ST_26_SPLITTING_ST_DOOR && shut && !Path_DoorOpening(sect));
+    }
 
     // Swing and sliding doors keep their heights: open is bit 0x8000.
     bool const stateDoor = Path_IsSwingDoor(sect) || BotNav_SlideSE(sect) >= 0;
@@ -290,12 +308,47 @@ static inline bool Path_StillLocked(NavLink_t const *l)
     return (l->flags & NLF_LOCKED) && Path_SectorLockedShut(l->sect);
 }
 
+// A touchplate with a hitag counts down its uses; at none it never fires
+// again (t_data[5]).
+static inline bool Path_SwitchSpent(NavSwitch_t const *sw)
+{
+    return sw->touch && (unsigned)sw->spriteNum < MAXSPRITES && actor[sw->spriteNum].t_data[5] == 1;
+}
+
+// Is there a switch that opens sect, other than a spent touchplate? (E1L4's
+// water sector 540 rises once, at a touchplate with hitag 1.)
+static bool Path_HasLiveSwitch(int16_t sect)
+{
+    int32_t const known = BotNav_UnlockSwitch(sect);
+    if (known >= 0 && !Path_SwitchSpent(&g_nav.switches[known]))
+        return true;
+    int32_t const lotag = BotNav_RemoteLotag(sect);
+    if (!lotag)
+        return false;
+    for (int32_t i = 0; i < g_nav.numSwitches; i++)
+    {
+        auto const sw = &g_nav.switches[i];
+        if (sw->lotag == lotag && !sw->keyBit && sw->standNode >= 0 && !Path_SwitchSpent(sw))
+            return true;
+    }
+    return false;
+}
+
+// A turning bridge out of its place that a switch we can press turns back.
+static bool Path_BridgeSwitchable(int16_t sect)
+{
+    return BotNav_BridgeSE(sect) >= 0 && Path_SectorLockedShut(sect) && Path_HasLiveSwitch(sect);
+}
+
 // Extra planning cost for a link that needs a switch first. Remote doors'
 // switches are usually right next to them.
 static inline int32_t Path_LockedPenalty(NavLink_t const *l)
 {
     if ((l->flags & NLF_BREAK) && BotNav_BreakShut(l->sect))
         return BOTPATH_LOCKED_PENALTY / 2;  // Detour to shoot it open.
+    int16_t const swing = BotNav_LinkSwing((int32_t)(l - g_nav.links));
+    if (swing >= 0 && BotNav_BridgeSE(swing) >= 0 && BotNav_SwingInWay(swing))
+        return BOTPATH_LOCKED_PENALTY / 4;  // A bridge to turn back at its switch first.
     if (!Path_StillLocked(l))
         return 0;
     return BotNav_IsRemoteDoor(l->sect) ? BOTPATH_LOCKED_PENALTY / 4 : BOTPATH_LOCKED_PENALTY;
@@ -613,11 +666,14 @@ static bool Path_LinkUsable(NavLink_t const *l, int32_t from)
     if (l->type == NL_JETPACK)
         return astarFuel >= l->damage + NAV_JETPACK_RESERVE;
 
-    // An open (or turning) swing-door panel stands across it.
+    // An open (or turning) swing-door panel or a turned-out bridge stands
+    // across it. A bridge that its switch turns back is like a locked door:
+    // not on the way to a switch, nor where this bot gave up on it.
     if (g_nav.linkSwing)
     {
         int16_t const panel = g_nav.linkSwing[l - g_nav.links];
-        if (panel >= 0 && BotNav_SwingInWay(panel))
+        if (panel >= 0 && BotNav_SwingInWay(panel)
+            && (!Path_BridgeSwitchable(panel) || (astarBot && (astarBot->detourSwitch >= 0 || (astarBot->giveUpSect == panel && gameTick < astarBot->giveUpUntil)))))
             return false;
     }
 
@@ -629,6 +685,8 @@ static bool Path_LinkUsable(NavLink_t const *l, int32_t from)
     {
         if (astarBot && (astarBot->detourSwitch >= 0 || (astarBot->giveUpSect == l->sect && gameTick < astarBot->giveUpUntil)))
             return false;
+        if (!Path_HasLiveSwitch(l->sect))
+            return false;  // Only spent touchplates opened it: it stays shut.
         return BotNav_LockedLinkOk((int32_t)(l - g_nav.links));
     }
     return true;
@@ -1338,6 +1396,12 @@ static bool Path_DoorClosed(int16_t sect)
     // A sliding door's panel is in the way until it has slid all the way.
     if (BotNav_SlideSE(sect) >= 0)
         return !(sector[sect].lotag & 0x8000) || BotNav_SlideMoving(sect);
+    // A star door's panels meet in the middle while it is shut.
+    if (BotNav_StarDoorShut(sect) || BotNav_StarDoorMoving(sect))
+        return true;
+    // A flat stretch wall is in the way until it has pulled all the way back.
+    if (BotNav_IsFlatStretch(sect) && BotNav_StretchSE(sect) >= 0)
+        return !BotNav_StretchOut(sect);
     return (sector[sect].floorz - sector[sect].ceilingz) < (44 << 8);
 }
 
@@ -1462,23 +1526,26 @@ void BotPath_MoveTo(int playerNum, vec3_t const *goal, int16_t goalSect, BotMove
 // reach (switches in index order, so ties break the same on every peer).
 static int32_t Path_PickUnlockSwitch(int playerNum, int16_t sect)
 {
-    int32_t const fallback = BotNav_UnlockSwitch(sect);
+    int32_t       fallback = BotNav_UnlockSwitch(sect);
     int32_t const lotag    = BotNav_RemoteLotag(sect);
+    if (fallback >= 0 && Path_SwitchSpent(&g_nav.switches[fallback]))
+        fallback = -1;
     if (!lotag)
         return fallback;
 
-    int32_t candidates = 0;
+    int32_t candidates = 0, only = -1;
     for (int32_t i = 0; i < g_nav.numSwitches; i++)
-        candidates += (g_nav.switches[i].lotag == lotag && !g_nav.switches[i].keyBit && g_nav.switches[i].standNode >= 0);
+        if (g_nav.switches[i].lotag == lotag && !g_nav.switches[i].keyBit && g_nav.switches[i].standNode >= 0 && !Path_SwitchSpent(&g_nav.switches[i]))
+            candidates++, only = i;
     if (candidates < 2)
-        return fallback;
+        return (fallback >= 0 || candidates == 0) ? fallback : only;
 
     // Bounded: at most 3 short searches (think-time budget).
     int32_t best = -1, bestCost = INT32_MAX, tried = 0;
     for (int32_t i = 0; i < g_nav.numSwitches && tried < 3; i++)
     {
         auto const sw = &g_nav.switches[i];
-        if (sw->lotag != lotag || sw->keyBit || sw->standNode < 0)
+        if (sw->lotag != lotag || sw->keyBit || sw->standNode < 0 || Path_SwitchSpent(sw))
             continue;
         tried++;
         auto const    n    = &g_nav.nodes[sw->standNode];
@@ -1639,27 +1706,39 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
     // Next link locked? Start a switch detour.
     if (bp->valid && bp->cur < bp->len && bp->detourSwitch < 0)
     {
-        auto const wp = &bp->wp[bp->cur];
+        auto const wp       = &bp->wp[bp->cur];
+        int16_t    lockSect = -1;
         if ((wp->linkFlags & NLF_LOCKED) && Path_SectorLockedShut(wp->linkSect))
+            lockSect = wp->linkSect;
+        else if (bp->cur >= 1)
         {
-            if (bp->detourRepeatSect == wp->linkSect && bp->detourRepeats >= 3)
+            // A turned-out bridge stands across it: turn it back first.
+            int16_t const bridge = BotNav_LinkSwing(Path_FindLink(bp->wp[bp->cur - 1].node, wp->node));
+            if (bridge >= 0 && Path_BridgeSwitchable(bridge))
+                lockSect = bridge;
+        }
+        if (lockSect >= 0)
+        {
+            if (bp->detourRepeatSect == lockSect && bp->detourRepeats >= 3)
             {
-                bp->giveUpSect    = wp->linkSect;
+                bp->giveUpSect    = lockSect;
                 bp->giveUpUntil   = gameTick + 60 * REALGAMETICSPERSEC;
                 bp->detourRepeats = 0;
             }
-            bool const gaveUp = bp->giveUpSect == wp->linkSect && gameTick < bp->giveUpUntil;
+            bool const gaveUp = bp->giveUpSect == lockSect && gameTick < bp->giveUpUntil;
             if (gaveUp)
                 bp->valid = 0;  // Plan around it (A* skips it while it is shut).
-            int32_t const sw = (!gaveUp && bp->detourUntil < gameTick - 10 * REALGAMETICSPERSEC) ? Path_PickUnlockSwitch(playerNum, wp->linkSect) : -1;
-            if (sw >= 0)
+            int32_t const sw = (!gaveUp && bp->detourUntil < gameTick - 10 * REALGAMETICSPERSEC) ? Path_PickUnlockSwitch(playerNum, lockSect) : -1;
+            if (!Path_HasLiveSwitch(lockSect))
+                bp->valid = 0;  // Nothing opens it any more: plan around it.
+            else if (sw >= 0)
             {
                 bp->detourSwitch = sw;
-                bp->detourSect   = wp->linkSect;
+                bp->detourSect   = lockSect;
                 bp->detourUntil  = gameTick + 30 * REALGAMETICSPERSEC;
                 bp->valid        = 0;
                 if (bot_debug)
-                    OSD_Printf("bot %d: sector %d is locked, going to switch %d (lotag %d, key %d)\n", playerNum, wp->linkSect, sw, g_nav.switches[sw].lotag,
+                    OSD_Printf("bot %d: sector %d is locked, going to switch %d (lotag %d, key %d)\n", playerNum, lockSect, sw, g_nav.switches[sw].lotag,
                                g_nav.switches[sw].keyBit);
             }
         }
@@ -1731,7 +1810,7 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
         for (int32_t k = max(bp->cur, 1); k < min(bp->cur + 2, bp->len); k++)
         {
             int16_t const panel = BotNav_LinkSwing(Path_FindLink(bp->wp[k - 1].node, bp->wp[k].node));
-            if (panel >= 0 && BotNav_SwingInWay(panel))
+            if (panel >= 0 && BotNav_SwingInWay(panel) && !Path_BridgeSwitchable(panel))
             {
                 bp->valid = 0;
                 break;
@@ -2355,8 +2434,9 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
         if (tagSect >= 0)
         {
             int32_t const lotag = sector[tagSect].lotag & 0x3fff;
-            usable              = (lotag >= ST_9_SLIDING_ST_DOOR && lotag <= ST_31_TWO_WAY_TRAIN) && !(sector[tagSect].lotag & 16384)
-                     && !Path_DoorOpening(tagSect) && (!(sector[tagSect].lotag & 0x8000) || gameTick - bp->progressTick > 2 * REALGAMETICSPERSEC)
+            usable              = (lotag >= ST_9_SLIDING_ST_DOOR && lotag <= ST_31_TWO_WAY_TRAIN) && !(sector[tagSect].lotag & 16384) && !Path_DoorOpening(tagSect)
+                     && (!(sector[tagSect].lotag & 0x8000) || gameTick - bp->progressTick > 2 * REALGAMETICSPERSEC)
+                     && (!BotNav_IsStarDoor(tagSect) || BotNav_StarDoorShut(tagSect))  // An open one would shut.
                      && Path_ClaimDoorUse(tagSect);
         }
 

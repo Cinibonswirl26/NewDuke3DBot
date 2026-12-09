@@ -177,7 +177,7 @@ typedef struct
     uint8_t     *secretNeedsJet;    // Per secret target: only reachable by flying (jetpack links).
     uint8_t     *nodeTrap;          // Per node: cannot get back to the main component without flying.
     uint8_t     *linkLockFar;       // Bitmap per link: locked, and no switch that opens it is reachable from its start.
-    int16_t           *linkSwing;         // Per link: the swing-door panel sector that stands across it when open (-1: none); NULL without swing doors.
+    int16_t           *linkSwing;         // Per link: the swing-door panel or ST30 bridge sector that stands across it when moved (-1: none); NULL without either.
     int32_t     *trapRegion;        // Per trap node: its region (strongly connected over walkable links), else -1.
     int32_t     *trapRegionSize;    // Per trap region: its node count...
     int32_t     *trapExitFuel;      // ...and the fuel of its cheapest jetpack flight out (INT32_MAX: none).
@@ -268,14 +268,30 @@ bool BotNav_SEDoorMoving(int16_t sect);
 int16_t BotNav_SwingSE(int16_t sect);
 bool    BotNav_SwingPartner(int32_t i, int16_t se);
 bool    BotNav_SwingMoving(int16_t sect);
-// Is panel sector sect open or turning, and which panel (if any) stands
-// across link `link` when open (-1: none)?
+// Turning bridges (ST30): the sector's SE0 (-1: none), and whether the
+// bridge is where it was at map load (turned back and down).
+int16_t BotNav_BridgeSE(int16_t sect);
+bool    BotNav_BridgeAtRest(int16_t sect);
+// Is panel sector sect open or turning (or bridge sect out of its place),
+// and which panel or bridge (if any) stands across link `link` when moved
+// (-1: none)?
 bool    BotNav_SwingInWay(int16_t sect);
 int16_t BotNav_LinkSwing(int32_t link);
 // Sliding doors (ST25): the door's SE15 sprite (-1: none, so not a door),
 // and whether it is sliding either way.
 int16_t BotNav_SlideSE(int16_t sect);
 bool    BotNav_SlideMoving(int16_t sect);
+// Star doors (ST9, ST26): shut while a middle point sits on the centre of
+// the sector's points; moving while any of their walls is animating.
+bool BotNav_IsStarDoor(int16_t sect);
+bool BotNav_StarDoorShut(int16_t sect);
+bool BotNav_StarDoorMoving(int16_t sect);
+// Flat ST27 sectors (walls) whose SE20 pulls them back to open a passage
+// beside them: out (open) once the SE20 has run all the way and stopped.
+bool    BotNav_IsFlatStretch(int16_t sect);
+int16_t BotNav_StretchSE(int16_t sect);
+bool    BotNav_StretchOut(int16_t sect);
+bool    BotNav_StretchMoving(int16_t sect);
 int32_t BotNav_RemoteLotag(int16_t sect);
 int32_t BotNav_KeyCardSprite(uint8_t keyBit);
 

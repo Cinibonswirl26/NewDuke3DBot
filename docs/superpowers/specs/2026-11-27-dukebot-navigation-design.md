@@ -917,3 +917,53 @@ Failed goals fell most on E4L8 (−127), E3L6 (−63) and E2L6 (−46). E1L3 ros
 **Still open.** The track where a train stood at build time has no nodes, so a bot there starts its plans from up to 4,096 units away; sampling the track with the train moved away would fix it. E3L2 40/41 is one link through two doors, and only the first is recorded.
 
 Determinism: `determinism.sh` identical on E1L1, E2L4, E4L2, E2L5, E2L7, E3L6 and E2L6 (seed 1, 4,000 ticks, 8 bots).
+
+### Star doors, stretch walls and turning bridges (2026-12-09)
+
+Three kinds of moving sector keep their heights as they move. The floor-to-ceiling test always said open, and the graph knew only where they stood at map load.
+
+**Fixed.**
+- **Star doors (ST9; ST26 is ST22 heights with ST9 walls).** Use moves the panels' middle points away from the centre of the sector's points by animating wall x or y (`SECTANIM_WALLX/Y`, no dragpoint). Use while they move reverses them. The middle points are those whose x or y equals the centre (the integer average of the points). A door is shut while a middle point sits on the centre (`BotNav_StarDoorShut`), and moving while any of its walls is animating (`BotNav_StarDoorMoving`). The build opens them like the other wall-moving doors (`Nav_OpenWallDoors`). Links through them are tested with the panels open, and tagged with the door when they fail with it shut. E2L4's region around sector 285 (3,800 nodes) was cut off behind star doors and now joins the main part.
+- **Flat stretch walls (ST27 with no headroom, and an SE20).** These are walls that pull back to open a passage in the sector beside them: E1L2's 81 and 82 close the gap through sector 155. The build stretches them out when that makes them smaller, samples the sectors beside them afterwards so the gap gets nodes, and tags links through the gap with the wall. Some passages open only when two walls pull back together (81 and 82). Such a passage is tagged when no single wall blocks it but all of them together do; the test puts the walls back in the reverse order it moved them, so a point two walls share ends where it started. These walls hold activators (lotag 267), so they are remote doors now: links through them are locked, and bots detour to the switch. E1L2's region 64 (7,633 nodes, 3 spawns) was a trap behind them.
+- **Turning bridges (ST30).** An ST30 sector's SE0 turns the sector about the SE's spot (its pivot, when the SE's angle is 512). When the bridge's activator fires, it also moves the floor to the SE's z, and back the next time it fires (`actors.cpp`). With the default sector extra of 256 it turns 90° in 64 ticks. E2L4's 224 is a 1,408 by 128 strip lying in sector 223, 4 units up. Out, it stands across 223, 55 units high and 5 units under the ceiling, leaving 64-unit gaps at its ends. Its one-shot touchplate in sector 332 sends it out early in a match, and it stays out until someone pulls switch 67 or 562. Once the star doors joined the region behind it, bots walked into it. In the star-door build's two seeds, STUCK, STUCK-LOOP and REPATH lines in sector 223 numbered 723 and 544; with this change, 1 and 0.
+
+  The build now moves each group of bridges that turns together (one activator lotag, else one pivot) to where the game leaves it, and tags in `linkSwing` the links this blocks (`Nav_MarkBridgeSweeps`):
+  - links with an end on a bridge;
+  - walk and crouch links near it that pass at rest and fail out;
+  - other links near it that cross where it stands when out.
+
+  13 maps have turning bridges; E3L2's 14 turn as one group and block 18,606 links when out. A* skips these links while the bridge is out of place (`BotNav_BridgeAtRest`: turned back and down), unless a switch that brings it back is known (`Nav_IndexPuzzles`). Then they count as locked, and a bot whose next link is one goes to the switch first, as for a remote door.
+- **Spent touchplates.** A touchplate with a hitag counts down its uses, and is dead when none are left (`t_data[5]`). The switch detour no longer picks a dead one. Dropping dead touchplates from the detour alone made things worse: E1L4's door 540 is opened only by a one-shot touchplate. Once that touchplate was spent, A* still planned through the door's locked links, and with no switch to detour to, bots stood at the door: 34 door STUCK events in two seeds. A locked link whose switches are all spent is now unusable (`Path_HasLiveSwitch`), and the door STUCK events there are 0.
+
+**Results, 2 seeds, all 41 maps, against the sliding-door commit:**
+
+| | Before | After |
+|---|---|---|
+| Stuck events per bot-minute | 1.82 | 1.79 |
+| Stuck seconds per bot-minute | 10.38 | 10.14 |
+| Repaths per bot-minute | 2.84 | 2.80 |
+| Stranded seconds per bot-minute | 5.14 | 3.28 |
+| Feeler avoids per bot-minute | 2.98 | 2.75 |
+| Rooms visited | 76.9% | 76.5% |
+| Items picked | 11,520 | 11,608 |
+| Item reach | 79.0% | 79.7% |
+| Secrets reachable | 134 | 137 |
+| Secret pickups | 1,022 | 1,048 |
+| Fall deaths | 28 | 22 |
+| Failed goals | 1,092 | 1,187 |
+| Self-damage per bot-minute | 8.08 | 7.98 |
+| Kills per bot-minute | 4.46 | 4.52 |
+
+Stranded time fell on E1L2 (−33.5 s per bot-minute), E2L4 (−26.5) and E4L11 (−12.5). Failed plans within one component rose from 772 to 926, most on these maps:
+- E4L8 (+104). Breakables and the sectors beside flat stretch walls are now sampled late, which renumbers the nodes and changes the whole match; the graph totals are identical.
+- E1L2 (+68); its worst spots are listed under Still open.
+- E1L3 (+62) and E4L7 (+44).
+
+They fell on E2L5 (−48) and E3L5 (−39).
+
+**Still open.**
+- E2L4 node 23052 (sector 300) lies inside the clip box of a PODFEM sprite. The build test passed its links, but bots loop there.
+- On E1L2, jump links from sector 30 land inside sector 32, a ceiling door that shuts by itself (SE10).
+- On E1L2, plans fail within one component from sector 183 to 158, from 89 to 218, and from 155 (the gap between the stretch walls) to 187.
+
+Determinism: `determinism.sh` identical on E1L1, E2L4, E4L2, E1L2, E2L3, E4L11 and E3L11 (seed 1, 4,000 ticks, 8 bots), with the final binary. Its nav dumps match the swept binary on 40 maps. On E4L11, 4 links beside the remote sliding doors 228 and 229, which share wall points, are now locked: the shut test puts shared points back in the right order.

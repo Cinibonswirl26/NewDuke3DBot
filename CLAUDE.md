@@ -174,6 +174,15 @@ Things that will bite you:
 - Sliding doors (ST25 + SE15) keep their heights too: open is lotag bit 0x8000, moving is
   the SE15's T5 (`BotNav_SlideMoving`). An ST25 sector without an SE15 is the doorway the
   panel slides out of; Use on it does nothing.
+- Star doors (ST9, ST26) keep their heights too: Use moves the panels' middle points off the
+  centre of the sector's points by animating wall x/y. Shut means a middle point sits on the
+  centre (`BotNav_StarDoorShut`); moving means one of its walls is animating.
+- A flat ST27 sector (no headroom) with an SE20 is a wall that pulls back to open a gap in the
+  sector beside it (E1L2 81/82); with an activator it is a remote door.
+- ST30 bridges turn (90° by default) about their pivot and move their floor to the SE0's z
+  when their activator fires. The graph is built at rest; links the bridge blocks when out are
+  in `g_nav.linkSwing` with the swing panels, and a bot goes to the bridge's switch to turn it
+  back (`BotNav_BridgeAtRest`). Touchplates with a hitag fire that many times, then never.
 - Use probes straight ahead (P_CheckSectors), so a bot must face a door or switch to press
   it: the path code sets `faceUse`, which beats combat aim.
 - Windows headers define `near` and `far` as macros: don't use them as names (the Windows
