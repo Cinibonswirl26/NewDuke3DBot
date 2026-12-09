@@ -1337,6 +1337,27 @@ A bot waiting at those switches with an enemy in sight counted as fighting, so f
 
 `determinism.sh` identical on E1L1, E2L4, E4L2, E3L6, E1L3 and E3L2; the determinism-reviewer found no hazards.
 
+### Walks back into a crawl space (2026-12-09)
+
+`Nav_TryPair` copies a flat walk from A to B back as a walk from B to A without testing it. That is wrong where B is a crawl space and A is not: walking out of one passes, walking in fails, and a crouch is what gets in. E4L3's sector 157 is 28 units high, beside sector 158; the walk out was copied back in, and bots walked upright into its mouth until the stuck check gave up. A walk between a crawl node and a standing node is now never copied: the way in is tested on its own and becomes a crouch link.
+
+All 41 maps, 2 seeds, against 043b258:
+
+| metric | before | after |
+|---|---|---|
+| stuck s /bot-min | 5.04 | 4.91 |
+| of which noplan | 0.78 | 0.70 |
+| of which path | 2.36 | 2.31 |
+| stuck events /bot-min | 1.14 | 1.12 |
+| repaths /bot-min | 2.43 | 2.21 |
+| stranded s /bot-min | 2.02 | 2.02 |
+| items picked | 13,220 | 13,352 |
+| failed plans (same / other component) | 180 / 70 | 172 / 62 |
+
+STUCK lines in sectors 157 and 158: E4L3 74 → 7, all maps 122 → 46. The main component lost a few nodes on three maps that only the untested walks had joined (E1L4 −10, E4L9 −7, E2L3 −1). E1L3's stranded time rose by 1.8 s/bot-min with its graph unchanged (bots that fall into its traps vary by match); its failed plans within one component fell from 10 to 0.
+
+`determinism.sh` identical on E1L1, E2L4, E4L2, E4L3 and E1L4; the determinism-reviewer found no hazards.
+
 ### The browser build: watch the bots or play them (2026-12-09)
 
 The game and the bots build to WebAssembly with Emscripten (`tools/web/build.sh`), and `platform/web/index.html` is a page that runs them. It is published as a private artifact, "Bot Arena". The page carries no game data. The player picks the shareware's `emulator.zip` (archive.org item `3dduke13SW`, unzipped in the browser) or a full `DUKE3D.GRP`, which also opens episodes 2-4. The page keeps the file in IndexedDB. The artifact viewer's security policy (`connect-src 'self'`) stops a page fetching from other sites, and archive.org sends no CORS headers, so the page cannot download the shareware itself.

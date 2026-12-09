@@ -2377,8 +2377,12 @@ static void Nav_TryPair(int32_t ai, int32_t bi)
     NavLink_t    *ab = Nav_TryLink(ai, bi, &info);
 
     // Not an upright link into a crawl space: out of one is a different test.
+    // Nor a walk out of a crawl space: walking in can fail where walking out
+    // passed, and a crouch is what gets in (E4L3 157, 28 units high, from 158:
+    // the walk out was copied back in, and bots walked upright into its mouth
+    // until the stuck check gave up).
     if (ab && !navLastStoop && (ab->type == NL_WALK || ab->type == NL_SWIM) && info.maxDrop < (16 << 8) && klabs(a->pos.z - b->pos.z) < (16 << 8)
-        && ((a->flags ^ b->flags) & (NNF_WATER | NNF_UNDERWATER)) == 0)
+        && ((a->flags ^ b->flags) & (NNF_WATER | NNF_UNDERWATER | NNF_CROUCH)) == 0)
     {
         NavLink_t const copy = *ab;
         // Doors rank by where a link starts (Nav_DoorRank), so the way back
