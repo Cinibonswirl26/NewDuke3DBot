@@ -6,6 +6,8 @@ Usage:
   mapinfo.py GRP MAP se              every sector effector (SE) with its sector
   mapinfo.py GRP all-se              SE type counts per map, for every map in the GRP
   mapinfo.py GRP MAP remote-doors    door sectors holding an ACTIVATOR or MASTERSWITCH
+  mapinfo.py GRP MAP lotag N [N...]  every sprite and wall with that lotag (switches, triggers,
+                                     activators), and sectors with it as their hitag (SE channels)
 
 MAP is a name like E1L1. The GRP is read only; nothing is written.
 """
@@ -104,6 +106,18 @@ def main():
             if sp["picnum"] == 1:
                 sec = sectors[sp["sectnum"]]
                 print("spr %d sect %d (lotag %d) %s at %d %d" % (sp["i"], sp["sectnum"], sec["lotag"], sprite_desc(sp), sp["x"], sp["y"]))
+    elif cmd == "lotag":
+        want = set(map(int, sys.argv[4:]))
+        for sp in sprites:
+            if sp["lotag"] in want:
+                print("spr %d sect %d %s pic %d at %d %d" % (sp["i"], sp["sectnum"], sprite_desc(sp), sp["picnum"], sp["x"], sp["y"]))
+        for n, s in enumerate(sectors):
+            for w in range(s["wallptr"], s["wallptr"] + s["wallnum"]):
+                if walls[w]["lotag"] in want:
+                    print("wall %d sect %d lo %d hi %d pic %d at %d %d next %d" % (
+                        w, n, walls[w]["lotag"], walls[w]["hitag"], walls[w]["picnum"], walls[w]["x"], walls[w]["y"], walls[w]["nextsector"]))
+            if s["hitag"] in want:
+                print("sect %d lotag %d hitag %d" % (n, s["lotag"], s["hitag"]))
     elif cmd == "remote-doors":
         for n, s in enumerate(sectors):
             lt = s["lotag"] & 0x3fff

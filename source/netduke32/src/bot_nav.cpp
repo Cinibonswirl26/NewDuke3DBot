@@ -74,6 +74,93 @@ bool BotNav_SEDoorMoving(int16_t sect)
     return false;
 }
 
+bool BotNav_IsOneShot(int16_t sect)
+{
+    return g_nav.sectOneShot && (unsigned)sect < (unsigned)numsectors && g_nav.sectOneShot[sect];
+}
+
+// A link records one door, so when it touches several, keep the one most
+// likely to be shut when a bot takes the link. Rank 1: the door the link
+// starts in; a bot taking the link stands in it, and the link that took it
+// there checked it (E3L1: links in SE door 70 run along shut remote door 68).
+// Rank 2: a one-shot room, open for good once it has arrived (E1L2: links in
+// room 85 run along shut remote door 176). Rank 3: any other door the link
+// enters, passes or brushes. Rank 0: none.
+static int32_t Nav_DoorRank(int32_t door, NavNode_t const *a)
+{
+    if (door < 0)
+        return 0;
+    if (door == a->sect)
+        return 1;
+    return BotNav_IsOneShot(door) ? 2 : 3;
+}
+
+static int32_t Nav_PickDoor(int32_t const *cand, int32_t num, NavNode_t const *a)
+{
+    int32_t best = -1;
+    for (int32_t i = 0; i < num; i++)
+        if (Nav_DoorRank(cand[i], a) > Nav_DoorRank(best, a))
+            best = cand[i];
+    return best;
+}
+
+// Arrived: movers stopped, each surface within its mover's stopping distance
+// of the final height (SE31/SE32 stop within twice their speed of it without
+// snapping there).
+bool BotNav_OneShotDone(int16_t sect)
+{
+    if (!BotNav_IsOneShot(sect) || BotNav_OneShotMoving(sect))
+        return false;
+    int32_t tolF = 1 << 8, tolC = 1 << 8;
+    for (int32_t i = headspritesect[sect]; i >= 0; i = nextspritesect[i])
+        if (sprite[i].statnum == STAT_EFFECTOR && sprite[i].lotag == SE_31_FLOOR_RISE_FALL)
+            tolF = max<int32_t>(tolF, sprite[i].yvel * 2);
+        else if (sprite[i].statnum == STAT_EFFECTOR && sprite[i].lotag == SE_32_CEILING_RISE_FALL)
+            tolC = max<int32_t>(tolC, sprite[i].yvel * 2);
+    return klabs(sector[sect].floorz - g_nav.sectOneShotZ[sect * 2]) <= tolF && klabs(sector[sect].ceilingz - g_nav.sectOneShotZ[sect * 2 + 1]) <= tolC;
+}
+
+bool BotNav_OneShotMoving(int16_t sect)
+{
+    if (!BotNav_IsOneShot(sect))
+        return false;
+    for (int32_t i = headspritesect[sect]; i >= 0; i = nextspritesect[i])
+    {
+        if (sprite[i].statnum == STAT_EFFECTOR && (sprite[i].lotag == SE_31_FLOOR_RISE_FALL || sprite[i].lotag == SE_32_CEILING_RISE_FALL)
+            && actor[i].t_data[0] == 1)
+            return true;
+        if (sprite[i].picnum == MASTERSWITCH && sprite[i].statnum != MAXSTATUS && sprite[i].yvel == 1)
+            return true;  // Fired, counting down its hitag.
+    }
+    return false;
+}
+
+// The two states of a sector's SE31 (floor) / SE32 (ceiling) movers: as they
+// stand now (where spawning put them), and each at its other height (sprite z
+// or the map's, t_data[1]). One activation runs every mover of the sector, so
+// these are the only two; the floor and ceiling can move apart (a door) or the
+// same way (E2L2's room 138 drops whole). False if the sector has none.
+static bool Nav_MoverStates(int16_t s, int32_t *curF, int32_t *curC, int32_t *togF, int32_t *togC)
+{
+    *curF = *togF = sector[s].floorz;
+    *curC = *togC = sector[s].ceilingz;
+    bool movers   = false;
+    for (int32_t i = headspritesect[s]; i >= 0; i = nextspritesect[i])
+    {
+        if (sprite[i].statnum != STAT_EFFECTOR || (sprite[i].lotag != SE_31_FLOOR_RISE_FALL && sprite[i].lotag != SE_32_CEILING_RISE_FALL))
+            continue;
+        bool const    floor = sprite[i].lotag == SE_31_FLOOR_RISE_FALL;
+        int32_t const now = floor ? *curF : *curC, a = sprite[i].z, b = actor[i].t_data[1];
+        int32_t const other = (now == a) ? b : a;
+        if (floor)
+            *togF = other;
+        else
+            *togC = other;
+        movers = true;
+    }
+    return movers;
+}
+
 // Swing doors (ST23): the panel sector holds an SE11 that turns it a quarter
 // turn about the sprite, and every SE11 with the same hitag turns with it
 // (partner panels need not be ST23 sectors themselves).
@@ -278,7 +365,7 @@ static bool Nav_IsDoorSector(int sect)
     // wall-door test (Nav_TestMove) names the panel's sector instead.
     if (Nav_SectLotag(sect) == ST_25_SLIDING_DOOR)
         return BotNav_SlideSE((int16_t)sect) >= 0;
-    return Nav_IsDoorLotag(Nav_SectLotag(sect)) || BotNav_IsSEDoor(sect) || Nav_IsStretchDoor(sect);
+    return Nav_IsDoorLotag(Nav_SectLotag(sect)) || BotNav_IsSEDoor(sect) || Nav_IsStretchDoor(sect) || BotNav_IsOneShot(sect);
 }
 
 static bool Nav_IsDoorLotag(int32_t lotag)
@@ -398,6 +485,8 @@ void BotNav_Free(void)
     DO_FREE_AND_NULL(navFields);
     navNumFields = 0;
     DO_FREE_AND_NULL(g_nav.sectSEDoor);
+    DO_FREE_AND_NULL(g_nav.sectOneShot);
+    DO_FREE_AND_NULL(g_nav.sectOneShotZ);
     DO_FREE_AND_NULL(g_nav.sectSecretArea);
     DO_FREE_AND_NULL(g_nav.sectBreakTag);
     DO_FREE_AND_NULL(g_nav.sectBreakOpen);
@@ -827,6 +916,15 @@ static void Nav_OpenDoors(void)
             continue;
         }
 
+        if (BotNav_IsOneShot(s))
+        {
+            // Where its movers take it for good.
+            Nav_SaveSector(s);
+            sec->floorz   = g_nav.sectOneShotZ[s * 2];
+            sec->ceilingz = g_nav.sectOneShotZ[s * 2 + 1];
+            continue;
+        }
+
         // A swing door's panel is a raised block whatever its height says
         // (E1L6's double door south of sector 323).
         if (sec->floorz - sec->ceilingz >= NAV_HEADROOM_STAND + (8 << 8) && lotag != ST_23_SWINGING_DOOR)
@@ -834,18 +932,12 @@ static void Nav_OpenDoors(void)
 
         if (BotNav_IsSEDoor(s))
         {
-            // Open = the state of each mover with the most headroom.
+            // Open = whichever of its two states has the headroom.
+            int32_t curF, curC, togF, togC;
+            Nav_MoverStates((int16_t)s, &curF, &curC, &togF, &togC);
             Nav_SaveSector(s);
-            for (int32_t i = headspritesect[s]; i >= 0; i = nextspritesect[i])
-            {
-                if (sprite[i].statnum != STAT_EFFECTOR)
-                    continue;
-                int32_t const a = sprite[i].z, b = actor[i].t_data[1];
-                if (sprite[i].lotag == SE_32_CEILING_RISE_FALL)
-                    sec->ceilingz = min(a, b);
-                else if (sprite[i].lotag == SE_31_FLOOR_RISE_FALL)
-                    sec->floorz = max(a, b);
-            }
+            if (togF - togC > curF - curC)
+                sec->floorz = togF, sec->ceilingz = togC;
             continue;
         }
 
@@ -1359,7 +1451,7 @@ static void    Nav_FindPads(void)
         int16_t const sect  = sprite[i].sectnum;
         if (other == i || (unsigned)other >= MAXSPRITES || sprite[other].statnum == MAXSTATUS || (unsigned)sect >= (unsigned)numsectors)
             continue;
-        if (sector[sect].floorz == sprite[i].z && Nav_SectLotag(sect) == ST_0_NO_EFFECT)
+        if (actor[i].t_data[4] && Nav_SectLotag(sect) == ST_0_NO_EFFECT)  // On the floor (the engine's flag).
             navPadSect[sect] = 1;
     }
 }
@@ -1391,7 +1483,7 @@ static bool Nav_TestMove(NavNode_t const *a, NavNode_t const *b, bool crouch, Na
     // radius overlaps the door sector there, so a shut door may still block
     // the way: test again with it shut and, if that fails, the link needs
     // the door after all.
-    if (r && info->doorSect < 0 && info->nearDoor >= 0)
+    if (r && info->nearDoor >= 0 && info->nearDoor != info->doorSect && Nav_DoorRank(info->nearDoor, a) > Nav_DoorRank(info->doorSect, a))
     {
         // Shut state: as saved when the build opened the door or, for doors
         // that start open (and may be closed by a switch later), modelled as
@@ -1419,7 +1511,7 @@ static bool Nav_TestMove(NavNode_t const *a, NavNode_t const *b, bool crouch, Na
     // Wall-moving doors: the doorway they clear can lie in another sector,
     // so the sweep never enters the door sector. Near one, test again with it
     // shut; if that fails, the link needs the door.
-    if (r && info->doorSect < 0 && info->breakSect < 0 && navNumWallDoors)
+    if (r && Nav_DoorRank(info->doorSect, a) < 3 && info->breakSect < 0 && navNumWallDoors)
     {
         int32_t const pad = 256;
         int32_t const x0 = min(a->pos.x, b->pos.x) - pad, x1 = max(a->pos.x, b->pos.x) + pad;
@@ -1458,7 +1550,8 @@ static bool Nav_TestMove(NavNode_t const *a, NavNode_t const *b, bool crouch, Na
         };
 
         int32_t nearDoors[8], numNear = 0;
-        for (int32_t d = 0; d < navNumWallDoors && info->doorSect < 0; d++)
+        int32_t const weak = info->doorSect;  // None, or a door of low rank.
+        for (int32_t d = 0; d < navNumWallDoors && info->doorSect == weak; d++)
         {
             auto const door = &navWallDoors[d];
             if (door->x1 < x0 || door->x0 > x1 || door->y1 < y0 || door->y0 > y1)
@@ -1470,18 +1563,18 @@ static bool Nav_TestMove(NavNode_t const *a, NavNode_t const *b, bool crouch, Na
         }
         // Doors that open one passage together (E1L2's stretch walls 81 and
         // 82 pull apart): no one of them blocks it alone, all of them do.
-        if (info->doorSect < 0 && numNear >= 2 && !shutOk(nearDoors, numNear))
+        if (info->doorSect == weak && numNear >= 2 && !shutOk(nearDoors, numNear))
             info->doorSect = navWallDoors[nearDoors[0]].sect;
     }
 
     // Force fields: near one, test again with it on; if that fails, the link
     // needs it off.
-    if (r && info->doorSect < 0 && info->breakSect < 0 && navFieldsOpen)
+    if (r && Nav_DoorRank(info->doorSect, a) < 3 && info->breakSect < 0 && navFieldsOpen)
     {
         int32_t const pad = 256;
         int32_t const x0 = min(a->pos.x, b->pos.x) - pad, x1 = max(a->pos.x, b->pos.x) + pad;
         int32_t const y0 = min(a->pos.y, b->pos.y) - pad, y1 = max(a->pos.y, b->pos.y) + pad;
-        for (int32_t f = 0; f < navNumFields && info->doorSect < 0; f++)
+        for (int32_t f = 0, weak = info->doorSect; f < navNumFields && info->doorSect == weak; f++)
         {
             auto const    fd = &navFields[f];
             auto const    w1 = &wall[fd->wall], w2 = &wall[w1->point2];
@@ -1611,7 +1704,7 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
                     int16_t const ns = wall[w].nextsector;
                     if (ns < 0 || ns == sectFrom || ns == sect)
                         continue;
-                    bool const exit = Nav_IsExitSector(ns), door = info->doorSect < 0 && Nav_IsDoorSector(ns),
+                    bool const exit = Nav_IsExitSector(ns), door = Nav_IsDoorSector(ns) && Nav_DoorRank(ns, a) > Nav_DoorRank(info->doorSect, a),
                                brk = info->breakSect < 0 && BotNav_IsBreakable(ns);
                     if (!exit && !door && !brk)
                         continue;
@@ -1675,7 +1768,7 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
         prevFloor = floorZ;
 
         int32_t const lotag = Nav_SectLotag(sect);
-        if (Nav_IsDoorSector(sect))
+        if (Nav_IsDoorSector(sect) && Nav_DoorRank(sect, a) >= Nav_DoorRank(info->doorSect, a))
             info->doorSect = sect;
         if (BotNav_IsBreakable(sect))
             info->breakSect = sect;
@@ -1722,20 +1815,47 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
 // Prove a jump from A onto B with the physics replica. Returns the number
 // of ticks the jump took, or 0 if it fails; *damage (if given): the fall
 // damage on landing (a jump down, or through a window to a lower floor).
-static int32_t Nav_TestJumpInner(NavNode_t const *a, NavNode_t const *b, int32_t *damage);
-static int32_t Nav_TestJump(NavNode_t const *a, NavNode_t const *b, int32_t *damage = NULL)
+// *door: a door sector the jump passed through, else -1; *nearDoor: a door
+// sector within a player's radius of it on the way, else -1.
+static int32_t Nav_TestJumpInner(NavNode_t const *a, NavNode_t const *b, int32_t *damage, int16_t *door, int16_t *nearDoor);
+static int32_t Nav_TestJump(NavNode_t const *a, NavNode_t const *b, int32_t *damage = NULL, int16_t *door = NULL, int16_t *nearDoor = NULL)
 {
     uint64_t const t0 = timerGetPerformanceCounter();
     int32_t        dmg = 0;
-    int32_t const  r   = Nav_TestJumpInner(a, b, &dmg);
+    int16_t        d = -1, nd = -1;
+    int32_t const  r = Nav_TestJumpInner(a, b, &dmg, &d, &nd);
     navStatJumpTime += timerGetPerformanceCounter() - t0;
     navStatJumps++;
     if (damage)
         *damage = dmg;
+    if (door)
+        *door = d;
+    if (nearDoor)
+        *nearDoor = nd;
     return r;
 }
 
-static int32_t Nav_TestJumpInner(NavNode_t const *a, NavNode_t const *b, int32_t *damage)
+// A door sector whose edge is within a player's radius of (x, y) in sect.
+static int16_t Nav_DoorWithinReach(int16_t sect, int32_t x, int32_t y)
+{
+    for (int32_t w = sector[sect].wallptr, we = w + sector[sect].wallnum; w < we; w++)
+    {
+        int16_t const ns = wall[w].nextsector;
+        if (ns < 0 || !Nav_IsDoorSector(ns))
+            continue;
+        auto const    w1 = &wall[w], w2 = &wall[w1->point2];
+        int64_t const wx = w2->x - w1->x, wy = w2->y - w1->y, px = x - w1->x, py = y - w1->y;
+        int64_t const len2 = wx * wx + wy * wy;
+        int64_t       t    = len2 ? ((px * wx + py * wy) << 10) / len2 : 0;
+        t                  = clamp<int64_t>(t, 0, 1024);
+        int64_t const dx = px - ((wx * t) >> 10), dy = py - ((wy * t) >> 10);
+        if (dx * dx + dy * dy < (int64_t)(PLAYER_WALLDIST + 16) * (PLAYER_WALLDIST + 16))
+            return ns;
+    }
+    return -1;
+}
+
+static int32_t Nav_TestJumpInner(NavNode_t const *a, NavNode_t const *b, int32_t *damage, int16_t *door, int16_t *nearDoor)
 {
     static int32_t const jumpDelays[] = { 0, 3 };
     // Into a crouch-only space (raised vent): jump, then hold crouch.
@@ -1749,6 +1869,7 @@ static int32_t Nav_TestJumpInner(NavNode_t const *a, NavNode_t const *b, int32_t
         st.sect      = a->sect;
         st.runspeed  = g_playerFriction;
         st.on_ground = 1;
+        *door = *nearDoor = -1;
 
         for (int32_t t = 0; t < 32; t++)
         {
@@ -1778,6 +1899,12 @@ static int32_t Nav_TestJumpInner(NavNode_t const *a, NavNode_t const *b, int32_t
             if (st.fallDamage >= BOTSIM_DEATH_DAMAGE)
                 break;
 
+            // Doors are open during the build: note the ones on the way.
+            if (*door < 0 && st.sect != a->sect && st.sect != b->sect && Nav_IsDoorSector(st.sect))
+                *door = st.sect;
+            if (*nearDoor < 0)
+                *nearDoor = Nav_DoorWithinReach(st.sect, st.pos.x, st.pos.y);
+
             if (t > delay + 2 && st.on_ground && ed < 96 && st.jumping_counter == 0 && !Nav_OverlapsNode(st.sect, b)
                 && (st.sect == b->sect || klabs(st.pos.z + NAV_EYE_STAND - b->pos.z) < (6 << 8)
                     || (crouchJump && klabs(st.pos.z + NAV_EYE_CROUCH - b->pos.z) < (8 << 8))))
@@ -1789,6 +1916,29 @@ static int32_t Nav_TestJumpInner(NavNode_t const *a, NavNode_t const *b, int32_t
     }
 
     return 0;
+}
+
+// A jump that brushed an open door's edge: does it still work with the door
+// shut? Shut as the walk test models it (Nav_TestMove).
+static bool Nav_JumpNeedsDoor(NavNode_t const *a, NavNode_t const *b, int16_t door)
+{
+    int32_t const si     = Nav_SavedIndex(door);
+    int32_t const dlotag = Nav_SectLotag(door);
+    bool const    height
+    = dlotag == ST_20_CEILING_DOOR || dlotag == ST_21_FLOOR_DOOR || dlotag == ST_22_SPLITTING_DOOR || dlotag == ST_29_TEETH_DOOR || BotNav_IsSEDoor(door);
+    if (si < 0 && !height)
+        return false;
+    auto const    sec = &sector[door];
+    int32_t const of = sec->floorz, oc = sec->ceilingz;
+    if (si >= 0)
+        sec->floorz = navSavedSectors[si].floorz, sec->ceilingz = navSavedSectors[si].ceilingz;
+    else
+        sec->ceilingz = sec->floorz;
+    int32_t    dmg;
+    int16_t    d, nd;
+    bool const ok = Nav_TestJumpInner(a, b, &dmg, &d, &nd) > 0;
+    sec->floorz = of, sec->ceilingz = oc;
+    return !ok;
 }
 
 // The engine eases the eye toward its height above the floor and stops when
@@ -1929,7 +2079,7 @@ static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
 
     // Links into or out of a door sector need the door open, even when the
     // sweep only touched its edge.
-    if (info.doorSect < 0 && (b->flags & NNF_DOOR))
+    if ((b->flags & NNF_DOOR) && Nav_DoorRank(b->sect, a) > Nav_DoorRank(info.doorSect, a))
         info.doorSect = b->sect;
     if (info.doorSect < 0 && (a->flags & NNF_DOOR))
         info.doorSect = a->sect;
@@ -1999,7 +2149,7 @@ static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
 
     if (!simFail && !((a->flags | b->flags) & (NNF_UNDERWATER | NNF_WATER)) && Nav_TestMove(a, b, true, &info))
     {
-        if (info.doorSect < 0 && (b->flags & NNF_DOOR))
+        if ((b->flags & NNF_DOOR) && Nav_DoorRank(b->sect, a) > Nav_DoorRank(info.doorSect, a))
             info.doorSect = b->sect;
         if (info.doorSect < 0 && (a->flags & NNF_DOOR))
             info.doorSect = a->sect;
@@ -2024,7 +2174,7 @@ static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
         navStoop      = 0;
         if (ok && sinfo.maxDrop <= NAV_DROP_MIN)
         {
-            if (sinfo.doorSect < 0 && (b->flags & NNF_DOOR))
+            if ((b->flags & NNF_DOOR) && Nav_DoorRank(b->sect, a) > Nav_DoorRank(sinfo.doorSect, a))
                 sinfo.doorSect = b->sect;
             if (sinfo.doorSect < 0 && (a->flags & NNF_DOOR))
                 sinfo.doorSect = a->sect;
@@ -2074,15 +2224,20 @@ static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
     if (jumpable && !(a->flags & NNF_UNDERWATER) && (upward || (navJumpAnyHeight && !(b->flags & NNF_UNDERWATER))))
     {
         int32_t       damage;
-        int32_t const ticks = Nav_TestJump(a, b, &damage);
+        int16_t       jumpDoor, jumpNear;
+        int32_t const ticks = Nav_TestJump(a, b, &damage, &jumpDoor, &jumpNear);
         if (b->flags & NNF_WATER)
             damage = 0;  // Landing in water never hurts.
         if (ticks > 0)
         {
-            // Jumps were proven with doors open: a jump into, out of or past
-            // a door needs it open like a walk does.
+            // Jumps were proven with doors open: a jump into, out of, through
+            // or past a door needs it open like a walk does (E2L5: the jump
+            // into teleporter room 190 goes through ceiling door 191).
             info.maxDrop  = 0;
-            info.doorSect  = (b->flags & NNF_DOOR) ? b->sect : (a->flags & NNF_DOOR) ? a->sect : walkInfo.doorSect;
+            int32_t const cand[4] = { (b->flags & NNF_DOOR) ? b->sect : -1, (a->flags & NNF_DOOR) ? a->sect : -1, jumpDoor, walkInfo.doorSect };
+            info.doorSect         = Nav_PickDoor(cand, 4, a);
+            if (jumpNear >= 0 && jumpNear != info.doorSect && Nav_DoorRank(jumpNear, a) > Nav_DoorRank(info.doorSect, a) && Nav_JumpNeedsDoor(a, b, jumpNear))
+                info.doorSect = jumpNear;
             info.breakSect = BotNav_IsBreakable(b->sect) ? b->sect : BotNav_IsBreakable(a->sect) ? a->sect : walkInfo.breakSect;
             info.liftSect = -1;
             info.hazard   = 0;
@@ -2110,8 +2265,18 @@ static void Nav_TryPair(int32_t ai, int32_t bi)
         && ((a->flags ^ b->flags) & (NNF_WATER | NNF_UNDERWATER)) == 0)
     {
         NavLink_t const copy = *ab;
-        navCurFrom           = bi;
-        Nav_EmitLink(ai, copy.type, copy.cost, &info, copy.damage);
+        // Doors rank by where a link starts (Nav_DoorRank), so the way back
+        // can need another door than the way there when the door is one of
+        // the ends: test the walk back for its doors.
+        NavMoveInfo_t back = info;
+        if (info.doorSect >= 0 && (info.doorSect == a->sect || info.doorSect == b->sect))
+        {
+            NavMoveInfo_t test;
+            int32_t const cand[3] = { (a->flags & NNF_DOOR) ? a->sect : -1, Nav_TestMove(b, a, false, &test) ? test.doorSect : -1, info.doorSect };
+            back.doorSect         = Nav_PickDoor(cand, 3, b);
+        }
+        navCurFrom = bi;
+        Nav_EmitLink(ai, copy.type, copy.cost, &back, copy.damage);
         return;
     }
 
@@ -2171,7 +2336,7 @@ static void Nav_IndexRorTransports(void)
         int16_t const sect  = sprite[i].sectnum;
         if (other == i || (unsigned)other >= MAXSPRITES || (unsigned)sect >= (unsigned)numsectors)
             continue;
-        if (sector[sect].floorz != sprite[i].z && navSectRorSE[sect] < 0)
+        if (!actor[i].t_data[4] && navSectRorSE[sect] < 0)
             navSectRorSE[sect] = (int16_t)i;
     }
 }
@@ -2204,8 +2369,11 @@ static void Nav_BuildTransportLinks(void)
         if ((unsigned)srcSect >= (unsigned)numsectors || (unsigned)dstSect >= (unsigned)numsectors)
             continue;
 
-        int32_t const lotag    = Nav_SectLotag(srcSect);
-        bool const    onFloorZ = (sector[srcSect].floorz == sprite[i].z);
+        int32_t const lotag = Nav_SectLotag(srcSect);
+        // The engine's own flag, set when the sprite spawned (T5): during
+        // the build an SE door's floor can stand elsewhere (E4L9's teleporter
+        // booths 678-681 rise 8 units as they open).
+        bool const    onFloorZ = actor[i].t_data[4] != 0;
         int32_t const offX = sprite[other].x - sprite[i].x, offY = sprite[other].y - sprite[i].y;
 
         if (bot_debug)
@@ -3334,8 +3502,11 @@ static void Nav_IndexPuzzles(void)
     g_nav.numSwitches = 0;
 
     // Exit switches (lotag 65535) end the level: never a puzzle step.
+    // A door-tile wall with a lotag is a switch too (P_CheckSectors): E2L2's
+    // doors 73-77 open from the door faces either side of them.
     for (int16_t w = 0; w < numwalls; w++)
-        if (wall[w].lotag != 0 && (uint16_t)wall[w].lotag != 65535 && (Nav_IsSwitchPic(wall[w].picnum) || Nav_IsSwitchPic(wall[w].overpicnum)))
+        if (wall[w].lotag != 0 && (uint16_t)wall[w].lotag != 65535
+            && (Nav_IsSwitchPic(wall[w].picnum) || Nav_IsSwitchPic(wall[w].overpicnum) || (wall[w].lotag > 0 && CheckDoorTile(wall[w].picnum))))
             Nav_AddSwitch(w, -1);
 
     for (int16_t s = 0; s < MAXSPRITES; s++)
@@ -4287,27 +4458,69 @@ static void Nav_IndexSecrets(void)
     LOG_F(INFO, "BotNav: %d secret targets, %d only by flying", g_nav.numSecretNodes, jet);
 }
 
-// Before sampling: SE31/SE32 movers whose sector is shut in one state.
+// Before sampling: SE31/SE32 movers whose sector is shut in one of its two
+// states. A floor mover and a ceiling mover often open one sector together
+// (E2L2's doors 73-77 meet at mid-height and part both ways).
 static void Nav_MarkSEDoors(void)
 {
     g_nav.sectSEDoor = (uint8_t *)Xcalloc(numsectors, sizeof(uint8_t));
-    for (int32_t i = headspritestat[STAT_EFFECTOR]; i >= 0; i = nextspritestat[i])
+    for (int16_t s = 0; s < numsectors; s++)
     {
-        int32_t const lotag = sprite[i].lotag;
-        int16_t const sect  = sprite[i].sectnum;
-        if ((lotag != SE_31_FLOOR_RISE_FALL && lotag != SE_32_CEILING_RISE_FALL) || (unsigned)sect >= (unsigned)numsectors)
+        int32_t curF, curC, togF, togC;
+        if (!Nav_MoverStates(s, &curF, &curC, &togF, &togC))
             continue;
+        int32_t const shut = min(curF - curC, togF - togC), open = max(curF - curC, togF - togC);
+        if (shut < NAV_HEADROOM_STAND && open >= NAV_HEADROOM_STAND + (8 << 8))
+            g_nav.sectSEDoor[s] = 1;
+    }
+}
 
-        auto const    sec = &sector[sect];
-        int32_t const a = sprite[i].z, b = actor[i].t_data[1];  // The two heights it moves between.
-        int32_t       clearA, clearB;
-        if (lotag == SE_32_CEILING_RISE_FALL)
-            clearA = sec->floorz - a, clearB = sec->floorz - b;
-        else
-            clearA = a - sec->ceilingz, clearB = b - sec->ceilingz;
+// Whether anything a player can set off fires this lotag: a switch (or door
+// tile) or a touchplate.
+static bool Nav_LotagHasTrigger(int32_t lotag)
+{
+    if (lotag == 0 || (uint16_t)lotag == 65535)
+        return false;
+    for (int16_t w = 0; w < numwalls; w++)
+        if (wall[w].lotag == lotag && (Nav_IsSwitchPic(wall[w].picnum) || Nav_IsSwitchPic(wall[w].overpicnum) || (lotag > 0 && CheckDoorTile(wall[w].picnum))))
+            return true;
+    for (int32_t i = 0; i < MAXSPRITES; i++)
+        if (sprite[i].statnum != MAXSTATUS && sprite[i].lotag == lotag && (Nav_IsSwitchPic(sprite[i].picnum) || sprite[i].picnum == TOUCHPLATE))
+            return true;
+    return false;
+}
 
-        if (min(clearA, clearB) < NAV_HEADROOM_STAND && max(clearA, clearB) >= NAV_HEADROOM_STAND + (8 << 8))
-            g_nav.sectSEDoor[sect] = 1;
+// Before sampling: rooms an SE31/SE32 moves once, for good. A MASTERSWITCH
+// starts its sector's movers and deletes itself (actors.cpp), so the room
+// stays where they take it: E2L2's room 138 drops 128 units when a player
+// steps on a touchplate in 165, 191 or 245, and then joins them. The graph is
+// built with the room there; its links are remote-door links (the touchplate
+// or switch opens them) that stay shut until it arrives. Rooms the movers shut
+// are SE doors instead, and an ACTIVATOR can run the movers again and again.
+static void Nav_MarkOneShot(void)
+{
+    g_nav.sectOneShot  = (uint8_t *)Xcalloc(numsectors, sizeof(uint8_t));
+    g_nav.sectOneShotZ = (int32_t *)Xcalloc(numsectors * 2, sizeof(int32_t));
+    for (int16_t s = 0; s < numsectors; s++)
+    {
+        if (sector[s].lotag != 0 || BotNav_IsSEDoor(s))
+            continue;
+        int32_t curF, curC, fz, cz;
+        if (!Nav_MoverStates(s, &curF, &curC, &fz, &cz) || (fz == curF && cz == curC))
+            continue;
+        // The first run takes every mover to its other height.
+        int32_t master    = -1;
+        bool    activated = false;
+        for (int32_t i = headspritesect[s]; i >= 0; i = nextspritesect[i])
+            if (sprite[i].picnum == ACTIVATOR || sprite[i].picnum == ACTIVATORLOCKED)
+                activated = true;
+            else if (sprite[i].picnum == MASTERSWITCH)
+                master = i;
+        if (master < 0 || activated || !Nav_LotagHasTrigger(sprite[master].lotag))
+            continue;
+        g_nav.sectOneShot[s]          = 1;
+        g_nav.sectOneShotZ[s * 2]     = fz;
+        g_nav.sectOneShotZ[s * 2 + 1] = cz;
     }
 }
 
@@ -5053,6 +5266,7 @@ void BotNav_BuildForMap(void)
 
     Nav_ComputeLifts();
     Nav_MarkSEDoors();
+    Nav_MarkOneShot();
     Nav_IndexForceFields();
     Nav_MarkBreakables();
     Nav_FindPads();
@@ -5361,7 +5575,9 @@ static void Nav_Dump(char const *fileName)
     {
         auto const n = &g_nav.nodes[i];
         for (int32_t l = n->firstLink, le = l + n->numLinks; l < le; l++)
-            fprintf(f, "L %d %d %d %d %d %d\n", i, g_nav.links[l].to, g_nav.links[l].type, g_nav.links[l].flags, g_nav.links[l].cost, BotNav_LinkSwing(l));
+            // ... swing panel or bridge (-1: none), then the door, lift or breakable sector (-1: none).
+            fprintf(f, "L %d %d %d %d %d %d %d\n", i, g_nav.links[l].to, g_nav.links[l].type, g_nav.links[l].flags, g_nav.links[l].cost, BotNav_LinkSwing(l),
+                    (int)g_nav.links[l].sect);
     }
     // Moving sectors: index, effector sprite, sector, effector lotag.
     for (int32_t i = 0; i < g_nav.numFrames; i++)

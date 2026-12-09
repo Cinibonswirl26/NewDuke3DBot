@@ -1033,3 +1033,38 @@ Determinism: `determinism.sh` identical on E1L1, E2L4, E4L2, E4L8, E1L3, E2L5, E
 STUCK events against a node exactly 20 units up: 325 → 110. Pushing-wall stuck events 346 → 274, door 156 → 132. Failed plans cut by a panel or bridge within 5 nodes of the start: 23 → 3. Stuck events fell most on E4L7 (−68), E2L3 (−42), E4L5 (−41) and E3L1 (−40). Jump-link stuck events did not rise (237 → 222). Stuck seconds rose by 1.2% while stuck events fell by 5%; the maps with more stuck seconds (E4L11, E3L11, E3L10, E3L6) have no more jump-link stuck events than before. The extra stranded time is on E1L3, E4L7 and E4L8, in trap regions that did not change.
 
 Determinism: `determinism.sh` identical on E1L1, E3L11, E4L5, E4L7, E3L7 and E2L3 (seed 1, 4,000 ticks, 8 bots).
+
+### Door-tile switches, mover doors, one-shot rooms and door ranks (2026-12-09)
+
+**Fixed.**
+- **Door-tile walls are switches.** `P_CheckSectors` operates a wall whose picture is a door tile (`CheckDoorTile`, DOORTILE1-23) and has a lotag like a switch. The puzzle index now counts them, so a door they open has a known switch. On E2L2 this is the way into the shaft region (comp 30): its two spawns used to be stranded there.
+- **SE31/SE32 doors have two states.** A mover with an ACTIVATOR toggles between the height it has now and its other height: the sprite's z, or the map height kept in `t_data[1]` (`Nav_MoverStates`). The old model combined the lowest floor with the highest ceiling of all movers, a state that never happens, and marked E2L2 room 138 as a door. Now a sector is a door when one state has no standing room and the other has 8 units more than standing height. The build opens the state with more headroom.
+- **One-shot rooms.** A sector moved by SE31/SE32 with a MASTERSWITCH and no ACTIVATOR moves once, when the master switch's lotag fires (a touchplate, a switch or a door tile), and stays there. The build now samples it at its final heights (`Nav_MarkOneShot`, `g_nav.sectOneShotZ`), and its links count as a door that is shut until the room has arrived (`BotNav_OneShotDone`) and opening while it moves (`BotNav_OneShotMoving`). Movers stop within about two steps of their target without snapping to it, so arrival allows that much. The first version treated these rooms as remote doors that are never open: failed goals rose from 882 to 3,664 (E2L2 room 138 alone: 797).
+- **Jumps through doors.** A jump link was flagged with a door only when it started or ended in one. The jump test now records the first door sector it enters, and a door within reach of its path. For a door it only passes near, the jump is retested with that door shut. E2L5's jump into teleporter room 190 rises through ceiling door 191: it is now `jump[door|locked]`, and bots wait for the door instead of jumping into it.
+- **SE7 transports.** Whether a transporter is a floor pad is the engine's own flag (`t_data[4]`, set at spawn), not a comparison of the sprite's z with the floor. With two-state doors, E4L9's teleporter booths 678-681 open 8 units higher and the comparison lost 46 teleport links.
+- **Which switch to go to.** With several switches for one lock, the bot took the first three by index and priced them. On E2L2 that sent bots to a switch on the far side of the door. It now prices the three closest to the bot in a straight line (ties to the lower index) with `BotPath_EstimateCost`.
+- **A link keeps the door most likely to be shut.** A link records one door. Links inside or leaving a door sector recorded that sector, even when they run along a second, shut door: bots in one-shot room E1L2 85 walked into shut remote door 176, and bots in SE door E3L1 70 into door 68. These two spots alone gave 206 stuck events. Doors now rank (`Nav_DoorRank`). Lowest is the door the link starts in: a bot taking the link stands in it, and the link that brought it there checked it. Next is a one-shot room, open for good once it has arrived. Highest is any other door the link enters, passes or brushes. Every step of the walk test keeps the door of higher rank. A reverse walk link is still copied rather than tested, but when its door is one of its ends the walk back is tested for its doors. The nav dump writes each link's door, lift or breakable sector, and `navquery.py` shows it (`walk[door|locked]@176`); `diff` lists links whose sector changed.
+- **Tools.** `mapinfo.py GRP MAP lotag N` lists every sprite and wall with a lotag, and sectors with it as their hitag: a door's or a room's triggers.
+
+**Results, 2 seeds, all 41 maps, against the 20-unit step commit:**
+
+| | Before | After |
+|---|---|---|
+| Stuck events per bot-minute | 1.62 | 1.61 |
+| Stuck seconds per bot-minute | 9.77 | 9.77 |
+| Repaths per bot-minute | 2.54 | 2.52 |
+| Stranded seconds per bot-minute | 3.35 | 2.37 |
+| Feeler avoids per bot-minute | 2.60 | 2.82 |
+| Rooms visited | 75.9% | 76.7% |
+| Items picked | 11,617 | 11,670 |
+| Item reach | 81.0% | 82.6% |
+| Secrets reachable | 137 | 142 |
+| Failed goals | 882 | 778 |
+| Failed plans within one component | 640 | 587 |
+| Failed plans from another component (stranded) | 172 | 116 |
+| Self-damage per bot-minute | 8.62 | 8.51 |
+| Kills per bot-minute | 4.65 | 4.67 |
+
+E2L2 now has every spawn in its main component (8 of 8, was 4), which grew from 16,424 to 18,315 nodes; its stranded time fell by 32 seconds per bot-minute. Reachable items rose on 11 maps, 45 items in all (E3L6 +8, E1L5 +7, E2L3 +6, E3L5 +6, E2L2 +5, E4L9 +5). Before door ranks, door stuck events had risen from 132 to 252; with them they are 144. Failed plans rose on E4L8 (56 to 137) and E3L6 (121 to 176). Both maps' top cut causes are locked doors whose switch detour failed (E4L8 mover doors 0, 53 and 54; E3L6 120-125). The same causes were in the earlier sweep, and their counts swing between seeds (E4L8: 47 and 1).
+
+Determinism: `determinism.sh` identical on E1L2, E3L1, E2L2, E2L8, E4L9 and E2L5 (seed 1, 4,000 ticks, 8 bots).

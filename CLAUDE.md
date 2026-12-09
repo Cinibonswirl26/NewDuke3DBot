@@ -109,7 +109,8 @@ python3 -I tools/bottest/stuckreport.py tools/bottest/logs --examples 5   # clas
 python3 -I tools/bottest/stucklinks.py NAVDIR LOGDIR... [--maps E1L3] [--examples 5]  # STUCK events by link type and crouch nodes (NAVDIR: DUMP=1 dumps)
 python3 -I tools/bottest/doorstuck.py $DUKE3D_GRP LOGDIR... [--lotag 25] [--maps E2L5]  # STUCK events by the door type (sector lotag) of their link
 python3 -I tools/bottest/mapinfo.py $DUKE3D_GRP E1L1 sect 12 34          # sector tags, SEs, activators from the GRP
-python3 -I tools/bottest/navquery.py navdump.txt sect 201 | comp 51 | node 123 | split | png 201 out.png  # graph around a spot / how a map falls apart
+python3 -I tools/bottest/mapinfo.py $DUKE3D_GRP E1L2 lotag 264          # every sprite and wall with that lotag (a door's triggers)
+python3 -I tools/bottest/navquery.py navdump.txt sect 201 | comp 51 | node 123 | split | png 201 out.png  # graph around a spot / how a map falls apart; links show their door as walk[door]@176
 python3 -I tools/bottest/navquery.py old.nav diff new.nav   # two builds of one map: sectors that left/joined the main part, link changes
 python3 -I tools/bottest/clipsprites.py $DUKE3D_GRP tools/bottest/logs-s1   # which sprites block bots (STUCKC), by type and worst sprites
 python3 -I tools/bottest/plancut.py tools/bottest/logs-s1 [--maps E1L2,E4L7]   # why plans fail inside one component (PLANCUT lines: the cut links by reason)
@@ -188,6 +189,14 @@ Things that will bite you:
   when their activator fires. The graph is built at rest; links the bridge blocks when out are
   in `g_nav.linkSwing` with the swing panels, and a bot goes to the bridge's switch to turn it
   back (`BotNav_BridgeAtRest`). Touchplates with a hitag fire that many times, then never.
+- SE31/SE32 movers don't snap to their target: they stop within about two steps (`yvel`)
+  of it. With an ACTIVATOR they are two-state doors (`Nav_MoverStates`; the build opens the
+  state with more headroom). With only a MASTERSWITCH they move once (one-shot rooms,
+  `BotNav_IsOneShot`): the graph is built at their final heights and their links are shut
+  until the room has arrived. Door-tile walls (`CheckDoorTile`) with a lotag are switches.
+- A link records one door. When it touches several it keeps the one most likely shut:
+  any door it enters, passes or brushes beats a one-shot room, which beats the door it starts
+  in (`Nav_DoorRank`; a reverse walk copy is re-tested when its door is one of its ends).
 - Use probes straight ahead (P_CheckSectors), so a bot must face a door or switch to press
   it: the path code sets `faceUse`, which beats combat aim.
 - A 20-unit step (`PLAYER_STEP_HEIGHT`) only works with the eye exactly at its height, and the

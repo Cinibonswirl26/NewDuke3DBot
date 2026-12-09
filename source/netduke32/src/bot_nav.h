@@ -168,6 +168,8 @@ typedef struct
     int16_t           *sectLockLotag;     // Per locked sector: the lotag of its ACTIVATOR(LOCKED); every switch with it works (0: none).
     int16_t     *sectField;         // Per sector: its force-field wall (a remote door with the wall's lotag), or -1.
     uint8_t     *sectSEDoor;        // Per sector: SE31/SE32 floor/ceiling mover that is shut in one of its two states.
+    uint8_t           *sectOneShot;       // Per sector: room its SE31/SE32 movers take elsewhere once, for good (a MASTERSWITCH starts them).
+    int32_t           *sectOneShotZ;      // ...its floor and ceiling once they have (2 per sector; the graph is built there).
     uint8_t     *sectSecretArea;    // Per sector: a secret sector (lotag 32767 at map load) or next to one.
     int16_t     *sectBreakTag;      // Per sector: hitag + 1 of its breakable-wall effector (SE13), or 0.
     int32_t     *sectBreakOpen;     // Per breakable sector: floor-ceiling gap once blown open.
@@ -264,6 +266,12 @@ vec2_t BotNav_FramePredict(int32_t f, vec2_t p, int32_t ticks);
 vec2_t BotNav_FrameUnpredict(int32_t f, vec2_t q, int32_t ticks);
 bool   BotNav_FrameMoving(int32_t f);
 bool BotNav_SEDoorMoving(int16_t sect);
+// One-shot rooms: whether a sector is one, whether it has reached its final
+// heights, and whether it is on its way there (movers running, or its
+// MASTERSWITCH counting down).
+bool BotNav_IsOneShot(int16_t sect);
+bool BotNav_OneShotDone(int16_t sect);
+bool BotNav_OneShotMoving(int16_t sect);
 // Swing doors (ST23): the door's SE11 sprite (-1: not a swing door), whether
 // SE11 sprite i turns with it, and whether the door is turning or held still.
 int16_t BotNav_SwingSE(int16_t sect);

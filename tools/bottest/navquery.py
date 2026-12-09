@@ -19,7 +19,10 @@ Usage:
                                    two builds): sectors whose nodes left or
                                    joined the main component, and the N
                                    largest changes in link counts per sector
-                                   pair and link type (default 20)
+                                   pair and link type (default 20); then
+                                   links whose door, lift or breakable
+                                   sector changed (dumps from before this
+                                   field was written show -1)
   navquery.py DUMP png S OUT.png [--pad 1024]
                                    render the area round sector S (walls,
                                    nodes, links) with render_nav.py
@@ -63,7 +66,8 @@ class Dump:
                 self.nodes[v[0]] = dict(x=v[1], y=v[2], z=v[3], sect=v[4], flags=v[5], comp=v[7],
                                         trap=v[8] if len(v) > 8 else -1, frame=v[9] if len(v) > 9 else -1)
             elif t == "L":
-                l = dict(frm=v[0], to=v[1], type=v[2], flags=v[3], cost=v[4], swing=v[5] if len(v) > 5 else -1)
+                l = dict(frm=v[0], to=v[1], type=v[2], flags=v[3], cost=v[4], swing=v[5] if len(v) > 5 else -1,
+                         lsect=v[6] if len(v) > 6 else -1)
                 self.out[v[0]].append(l)
                 self.inc[v[1]].append(l)
         self.by_sect = collections.defaultdict(list)
@@ -81,9 +85,10 @@ class Dump:
 
     def link_str(self, l, other):
         n = self.nodes.get(other, {})
-        return "%s%s -> node %d sect %s comp %s z %s cost %d%s" % (
+        return "%s%s%s -> node %d sect %s comp %s z %s cost %d%s" % (
             LINK_TYPES[l["type"]] if l["type"] < len(LINK_TYPES) else l["type"],
-            "" if not l["flags"] else "[" + flags(l["flags"], LINK_FLAGS) + "]", other, n.get("sect"), n.get("comp"), n.get("z"), l["cost"],
+            "" if not l["flags"] else "[" + flags(l["flags"], LINK_FLAGS) + "]",
+            "@%d" % l["lsect"] if l["lsect"] >= 0 else "", other, n.get("sect"), n.get("comp"), n.get("z"), l["cost"],
             " (blocked while swing door or bridge %d is moved)" % l["swing"] if l["swing"] >= 0 else "")
 
 
@@ -249,6 +254,21 @@ def diff_report(d, e, top):
     print("== link changes (sector -> sector, type: before -> after)")
     for delta, (fs, ts, t) in ch[:top]:
         print("   %5s -> %-5s %-8s %4d -> %-4d (%+d)" % (fs, ts, LINK_TYPES[t] if t < len(LINK_TYPES) else t, ca[(fs, ts, t)], cb[(fs, ts, t)], delta))
+
+    # Same link (node numbers match), different door/lift/breakable sector.
+    sc = collections.Counter()
+    for frm, ls in d.out.items():
+        if e.nodes.get(frm, {}).get("sect") != d.nodes[frm]["sect"]:
+            continue
+        other = {l["to"]: l for l in e.out.get(frm, [])}
+        for l in ls:
+            m = other.get(l["to"])
+            if m is not None and m["lsect"] != l["lsect"]:
+                sc[(d.nodes[frm]["sect"], d.nodes.get(l["to"], {}).get("sect"), l["lsect"], m["lsect"])] += 1
+    if sc:
+        print("== link sector changes (sector -> sector, link sector: before -> after)")
+        for (fs, ts, x, y), c in sc.most_common(top):
+            print("   %5s -> %-5s %5d -> %-5d x%d" % (fs, ts, x, y, c))
 
 
 def main():

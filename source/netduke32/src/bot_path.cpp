@@ -269,6 +269,8 @@ static bool Path_DoorOpening(int16_t sect)
         return false;
     if (BotNav_IsSEDoor(sect))
         return BotNav_SEDoorMoving(sect);  // Operating it again would stop it.
+    if (BotNav_IsOneShot(sect))
+        return BotNav_OneShotMoving(sect);
     if (Path_IsSwingDoor(sect))
         return BotNav_SwingMoving(sect);  // Turning either way: Use does nothing until it stops.
     if (BotNav_SlideSE(sect) >= 0)
@@ -295,6 +297,10 @@ static inline bool Path_SectorLockedShut(int16_t sect)
     int16_t const field = BotNav_FieldWall(sect);
     if (field >= 0)
         return (wall[field].cstat & CSTAT_WALL_BLOCK) != 0;
+    // A room its movers take elsewhere once, for good: shut until it gets
+    // where the graph was built (on its way there it is opening).
+    if (BotNav_IsOneShot(sect))
+        return !BotNav_OneShotDone(sect) && !BotNav_OneShotMoving(sect);
     bool const    locked     = (sector[sect].lotag & 16384) != 0;
     int32_t const lotag      = sector[sect].lotag & 0x3fff;
     bool const    heightDoor = (lotag == ST_20_CEILING_DOOR || lotag == ST_21_FLOOR_DOOR || lotag == ST_22_SPLITTING_DOOR || lotag == ST_29_TEETH_DOOR)
@@ -1714,18 +1720,34 @@ static int32_t Path_PickUnlockSwitch(int playerNum, int16_t sect)
     if (candidates < 2)
         return (fallback >= 0 || candidates == 0) ? fallback : only;
 
-    // Bounded: at most 3 short searches (think-time budget).
-    int32_t best = -1, bestCost = INT32_MAX, tried = 0;
-    for (int32_t i = 0; i < g_nav.numSwitches && tried < 3; i++)
+    // Bounded: at most 3 short searches (think-time budget), to the 3 nearest
+    // in a straight line. In index order the first 3 can all be on the far side
+    // of the shut door (E2L2's doors 73-77 have 5 door-face switches each side).
+    auto const p        = g_player[playerNum].ps;
+    int32_t    near3[3] = { -1, -1, -1 }, near3D[3] = { INT32_MAX, INT32_MAX, INT32_MAX };
+    for (int32_t i = 0; i < g_nav.numSwitches; i++)
     {
         auto const sw = &g_nav.switches[i];
         if (!Path_SwitchOpens(sw, sect))
             continue;
-        tried++;
-        auto const    n    = &g_nav.nodes[sw->standNode];
+        auto const    n = &g_nav.nodes[sw->standNode];
+        int32_t const d = Path_Dist2D(n->pos.x - p->pos.x, n->pos.y - p->pos.y);
+        for (int32_t k = 0; k < 3; k++)
+            if (d < near3D[k])
+            {
+                for (int32_t m = 2; m > k; m--) near3[m] = near3[m - 1], near3D[m] = near3D[m - 1];
+                near3[k] = i, near3D[k] = d;
+                break;
+            }
+    }
+
+    int32_t best = -1, bestCost = INT32_MAX;
+    for (int32_t k = 0; k < 3 && near3[k] >= 0; k++)
+    {
+        auto const    n    = &g_nav.nodes[g_nav.switches[near3[k]].standNode];
         int32_t const cost = BotPath_EstimateCost(playerNum, &n->pos, n->sect, 4000);
         if (cost >= 0 && cost < bestCost)
-            bestCost = cost, best = i;
+            bestCost = cost, best = near3[k];
     }
     return (best >= 0) ? best : fallback;
 }
