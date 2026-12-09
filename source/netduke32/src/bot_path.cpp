@@ -179,6 +179,7 @@ typedef struct
 } HeapItem_t;
 
 static uint32_t    costFieldClosed;
+static bool        astarBudgetHit;  // The last AStar_Search stopped at its budget, not for want of links.
 static int32_t    *astarG;
 static int32_t    *astarParent;      // Parent node.
 static int32_t    *astarParentLink;  // Link index used to reach the node.
@@ -374,24 +375,26 @@ static bool Path_BridgeSwitchable(int16_t sect)
     return BotNav_BridgeSE(sect) >= 0 && Path_SectorLockedShut(sect) && Path_HasLiveSwitch(sect);
 }
 
+static int32_t astarStart     = -1;  // Node the search starts from (where the bot stands).
+static int16_t astarStartSect = -1;  // The sector the bot stands in (cursectnum).
+
 // Extra planning cost for a link that needs a switch first. Remote doors'
 // switches are usually right next to them.
-static inline int32_t Path_LockedPenalty(NavLink_t const *l)
+static inline int32_t Path_LockedPenalty(NavLink_t const *l, int32_t from)
 {
     if ((l->flags & NLF_BREAK) && BotNav_BreakShut(l->sect))
         return BOTPATH_LOCKED_PENALTY / 2;  // Detour to shoot it open.
     int16_t const swing = BotNav_LinkSwing((int32_t)(l - g_nav.links));
     if (swing >= 0 && BotNav_BridgeSE(swing) >= 0 && BotNav_SwingInWay(swing))
         return BOTPATH_LOCKED_PENALTY / 4;  // A bridge to turn back at its switch first.
-    if (!Path_StillLocked(l))
-        return 0;
+    if (!Path_StillLocked(l) || (from == astarStart && l->sect == astarStartSect))
+        return 0;  // Open, or the bot stands inside it (Path_LinkUsable).
     return BotNav_IsRemoteDoor(l->sect) ? BOTPATH_LOCKED_PENALTY / 4 : BOTPATH_LOCKED_PENALTY;
 }
 
 static int32_t astarFuel;  // Jetpack fuel of the bot we are planning for.
 
 static BotPath_t const *astarBot;           // Bot we are planning for (NULL: no per-bot state).
-static int32_t          astarStart = -1;    // Node the search starts from (where the bot stands).
 static bool             astarIgnoreBlocks;  // Fallback search: shared failure blocks don't apply.
 static bool             astarHeld;          // The bot is held on a teleporter pad (transporter_hold).
 
@@ -766,6 +769,10 @@ static bool Path_LinkUsable(NavLink_t const *l, int32_t from)
     // recently gave up on the switch.
     if (Path_StillLocked(l))
     {
+        // A bot standing inside the lock's own sector (a stretch door that
+        // shut around it, E4L9 235) walks off from where it is.
+        if (from == astarStart && l->sect == astarStartSect)
+            return true;
         if (astarBot && (astarBot->detourSwitch >= 0 || (astarBot->giveUpSect == l->sect && gameTick < astarBot->giveUpUntil)))
             return false;
         if (!Path_HasLiveSwitch(l->sect))
@@ -1017,6 +1024,7 @@ static int32_t AStar_Search(BotPath_t const *bp, int32_t start, int32_t goalNode
         astarHeld        = (pn >= 0 && g_player[pn].ps) ? g_player[pn].ps->transporter_hold != 0 : false;
         astarBot         = bp;
         astarStart       = start;
+        astarStartSect   = (pn >= 0 && g_player[pn].ps) ? g_player[pn].ps->cursectnum : -1;
     }
 
     if (++astarGen >= 0x7fffffff)
@@ -1028,6 +1036,7 @@ static int32_t AStar_Search(BotPath_t const *bp, int32_t start, int32_t goalNode
     uint32_t const openStamp = astarGen * 2, closedStamp = astarGen * 2 + 1;
     vec3_t const   goalPos = g_nav.nodes[goalNode].pos;
     costFieldClosed        = 0;
+    astarBudgetHit         = false;
 
     heapLen                = 0;
     astarG[start]          = 0;
@@ -1059,7 +1068,10 @@ static int32_t AStar_Search(BotPath_t const *bp, int32_t start, int32_t goalNode
             bestH = h, best = cur;
 
         if (++expanded >= maxExpand)
+        {
+            astarBudgetHit = true;
             break;
+        }
 
         auto relax = [&](int32_t to, int32_t g, int32_t li)
         {
@@ -1083,7 +1095,7 @@ static int32_t AStar_Search(BotPath_t const *bp, int32_t start, int32_t goalNode
             if (astarStamp[to] == closedStamp || (padState >= 0 && Path_PadBlocks(padState, link)) || !Path_LinkUsable(link, cur) || !Path_FrameLinkOk(cur, to))
                 continue;
 
-            relax(to, astarG[cur] + link->cost + (bp ? Path_BadPenalty(bp, cur, to) : 0) + Path_LockedPenalty(link) + Path_FailPenalty(li), li);
+            relax(to, astarG[cur] + link->cost + (bp ? Path_BadPenalty(bp, cur, to) : 0) + Path_LockedPenalty(link, cur) + Path_FailPenalty(li), li);
         }
 
         // Across a moving sector's edge: whatever is next to us right now.
@@ -1129,6 +1141,7 @@ static bool Path_NodeHasWayOut(int playerNum, int32_t node)
     astarHeld    = p->transporter_hold != 0;
     astarBot     = &botPaths[playerNum];
     astarStart   = node;
+    astarStartSect = p->cursectnum;
     auto const n = &g_nav.nodes[node];
     for (int32_t l = n->firstLink, le = l + n->numLinks; l < le; l++)
         if (Path_LinkUsable(&g_nav.links[l], node))
@@ -1456,6 +1469,7 @@ bool BotPath_CostField(int playerNum, int32_t maxExpand)
     astarHeld  = g_player[playerNum].ps->transporter_hold != 0;
     astarBot   = &botPaths[playerNum];
     astarStart = start;
+    astarStartSect = g_player[playerNum].ps->cursectnum;
     if (++astarGen >= 0x7fffffff)
     {
         Bmemset(astarStamp, 0, astarCap * sizeof(uint32_t));
@@ -1502,7 +1516,7 @@ bool BotPath_CostField(int playerNum, int32_t maxExpand)
             int32_t const to   = link->to;
             if (astarStamp[to] == closedStamp || (padState >= 0 && Path_PadBlocks(padState, link)) || !Path_LinkUsable(link, cur) || !Path_FrameLinkOk(cur, to))
                 continue;
-            relax(to, astarG[cur] + link->cost + Path_BadPenalty(bp, cur, to) + Path_LockedPenalty(link) + Path_FailPenalty(li), li);
+            relax(to, astarG[cur] + link->cost + Path_BadPenalty(bp, cur, to) + Path_LockedPenalty(link, cur) + Path_FailPenalty(li), li);
         }
 
         if (padState != PAD_WALKED_ON)
@@ -1704,23 +1718,49 @@ void BotPath_MoveTo(int playerNum, vec3_t const *goal, int16_t goalSect, BotMove
     doorClaimedNow = -1;
 }
 
-// The switch to press for a locked / remote sector. Any switch with the
+// The cost of a detour to switch SW, searched as the detour will plan: no
+// locked link that is still shut. A switch behind another locked door is no
+// use (E4L8: switch 41 for sector 138 stands behind mover doors 53 and 54, and
+// bots retried that detour for its full 30 seconds). -1: no way there;
+// INT32_MAX: not known (the search hit its budget).
+static int32_t Path_DetourCost(int playerNum, int32_t sw)
+{
+    auto const    bp    = &botPaths[playerNum];
+    int32_t const start = Path_BotNode(playerNum), goal = g_nav.switches[sw].standNode;
+    if (start < 0)
+        return INT32_MAX;
+    if (start == goal)
+        return 0;
+    int32_t const keep = bp->detourSwitch;
+    int32_t       cost = 0;
+    bp->detourSwitch   = sw;
+    int32_t const end  = AStar_Search(bp, start, goal, 4000, &cost);
+    bp->detourSwitch   = keep;
+    if (end == goal)
+        return cost;
+    return astarBudgetHit ? INT32_MAX : -1;
+}
+
+// The switch to press for locked / remote sector SECT. Any switch with the
 // activator's lotag works (Path_SwitchOpens): take the cheapest to reach
-// (switches in index order, so ties break the same on every peer).
+// (switches in index order, so ties break the same on every peer). -1: none;
+// -2: every switch that opens it is out of reach while other locks stay shut.
 static int32_t Path_PickUnlockSwitch(int playerNum, int16_t sect)
 {
     int32_t fallback = BotNav_UnlockSwitch(sect);
     if (fallback >= 0 && Path_SwitchSpent(&g_nav.switches[fallback]))
         fallback = -1;
-    if (!BotNav_RemoteLotag(sect) && !BotNav_LockLotag(sect))
-        return fallback;
 
     int32_t candidates = 0, only = -1;
-    for (int32_t i = 0; i < g_nav.numSwitches; i++)
-        if (Path_SwitchOpens(&g_nav.switches[i], sect))
-            candidates++, only = i;
+    if (BotNav_RemoteLotag(sect) || BotNav_LockLotag(sect))
+        for (int32_t i = 0; i < g_nav.numSwitches; i++)
+            if (Path_SwitchOpens(&g_nav.switches[i], sect))
+                candidates++, only = i;
     if (candidates < 2)
-        return (fallback >= 0 || candidates == 0) ? fallback : only;
+    {
+        int32_t const sw = (fallback >= 0 || candidates == 0) ? fallback : only;
+        return (sw >= 0 && Path_DetourCost(playerNum, sw) < 0) ? -2 : sw;
+    }
 
     // Bounded: at most 3 short searches (think-time budget), to the 3 nearest
     // in a straight line. In index order the first 3 can all be on the far side
@@ -1743,15 +1783,30 @@ static int32_t Path_PickUnlockSwitch(int playerNum, int16_t sect)
             }
     }
 
-    int32_t best = -1, bestCost = INT32_MAX;
+    // The cheapest the search could price; else the nearest it could not
+    // finish; else the build's choice if it was not among them and is in
+    // reach. None: -2.
+    int32_t best = -1, bestCost = INT32_MAX, unknown = -1;
+    bool    fallbackTried = false;
     for (int32_t k = 0; k < 3 && near3[k] >= 0; k++)
     {
-        auto const    n    = &g_nav.nodes[g_nav.switches[near3[k]].standNode];
-        int32_t const cost = BotPath_EstimateCost(playerNum, &n->pos, n->sect, 4000);
-        if (cost >= 0 && cost < bestCost)
+        int32_t const cost = Path_DetourCost(playerNum, near3[k]);
+        fallbackTried |= near3[k] == fallback;
+        if (cost == INT32_MAX)
+        {
+            if (unknown < 0)
+                unknown = near3[k];
+        }
+        else if (cost >= 0 && cost < bestCost)
             bestCost = cost, best = near3[k];
     }
-    return (best >= 0) ? best : fallback;
+    if (best >= 0)
+        return best;
+    if (unknown >= 0)
+        return unknown;
+    if (fallback >= 0 && !fallbackTried && Path_DetourCost(playerNum, fallback) >= 0)
+        return fallback;
+    return -2;
 }
 
 static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goalSect, BotMove_t *out)
@@ -1928,7 +1983,8 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
     {
         auto const wp       = &bp->wp[bp->cur];
         int16_t    lockSect = -1;
-        if ((wp->linkFlags & NLF_LOCKED) && Path_SectorLockedShut(wp->linkSect))
+        // Not the one it stands in: it walks off from where it is (as A* plans).
+        if ((wp->linkFlags & NLF_LOCKED) && Path_SectorLockedShut(wp->linkSect) && wp->linkSect != p->cursectnum)
             lockSect = wp->linkSect;
         else if (bp->cur >= 1)
         {
@@ -1951,6 +2007,16 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
             int32_t const sw = (!gaveUp && bp->detourUntil < gameTick - 10 * REALGAMETICSPERSEC) ? Path_PickUnlockSwitch(playerNum, lockSect) : -1;
             if (!Path_HasLiveSwitch(lockSect))
                 bp->valid = 0;  // Nothing opens it any more: plan around it.
+            else if (sw == -2)
+            {
+                // Its switches are all behind other shut locks: plan around it
+                // for a while instead of setting out on a detour that fails.
+                bp->giveUpSect  = lockSect;
+                bp->giveUpUntil = gameTick + 15 * REALGAMETICSPERSEC;
+                bp->valid       = 0;
+                if (bot_debug)
+                    OSD_Printf("bot %d: sector %d is locked and no switch for it can be reached\n", playerNum, lockSect);
+            }
             else if (sw >= 0)
             {
                 bp->detourSwitch = sw;

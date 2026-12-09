@@ -60,7 +60,7 @@ def parse_map(buf):
     sprites = []
     for i in range(nsp):
         v = struct.unpack_from("<iiiHhbBBBBBbbhhhhhhhhhh", buf, o); o += 44
-        sprites.append(dict(i=i, x=v[0], y=v[1], z=v[2], picnum=v[4], sectnum=v[13], ang=v[15], lotag=v[20], hitag=v[21]))
+        sprites.append(dict(i=i, x=v[0], y=v[1], z=v[2], cstat=v[3], picnum=v[4], xrepeat=v[9], yrepeat=v[10], sectnum=v[13], ang=v[15], lotag=v[20], hitag=v[21]))
     return sectors, walls, sprites
 
 
