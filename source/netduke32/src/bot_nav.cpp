@@ -1424,6 +1424,7 @@ enum
     NAVFAIL_HEADROOM,  // Not enough room between floor and ceiling.
     NAVFAIL_LAYER,     // Ended on another floor than the target's.
     NAVFAIL_PAD,       // Crossed a teleporter pad, which would send us on.
+    NAVFAIL_UNDER,     // Ended in B's sector but under the ledge B stands on.
 };
 
 // Sweep a player-sized cylinder from A to B in short steps, letting it follow
@@ -1806,6 +1807,15 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
     }
 
     // Must end on B's floor, not on some other layer or copy of the place.
+    // Nor under a ledge B stands on: a node within the clip radius (163) of a
+    // higher floor stands at its height, but the walk stops at PLAYER_WALLDIST
+    // (164) from the wall, where the floor is the low one (E3L1: nodes beside
+    // ramp 309 stand 70 units over the water of 241 that "walked" up to them).
+    if (!swim && prevFloor - b->pos.z > PLAYER_STEP_HEIGHT + (4 << 8))
+    {
+        info->fail = NAVFAIL_UNDER;
+        return false;
+    }
     if ((sect == b->sect) || (klabs(prevFloor - b->pos.z) <= (8 << 8) && !Nav_OverlapsNode(sect, b)))
         return true;
     info->fail = NAVFAIL_LAYER;
@@ -2196,7 +2206,7 @@ static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
     // whose floor is within jump reach), a sprite to hop onto or over, or (in
     // the joining pass) a low opening: a window or vent, which in the air the
     // eye only needs to clear the top of.
-    bool jumpable = simFail || (navJumpAnyHeight && walkInfo.fail == NAVFAIL_HEADROOM);
+    bool jumpable = simFail || walkInfo.fail == NAVFAIL_UNDER || (navJumpAnyHeight && walkInfo.fail == NAVFAIL_HEADROOM);
     {
         int32_t const hit = walkInfo.blockHit;
         if ((hit & 49152) == 49152)
@@ -4727,6 +4737,7 @@ static void Nav_PairReason(int32_t ai, int32_t bi, char *out, int32_t outSize, b
         case NAVFAIL_VOID: why = "void"; break;
         case NAVFAIL_HEADROOM: why = "headroom"; break;
         case NAVFAIL_LAYER: why = "layer"; break;
+        case NAVFAIL_UNDER: why = "under-ledge"; break;
         case NAVFAIL_PAD: why = "teleporter pad"; break;
         case NAVFAIL_BLOCKED:
         {

@@ -2810,7 +2810,12 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
             if (n->pos.z - n->ceilz < (48 << 8))
                 wantZ = n->ceilz + PMINHEIGHT + (2 << 8), band = 2 << 8;
         }
-        if (p->pos.z > wantZ + band)
+        // Swimming, clipmove keeps the eye PLAYER_STEP_HEIGHT above the floor
+        // of any sector it moves into, and a swimmer rests 15 units off the
+        // bottom: one resting there cannot cross even into a sector with a
+        // level floor. Keep 24 units over the target's floor (E3L3 176 -> 66,
+        // a tunnel 20 units up; E1L4; E2L9; E3L11).
+        if (p->pos.z > min(wantZ + band, target.z - PLAYER_STEP_HEIGHT - (4 << 8)))
             out->bits |= BIT(SK_JUMP);
         else if (p->pos.z < wantZ - band)
             out->bits |= BIT(SK_CROUCH);
