@@ -44,7 +44,9 @@ static inline void Path_ClearMove(BotMove_t *out)
 
 static inline int32_t Path_Dist2D(int32_t dx, int32_t dy)
 {
-    return ksqrt((uint32_t)(dx * dx + dy * dy));
+    // 64-bit square: in 32 bits it overflows beyond about 46,000 units.
+    uint64_t const d2 = (uint64_t)((int64_t)dx * dx + (int64_t)dy * dy);
+    return ksqrt((uint32_t)min<uint64_t>(d2, UINT32_MAX));
 }
 
 // neartag finds a sprite only at a probe height (P_CheckSectors: eye level,

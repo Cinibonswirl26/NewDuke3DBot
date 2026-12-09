@@ -1558,12 +1558,12 @@ static bool Nav_TestMove(NavNode_t const *a, NavNode_t const *b, bool crouch, Na
                 continue;
             if (numNear < 8)
                 nearDoors[numNear++] = d;
-            if (!shutOk(&d, 1))
+            if (Nav_DoorRank(door->sect, a) > Nav_DoorRank(weak, a) && !shutOk(&d, 1))
                 info->doorSect = door->sect;
         }
         // Doors that open one passage together (E1L2's stretch walls 81 and
         // 82 pull apart): no one of them blocks it alone, all of them do.
-        if (info->doorSect == weak && numNear >= 2 && !shutOk(nearDoors, numNear))
+        if (info->doorSect == weak && numNear >= 2 && Nav_DoorRank(navWallDoors[nearDoors[0]].sect, a) > Nav_DoorRank(weak, a) && !shutOk(nearDoors, numNear))
             info->doorSect = navWallDoors[nearDoors[0]].sect;
     }
 
@@ -1579,7 +1579,7 @@ static bool Nav_TestMove(NavNode_t const *a, NavNode_t const *b, bool crouch, Na
             auto const    fd = &navFields[f];
             auto const    w1 = &wall[fd->wall], w2 = &wall[w1->point2];
             int32_t const wx0 = min(w1->x, w2->x), wx1 = max(w1->x, w2->x), wy0 = min(w1->y, w2->y), wy1 = max(w1->y, w2->y);
-            if (wx1 < x0 || wx0 > x1 || wy1 < y0 || wy0 > y1)
+            if (wx1 < x0 || wx0 > x1 || wy1 < y0 || wy0 > y1 || Nav_DoorRank(fd->sect, a) <= Nav_DoorRank(weak, a))
                 continue;
             int32_t const nw = w1->nextwall;
             wall[fd->wall].cstat = fd->cstat, wall[nw].cstat = fd->cstatNext;
