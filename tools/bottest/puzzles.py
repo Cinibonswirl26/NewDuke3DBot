@@ -9,6 +9,10 @@ A trigger fires a lotag (activateswitch, G_OperateActivators in sector.cpp):
     moves on one position, so one dial reaches four lotags, in order;
   - a TOUCHPLATE fires its lotag when walked on (hitag: how many times);
   - a door-tile wall with a lotag fires it when used.
+Not listed as triggers (they are no puzzle step): a train's SE fires its hitag
+and hitag + 1 as it arrives, a door's auto-close timer fires its sector's own
+activators, shooting-gallery targets fire their lotag when a whole group is
+down, and a destroyed reactor starts the master switches with its hitag.
 A lotag operates every ACTIVATOR with it (toggles its sector: a door opens or
 shuts), ACTIVATORLOCKED (locks or frees the sector), MASTERSWITCH (starts the
 sector's effectors once), force-field walls and RESPAWN sprites.

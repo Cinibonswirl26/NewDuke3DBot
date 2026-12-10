@@ -1652,7 +1652,7 @@ What is left: rockets at the fringe of the blast against a bot with little healt
 
 The user: "We need to add puzzle solving. Might have to work it out from the map file itself." `tools/bottest/puzzles.py` reads every map of the GRP and lists what the switch index did not model: dials, sectors with activators of several lotags, and activator lotags that no switch, touchplate or door tile fires.
 
-What it found on the 41 maps: 5 dials (E1L3 two, E3L2, E4L3, E4L11), 54 sectors with two or more activator lotags, and 48 lotags nothing known fires. About a dozen of those carry the number of a C-9 canister or a reactor: a door that opens when the charge is blown. That trigger is not modelled yet.
+What it found on the 41 maps: 5 dials (E1L3 two, E3L2, E4L3, E4L11), 54 sectors with two or more activator lotags, and 48 lotags nothing known fires. Read against the game source, those are fired in ways that are no puzzle step: a train's SE fires its hitag and hitag + 1 as it arrives (E1L4 148, E2L7 145), a door's auto-close timer and the squish guard fire a sector's own activators (`activatebysector`), shooting-gallery targets (DUCK, TARGET) fire their lotag when all of a group are down, and a destroyed reactor starts the master switches with its hitag. A C-9 canister with the same number as an activator is chance: its lotag is a delay and its hitag a blast chain.
 
 E3L2's vault (clip 5) is the worked case. Three ceiling doors, 40, 41 and 42, stand in a row, 64 wide and 64 apart. Each has a dip switch of its own (lotags 9604 to 9606, on the face of a platform in room 129) and all three hang on a dial (lotag 9600) that toggles one, two or three of them per press. Three things were wrong:
 
@@ -1674,6 +1674,6 @@ Sent to the vault (`bot_goto 176`), one bot presses the three dips in turn and w
 
 E1L3's extra stuck events are in sectors 142, 310, 312 and 459, where it had them before, on links without a door. Its 16 more failed goals are plans from rooms 210 and 212 after the bot gave up on breakable 233 (the open case of trap regions behind breakables), which the seeds before hit twice.
 
-Next for puzzles: lotags fired by blowing up a C-9 or a reactor, E1L4's submarine (clip 6), and E4L3's dial, which moves four SE25 pistons.
+Next for puzzles: E1L4's submarine (clip 6), E4L3's dial, which moves four SE25 pistons, and the 54 sectors with several activator lotags outside E3L2 (E4L10 has 24).
 
 `determinism.sh` identical on E1L1, E2L4, E4L2, E3L2 and E1L3; the determinism-reviewer found no hazards.
