@@ -26,6 +26,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "duke3d.h"
 #include "dukebot.h"
 #include "bot_combat.h"
+#include "bot_debug.h"
 #include "dnames.h"
 
 DukeBotAI_t botAI[MAXPLAYERS];
@@ -1119,6 +1120,9 @@ void DukeBot_GetInput(int snum, input_t *syn)
                                 | (roaming ? BOTPATH_CTX_ROAM : 0) | ((t.moveFlags & BOT_MOVE_STRAFE) ? BOTPATH_CTX_STRAFE : 0);
 
         BotPath_SetGoalId(snum, gItemSpr ? bot->goalSprite : roaming ? BOTPATH_GOAL_ROAM + max(bot->roamNode, 0) : BOTPATH_GOAL_PLAYER + bot->goalPlayer);
+
+        BotDebug_NoteGoal(snum, gItemSpr ? bot->goalSprite : roaming ? BOTPATH_GOAL_ROAM + max(bot->roamNode, 0) : BOTPATH_GOAL_PLAYER + bot->goalPlayer,
+                          botPaths[snum].dbgCtx);
 
         BotMove_t mv;
         BotPath_MoveTo(snum, &goal, goalSect, &mv);

@@ -746,6 +746,67 @@ static struct
     vec3_t   pos;
 } botLastShot[MAXPLAYERS];
 
+static struct
+{
+    int32_t  cur, prev;
+    uint32_t curSince, prevLeft;
+} botGoalHist[MAXPLAYERS];
+
+void BotDebug_NoteGoal(int playerNum, int32_t goalId, int ctx)
+{
+    if ((unsigned)playerNum >= MAXPLAYERS)
+        return;
+    auto const h = &botGoalHist[playerNum];
+    if (goalId == h->cur)
+        return;
+    // A -> B -> A, with B held under three seconds and A left under three seconds ago.
+    if (bot_debug >= 2 && goalId == h->prev && gameTick - h->prevLeft < 90)
+        OSD_Printf("FLIP p%d goal %d -> %d -> %d, away %d ticks, ctx %d\n", playerNum, goalId, h->cur, goalId, (int)(gameTick - h->prevLeft), ctx);
+    h->prev = h->cur, h->prevLeft = gameTick;
+    h->cur = goalId, h->curSince = gameTick;
+}
+
+// Back and forth: a bot whose direction of travel turns round twice within two
+// seconds (DITHER line, with what it was heading for both times).
+static struct
+{
+    vec2_t   hist[16];  // Movement over each of the last 16 half-seconds' ticks (ring of per-tick positions).
+    uint32_t lastRev, lastSee;
+    int32_t  lastRevGoal, seeTicks;
+} botDither[MAXPLAYERS];
+
+static void BotDebug_TrackDither(void)
+{
+    for (int32_t ALL_PLAYERS(i))
+    {
+        auto const ps = g_player[i].ps;
+        if (ps == NULL || !g_player[i].isBot)
+            continue;
+        auto const   dh  = &botDither[i];
+        if (botAI[i].statSeeTicks != dh->seeTicks)
+            dh->seeTicks = botAI[i].statSeeTicks, dh->lastSee = gameTick;
+        int const    k   = gameTick & 15;
+        vec2_t const now = { ps->pos.x, ps->pos.y };
+        // Movement over the last 5 ticks against the 5 before them.
+        vec2_t const a = dh->hist[(k - 5) & 15], b = dh->hist[(k - 10) & 15];
+        dh->hist[k]    = now;
+        if (ps->dead_flag || gameTick < 16)
+            continue;
+        vec2_t const v1 = { now.x - a.x, now.y - a.y }, v0 = { a.x - b.x, a.y - b.y };
+        if (klabs(v1.x) + klabs(v1.y) < 120 || klabs(v0.x) + klabs(v0.y) < 120 || klabs(v1.x) + klabs(v1.y) > 2000 || klabs(v0.x) + klabs(v0.y) > 2000)
+            continue;
+        if (klabs(G_GetAngleDelta(getangle(v0.x, v0.y), getangle(v1.x, v1.y))) < 768)
+            continue;
+        if (gameTick - dh->lastRev < 8)
+            continue;  // The same turn.
+        if (dh->lastRev && gameTick - dh->lastRev < 60)
+            OSD_Printf("DITHER p%d pos %d %d sect %d goal %d then %d, %d ticks apart, saw %d ago, wp %d/%d link %d\n", i, ps->pos.x, ps->pos.y, ps->cursectnum,
+                       dh->lastRevGoal, botGoalHist[i].cur, (int)(gameTick - dh->lastRev), (int)min<uint32_t>(gameTick - dh->lastSee, 9999), botPaths[i].cur,
+                       botPaths[i].len, (botPaths[i].valid && botPaths[i].cur < botPaths[i].len) ? botPaths[i].wp[botPaths[i].cur].linkType : -1);
+        dh->lastRev = gameTick, dh->lastRevGoal = botGoalHist[i].cur;
+    }
+}
+
 // Each player's own rocket nearest to them, as last seen in flight.
 static struct
 {
@@ -1219,6 +1280,8 @@ void BotDebug_EndTick(void)
 
     if (bot_debug)
         BotDebug_TrackRockets();
+    if (bot_debug >= 2)
+        BotDebug_TrackDither();
 
     // Due bot_at commands, in the order given.
     for (int32_t i = 0; i < botAtCount;)
