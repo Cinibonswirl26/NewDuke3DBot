@@ -624,8 +624,8 @@ typedef struct
 static NavSavedSector_t *navSavedSectors;
 static int32_t           navNumSavedSectors;
 static uint16_t          navSavedPlayerCstat[MAXPLAYERS];
-static int16_t           navFanSprite[64];  // Fans made non-blocking for the build...
-static uint16_t          navFanCstat[64];   // ...and their flags before.
+static int16_t           navFanSprite[1024];  // Fans made non-blocking for the build...
+static uint16_t          navFanCstat[1024];   // ...and their flags before.
 static int32_t           navNumFans;
 static vec2_t           *navSavedWalls;  // Every wall's position, once a wall-moving door moved.
 
@@ -1051,13 +1051,34 @@ static void Nav_HidePlayers(void)
     }
 }
 
+// A prop the game's script breaks at a few hits and that never comes back:
+// a desk phone, a lamp, a mop, a food tray (GAME.CON's breakobject actors,
+// strength WEAK or MEDIUMSTRENGTH). A player stands on a blocking face
+// sprite's top anywhere in a square around it, so E4L2's desk phone 675 put
+// a row of nodes 6 units over the counter, with walks up to them from the
+// floor 30 units below; once someone shot the phone the nodes hung in the
+// air and bots slid along the counter for 17 seconds. Tougher actors
+// (barrels that explode, the women) stay as they are.
+bool BotNav_IsBreakProp(int32_t i)
+{
+    if ((unsigned)i >= MAXSPRITES)
+        return false;
+    auto const s = &sprite[i];
+    if ((s->statnum != STAT_ACTOR && s->statnum != STAT_ZOMBIEACTOR) || (s->cstat & (CSTAT_SPRITE_BLOCK | CSTAT_SPRITE_ALIGNMENT_MASK)) != CSTAT_SPRITE_BLOCK
+        || s->picnum == APLAYER || A_CheckEnemySprite(s))
+        return false;
+    int32_t const strength = G_DefaultActorHealthForTile(s->picnum);
+    return strength >= 1 && strength <= 10;
+}
+
 // Fans block until shot, and bots shoot one in their way (bot_path.cpp):
-// build as if they were broken. Nav_RestoreWorld puts them back.
+// build as if they were broken. Breakable props the same.
+// Nav_RestoreWorld puts them back.
 static void Nav_HideFans(void)
 {
     navNumFans = 0;
     for (int32_t i = 0; i < MAXSPRITES && navNumFans < ARRAY_SSIZE(navFanSprite); i++)
-        if (sprite[i].statnum != MAXSTATUS && sprite[i].picnum == FANSPRITE && (sprite[i].cstat & CSTAT_SPRITE_BLOCK))
+        if (sprite[i].statnum != MAXSTATUS && ((sprite[i].picnum == FANSPRITE && (sprite[i].cstat & CSTAT_SPRITE_BLOCK)) || BotNav_IsBreakProp(i)))
         {
             navFanSprite[navNumFans] = (int16_t)i, navFanCstat[navNumFans++] = sprite[i].cstat;
             sprite[i].cstat &= ~(CSTAT_SPRITE_BLOCK | CSTAT_SPRITE_BLOCK_HITSCAN);
@@ -2328,7 +2349,10 @@ static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
         navStoop      = 1;
         bool const ok = Nav_TestMove(a, b, false, &sinfo);
         navStoop      = 0;
-        if (ok && sinfo.maxDrop <= NAV_DROP_MIN)
+        // A lip of nearly a full step needs the replay like any tall rise:
+        // a settled eye is too low for it (E4L3 211's floor up to crate 207,
+        // exactly 20 units: bots pushed at the crate 164 units out).
+        if (ok && sinfo.maxDrop <= NAV_DROP_MIN && (!tallRise || Nav_TestWalkSim(a, b)))
         {
             if ((b->flags & NNF_DOOR) && Nav_DoorRank(b->sect, a) > Nav_DoorRank(sinfo.doorSect, a))
                 sinfo.doorSect = b->sect;

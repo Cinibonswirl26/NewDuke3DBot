@@ -1524,3 +1524,27 @@ All 41 maps, 2 seeds, against cabf3d9: nothing moved beyond the spread of the se
 How much the routes themselves differ was not measured; there is no report number for it yet. The planned trip cost in the report now includes the bias, so "slow trips" (actual over twice the planned) reads lower than in earlier sweeps.
 
 `determinism.sh` identical on E1L1, E2L4 and E4L2; the determinism-reviewer found no hazards.
+
+### From the clip review: props that break, lips a settled eye cannot climb, bots that stare at the floor (2026-12-10)
+
+The user reviewed 14 filmed moments (`bot_clip`, the "Dumb Bot Moments" page). Three causes are fixed here.
+
+- **Weak props held routes up (clip 2, E4L2 145).** getzrange stands a player on a blocking sprite's top, so nodes were sampled on the desk phone and lamp of a counter, 30 units over the floor, with walk links up from the floor. The props break (`breakobject` actors of `WEAK` or `MEDIUMSTRENGTH`: phones, lamps, mops, food) and never come back; after that the links led up to nothing and a bot pushed at the counter, turning back and forth. Such props (`BotNav_IsBreakProp`: a blocking, upright, non-enemy actor with 1 to 10 health) are hidden for the build like fans, and a bot shoots one in its way like a fan (`Path_IsFan`). E4L2's main part grew from 28,411 to 28,585 nodes.
+- **A lip of a full step into a crawl space (clips 3 and 12, E4L3 211, E1L3 428).** The rule that walks upright into a crawl space (headroom failed, rise within a step) skipped the replay that every other rise over 18 units gets. From a settled eye an exact 20-unit lip is not climbable: the bot stood 164 units out, pushing at the crate. The stoop link now needs `Nav_TestWalkSim` too when the rise is tall. It changed links on five maps.
+- **Waiting bots (clip 8, E2L3 407).** 81% of the "noplan" stuck seconds are bots standing on a taken item's spot for the few seconds until it is back (the 2026-12-09 rule). They kept whatever heading the walk ended on, often a wall or a drop, and nothing ever levelled the pitch after a fight: aiming is the only code that sets it. A waiting bot now faces the longest clear direction of eight feelers, and a bot with nobody in sight brings its pitch back to level by up to 8 a tick (not the baseline bots).
+
+All 41 maps, 2 seeds. Each column is one more change on top of the one before.
+
+| metric | 24f0a3a | props | lip | waiting view |
+|---|---|---|---|---|
+| stuck events /bot-min | 1.21 | 1.16 | 1.15 | WT_EV |
+| stuck s /bot-min | 5.07 | 4.96 | 5.00 | WT_S |
+| pushing-wall events | 371 | 338 | 334 | WT_PW |
+| stranded s /bot-min | 2.10 | 1.97 | 1.93 | WT_STR |
+| rooms visited % | 83.0 | 82.3 | 82.5 | WT_R |
+| items picked | 15,305 | 15,398 | 15,392 | WT_I |
+| kills /bot-min | 5.09 | 5.11 | 5.12 | WT_K |
+
+Per map: E4L2 −0.54 stuck events per bot-minute with the prop change, E1L3 −0.84 with the lip change.
+
+Still open from the review: the E4L5 jetpack loop (clip 1), plans that fail on jetpack-only links (clip 4), the E1L4 submarine (clip 6), standing on a sprite with the route below (clips 7 and 14), RPG and pipebomb self-kills (clips 10 and 13), E1L2's jumping route (clip 11), and the E3L2 switch puzzle (clip 5).

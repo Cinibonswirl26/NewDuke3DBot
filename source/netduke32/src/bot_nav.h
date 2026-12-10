@@ -226,6 +226,7 @@ void BotNav_DrawOverhead(int32_t cposx, int32_t cposy, int32_t xvect, int32_t yv
 
 // Nearest node to a point (floor or eye height) in or around a sector.
 // Returns -1 if nothing is within maxDist.
+bool BotNav_IsBreakProp(int32_t spriteNum);  // A weak scripted prop: built as broken, shot when in the way.
 int32_t BotNav_NearestNode(vec3_t const *pos, int16_t sect, int32_t maxDist);
 // Same, for a player standing at pos (feet): nodes above step height are a last resort.
 int32_t BotNav_NearestNodeEx(vec3_t const *pos, int16_t sect, int32_t maxDist, bool standing, uint16_t excludeFlags = 0);

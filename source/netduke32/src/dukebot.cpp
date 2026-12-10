@@ -941,6 +941,7 @@ void DukeBot_GetInput(int snum, input_t *syn)
     syn->svel    = 0;
     syn->q16avel = 0;
     syn->q16horz = 0;
+    bool pitchAimed = false;  // The path code aimed the pitch this tick (a blast).
     syn->bits    = 0;
     syn->extbits = 0;
 
@@ -1125,6 +1126,21 @@ void DukeBot_GetInput(int snum, input_t *syn)
 
         if ((!seePlayer || mv.faceUse) && mv.faceAngle >= 0)
             t.faceAngle = mv.faceAngle;
+        // Standing on a taken item's spot until it is back: watch the room
+        // (the longest clear direction of eight), not the wall or the drop the
+        // walk there happened to end facing (E2L3 407).
+        if (gItemSpr && mv.arrived && !seePlayer && !mv.faceUse && DukeBot_ItemRespawnTicks(bot->goalSprite) >= 0)
+        {
+            int32_t bestDist = 0, bestAng = -1;
+            for (int32_t k = 0; k < 8; k++)
+            {
+                int32_t const d = BotPath_FeelerDist(snum, k * 256, 8192);
+                if (d > bestDist)
+                    bestDist = d, bestAng = k * 256;
+            }
+            if (bestAng >= 0)
+                t.faceAngle = bestAng;
+        }
         if (seePlayer && mv.faceUse)
             syn->bits &= ~BIT(SK_FIRE);  // Turned away to open a door: don't waste the shot.
 
@@ -1147,6 +1163,7 @@ void DukeBot_GetInput(int snum, input_t *syn)
                 int32_t const zAngle = 100 - ((mv.aimZ - p->pos.z) * 8) / range;
                 int32_t const dHoriz = zAngle - fix16_to_int(p->q16horiz);
                 syn->q16horz         = min(max(fix16_from_int(zAngle) - p->q16horiz, F16(-MAXHORIZ)), F16(MAXHORIZ));
+                pitchAimed           = true;
                 syn->bits |= BIT(SK_AIMMODE);
                 int32_t const dAng = G_GetAngleDelta(pSpr->ang, mv.faceAngle);
                 if (klabs(dAng) < 24 && klabs(dHoriz) < 6 && (mv.wantWeapon < 0 || p->curr_weapon == mv.wantWeapon))
@@ -1245,6 +1262,12 @@ void DukeBot_GetInput(int snum, input_t *syn)
             turn = ksgn(delta);
         syn->q16avel = fix16_from_int(clamp(turn, -maxTurn, maxTurn));
     }
+
+    // Nobody to aim at: bring the view back to level over a few ticks. Aiming
+    // is the only thing that sets the pitch, so a bot kept the last fight's
+    // pitch and ran around looking at the floor or the ceiling.
+    if (!baseline && !seePlayer && !pitchAimed && syn->q16horz == 0)
+        syn->q16horz = fix16_from_int(clamp(100 - fix16_to_int(p->q16horiz), -8, 8));
 
     // Test report counters (never read by decisions).
     if (seePlayer)

@@ -673,7 +673,8 @@ static bool Path_IsFan(int32_t i)
     if ((unsigned)i >= MAXSPRITES || sprite[i].statnum == MAXSTATUS || !(sprite[i].cstat & CSTAT_SPRITE_BLOCK))
         return false;
     int32_t const pic = sprite[i].picnum;
-    return pic == FANSPRITE || pic == GRATE1 || pic == CIRCLEPANNEL || pic == PANNEL1 || pic == PANNEL2 || pic == PANNEL3;
+    // Weak props too (a mop, a desk lamp): the graph is built without them.
+    return pic == FANSPRITE || pic == GRATE1 || pic == CIRCLEPANNEL || pic == PANNEL1 || pic == PANNEL2 || pic == PANNEL3 || BotNav_IsBreakProp(i);
 }
 
 // The fan that a player-sized move from here towards target runs into, or -1.

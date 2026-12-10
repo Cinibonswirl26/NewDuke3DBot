@@ -283,6 +283,9 @@ Things that will bite you:
   player 164 away and ignores a wall's line for a move that starts on or behind it. A replica test
   from a node in that band can slip through a wall no moving player passes (E4L3 47's ledge). The
   jump test starts from pushmove with `PLAYER_WALLDIST + 5`, at 165 or more.
+- Weak breakable props (`BotNav_IsBreakProp`: phones, lamps, mops, food; blocking upright actors with 1 to 10
+  health) are hidden for the build like fans, since a node on a prop's top floats once it breaks, and a bot shoots
+  one in its way (`FAN` log line). Nothing but aiming sets a bot's pitch, so a bot with nobody in sight levels it.
 - Windows headers define `near` and `far` as macros: don't use them as names (the Windows
   CI build catches this).
 
