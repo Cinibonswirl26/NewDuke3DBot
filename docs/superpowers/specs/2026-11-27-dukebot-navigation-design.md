@@ -1537,14 +1537,18 @@ All 41 maps, 2 seeds. Each column is one more change on top of the one before.
 
 | metric | 24f0a3a | props | lip | waiting view |
 |---|---|---|---|---|
-| stuck events /bot-min | 1.21 | 1.16 | 1.15 | WT_EV |
-| stuck s /bot-min | 5.07 | 4.96 | 5.00 | WT_S |
-| pushing-wall events | 371 | 338 | 334 | WT_PW |
-| stranded s /bot-min | 2.10 | 1.97 | 1.93 | WT_STR |
-| rooms visited % | 83.0 | 82.3 | 82.5 | WT_R |
-| items picked | 15,305 | 15,398 | 15,392 | WT_I |
-| kills /bot-min | 5.09 | 5.11 | 5.12 | WT_K |
+| stuck events /bot-min | 1.21 | 1.16 | 1.15 | 1.20 |
+| stuck s /bot-min | 5.07 | 4.96 | 5.00 | 5.13 |
+| pushing-wall events | 371 | 338 | 334 | 371 |
+| stranded s /bot-min | 2.10 | 1.97 | 1.93 | 2.06 |
+| rooms visited % | 83.0 | 82.3 | 82.5 | 81.9 |
+| items picked | 15,305 | 15,398 | 15,392 | 15,246 |
+| kills /bot-min | 5.09 | 5.11 | 5.12 | 5.07 |
 
 Per map: E4L2 −0.54 stuck events per bot-minute with the prop change, E1L3 −0.84 with the lip change.
+
+The waiting view is a change to how bots look, not to where they go, and its column is within the spread of the seeds for the stuck numbers. Over 4 seeds against the lip build it reads: stuck s 5.16 -> 5.22, rooms 82.4% -> 82.6%, kills /bot-min 5.09 -> 5.04, enemy in sight 37.5% -> 37.2%. The small drop in fighting is consistent across the seeds: a bot whose view is level has further to pitch when the next enemy is above or below it. Kept for how it looks; all eight bots run the same code, so this is the pace of the fights, not a bot getting worse against another.
+
+`determinism.sh` identical on E1L1, E2L4, E4L2, E4L3 and E2L3; the determinism-reviewer found no hazards.
 
 Still open from the review: the E4L5 jetpack loop (clip 1), plans that fail on jetpack-only links (clip 4), the E1L4 submarine (clip 6), standing on a sprite with the route below (clips 7 and 14), RPG and pipebomb self-kills (clips 10 and 13), E1L2's jumping route (clip 11), and the E3L2 switch puzzle (clip 5).
