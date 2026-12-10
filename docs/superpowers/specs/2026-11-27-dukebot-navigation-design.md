@@ -1624,3 +1624,26 @@ All 41 maps, 2 seeds, against the build before: stuck events 1.23 to 1.21 per bo
 For clip 10 (bots killed by their own rockets, about 250 a sweep): `BotDebug_NoteShot` records each splash-weapon fire decision and the debug code tracks each player's nearest own rocket; a self-kill prints `SELFKILL` (ticks since the decision, expected impact distance, what the line of fire hit) and `SELFROCKET` (the rocket's last distance from the bot, how far it flew, height). First reading: nine in ten self-kills come within 10 ticks of a decision that expected the impact 2,000 units or more away, so the rocket hits something the single hitscan from the eye does not see.
 
 `determinism.sh` identical on E1L1, E2L4, E4L2, E3L1 and E2L7; the determinism-reviewer found no hazards.
+
+### Rockets that killed their owner (2026-12-10)
+
+Clip 10 ("bad RPG usage"). The `SELFKILL`/`SELFROCKET` lines of one sweep: half of the fatal rockets went off within two ticks of leaving, 340 to 1,000 units from the bot, when the fire decision had expected the impact 2,500 units or more away. A rocket leaves `FireDelay` ticks after the press (RPG 4, devastator 3), from wherever the player then stands and points; the bot had judged the line of fire at the press and then turned (the target lost, a path to follow) or run on about 100 units a tick, past a corner or a door frame.
+
+- **Held aim.** The fire decision stores its angle and pitch; `BotCombat_HeldShot` gives them back until the rocket is out, and `dukebot.cpp` turns to them after everything else has had its say.
+- **The line from where we will be.** The decision repeats its hitscan from the position `FireDelay` ticks ahead at the present velocity; a hit nearer than the safe distance (or a position outside the map) holds fire.
+
+All 41 maps, 2 seeds:
+
+| metric | before | held aim | + line ahead |
+|---|---|---|---|
+| own-rocket deaths | 266 | 211 | 169 |
+| of which RPG | 160 | 121 | 89 |
+| of which devastator | 94 | 81 | 71 |
+| self damage /bot-min | 10.60 | 8.86 | 7.91 |
+| damage per rocket (RPG) | 25.9 | 25.9 | 28.7 |
+| kills /bot-min | 5.06 | 5.09 | 5.02 |
+| firing when in sight % | 69.8 | 69.9 | 69.2 |
+
+What is left: rockets at the fringe of the blast against a bot with little health, and early explosions the two lines still miss.
+
+`determinism.sh` identical on E1L1, E2L4, E4L2 and E3L8; the determinism-reviewer found no hazards.

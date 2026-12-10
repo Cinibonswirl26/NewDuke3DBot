@@ -47,5 +47,6 @@ void BotCombat_Perceive(int snum, BotTick_t *t);
 void BotCombat_Fight(int snum, BotTick_t *t, input_t *syn);
 void BotCombat_Evade(int snum, BotTick_t *t, input_t *syn);
 void BotCombat_Inventory(int snum, BotTick_t *t, input_t *syn);
+bool BotCombat_HeldShot(int snum, int32_t *ang, int32_t *horiz);  // A rocket is about to leave: hold this aim.
 
 #endif

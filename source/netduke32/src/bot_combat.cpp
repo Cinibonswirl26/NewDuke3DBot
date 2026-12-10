@@ -27,6 +27,7 @@ typedef struct
     int32_t target;          // Player we are aiming at (-1: none).
     int32_t acquireTick;     // When we last (re)acquired the target.
     int32_t reactUntil;      // No firing before this tick (reaction time).
+    int32_t shotTick, shotAng, shotHoriz;  // A rocket's fire press: when, and where we pointed (BotCombat_HeldShot).
     int32_t aimErrAng;       // Aim error, Build angle units, settles while we track.
     int32_t aimErrHoriz;     // Aim error, horiz units.
     int32_t strafeDir;       // -1 / +1.
@@ -67,6 +68,25 @@ void BotCombat_Reset(int snum)
     c->strafeDir  = (snum & 1) ? 1 : -1;
     c->lastHealth = g_player[snum].ps ? sprite[g_player[snum].ps->i].extra : 0;
     for (int32_t i = 0; i < MAXPLAYERS; i++) c->noticed[i] = c->sighted[i] = INT32_MIN / 2;
+}
+
+// A rocket leaves a few ticks after the fire press (FireDelay), wherever the
+// player points by then: the line of fire was checked at the press, so the bot
+// holds that aim until the rocket is out. (Half of all self-kills were rockets
+// that went off within two ticks of leaving, the impact expected thousands of
+// units away: the bot had turned to a wall or a corner beside it.)
+bool BotCombat_HeldShot(int snum, int32_t *ang, int32_t *horiz)
+{
+    auto const c = &botCombat[snum];
+    auto const p = g_player[snum].ps;
+    int const  w = p->curr_weapon;
+    if (w != RPG_WEAPON && w != DEVISTATOR_WEAPON)
+        return false;
+    int32_t const delay = PWEAPON(snum, w, FireDelay);
+    if (c->shotTick <= 0 || gameTick - c->shotTick > delay + 1 || p->kickback_pic > delay)
+        return false;
+    *ang = c->shotAng, *horiz = c->shotHoriz;
+    return true;
 }
 
 void BotCombat_ResetAll(void)
@@ -510,10 +530,31 @@ static void Combat_AimAndFire(int snum, BotTick_t *t, input_t *syn)
                 impact = min(impact, aimDist);
             int32_t const closing = max((trackVel[snum].x * hx + trackVel[snum].y * hy) / max(FindDistance2D(hx, hy), 1), 0);
             fire                  = impact - closing * (impact / Combat_ProjectileSpeed(w)) >= safe;
+            // The rocket leaves FireDelay ticks after the press, from where we
+            // have run to by then (100 units a tick: past a corner or a door
+            // frame): the same line from there must be clear as well.
+            if (fire && (w == RPG_WEAPON || w == DEVISTATOR_WEAPON))
+            {
+                int32_t const delay = PWEAPON(snum, w, FireDelay);
+                vec3_t        from  = { p->pos.x + trackVel[snum].x * delay, p->pos.y + trackVel[snum].y * delay, p->pos.z };
+                int16_t       sect  = p->cursectnum;
+                updatesector(from.x, from.y, &sect);
+                if (sect < 0)
+                    fire = false;
+                else
+                {
+                    hitdata_t later = {};
+                    hitscan(&from, sect, sintable[(shotAng + 512) & 2047], sintable[shotAng], zvel, &later, CLIPMASK1);
+                    if (later.sprite != po->i && FindDistance2D(later.x - from.x, later.y - from.y) < safe)
+                        fire = false;
+                }
+            }
             // A rocket that blows up far from them (a railing, a corner in
             // between) is wasted.
             if (w == RPG_WEAPON && hit.sprite != po->i && FindDistance2D(hit.x - aim.x, hit.y - aim.y) > 1024)
                 fire = false;
+            if (fire && (w == RPG_WEAPON || w == DEVISTATOR_WEAPON))
+                c->shotTick = gameTick, c->shotAng = shotAng, c->shotHoriz = fix16_to_int(p->q16horiz + syn->q16horz);
             if (fire)  // hit: 0 wall or floor, 1 the target, 2 another sprite
                 BotDebug_NoteShot(snum, w, impact, aimDist, d, hit.sprite == po->i ? 1 : hit.sprite >= 0 ? 2 : 0, closing);
             break;

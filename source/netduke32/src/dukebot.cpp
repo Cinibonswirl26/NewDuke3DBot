@@ -1268,6 +1268,15 @@ void DukeBot_GetInput(int snum, input_t *syn)
         syn->q16avel = fix16_from_int(clamp(turn, -maxTurn, maxTurn));
     }
 
+    // A rocket about to leave goes where it was aimed when fire was pressed.
+    int32_t heldAng, heldHoriz;
+    if (!baseline && BotCombat_HeldShot(snum, &heldAng, &heldHoriz))
+    {
+        syn->q16avel = fix16_from_int(clamp(G_GetAngleDelta(pSpr->ang, heldAng), -160, 160));
+        syn->q16horz = clamp(fix16_from_int(heldHoriz) - p->q16horiz, F16(-MAXHORIZ), F16(MAXHORIZ));
+        pitchAimed   = true;
+    }
+
     // Nobody to aim at: bring the view back to level over a few ticks. Aiming
     // is the only thing that sets the pitch, so a bot kept the last fight's
     // pitch and ran around looking at the floor or the ceiling.
