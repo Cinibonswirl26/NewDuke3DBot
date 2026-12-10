@@ -61,7 +61,7 @@ replica). Every tick, `G_DoMoveThings` calls `DukeBot_GetInput` for each bot.
 that `P_ProcessInput` runs like a human player's.
 
 Hook points into upstream code (keep these minimal so the fork stays mergeable):
-- `game.cpp`: the per-tick bot input with think timing, the Pre/PostPlayerInput hooks, `BotDebug_EndTick`, the overhead-map overlay, and `bot_turbo` in the main loop.
+- `game.cpp`: the per-tick bot input with think timing, the Pre/PostPlayerInput hooks, `BotDebug_EndTick`, the overhead-map overlay, `bot_turbo` in the main loop, and `BotDebug_FrameDrawn` before the frame is shown (`bot_clip`).
 - `premap.cpp`: `BotNav_BuildForMap` and `BotDebug_MapLoaded`.
 - `osdcmds.cpp`: `BotDebug_RegisterCommands`.
 - `actors.cpp`: `BotDebug_PlayerHit` in `A_IncurDamage` (combat metrics; observation only).
@@ -129,6 +129,8 @@ python3 -I tools/bottest/navquery.py old.nav diff new.nav   # two builds of one 
 python3 -I tools/bottest/clipsprites.py $DUKE3D_GRP tools/bottest/logs-s1   # which sprites block bots (STUCKC), by type and worst sprites
 python3 -I tools/bottest/plancut.py tools/bottest/logs-s1 [--maps E1L2,E4L7] [--across]   # why plans fail (PLANCUT lines: the cut links by reason; --across: plans between components)
 python3 -I tools/bottest/stuckwhy.py tools/bottest/logs-s1 tools/bottest/logs-s2 [--maps E2L6] [--top 6] [--door]   # what the dumb stuck seconds are (STUCKW lines), by group, map and sector; --door: the door seconds, by detour
+python3 -I tools/bottest/clipfind.py tools/bottest/logs-s1 [--kind stuck|loop|fall|self] [--maps E1L1]   # moments worth filming: long dumb stuck spells, loops, falls, self-kills, with ticks
+SEED=1 tools/bottest/clips.sh E1L1 /tmp/clips 3150:3420:4:fall   # film them (from:to:player:name) into MP4s; same seed and bot count as the logs
 DUMP=1 SEED=1 LOGOUT=/tmp/x JOBS=4 tools/bottest/logsweep.sh 9000 8 && python3 -I tools/bottest/splits.py /tmp/x $DUKE3D_GRP  # census of split regions, all maps
 SPLITS=1 SEED=1 LOGOUT=/tmp/y JOBS=4 tools/bottest/logsweep.sh 30 8 && python3 -I tools/bottest/borders.py /tmp/y  # why regions are cut off (border pairs tested both ways)
 ```
@@ -165,6 +167,11 @@ Things that will bite you:
   loads), `bot_at <tick> <command>` (runs a console command mid-match), and `bot_mark
   [note]` (logs every bot's position, path and goal; the user can bind it to a key,
   `bind "F12" "bot_mark"`, to tie a video moment to the log).
+- Clips of bot moments: `bot_debug 1` logs carry a `TICK n` line every second; `clipfind.py` turns a sweep's logs into
+  moments, and `bot_clip <fromTick> <toTick> <player> <name>` (offline, up to 16) films one from that player's eyes into
+  `clip_<name>.rgb` (raw RGB, 640x480, one frame a tick; software renderer only). Matches repeat exactly for a map, seed and
+  bot count, so `clips.sh` replays the match and encodes MP4s. Review pages go in `botrun/clips` (ignored), published as the
+  "Dumb Bot Moments" artifact; clips are footage, never game files.
 - Watch mode (offline): `bot_watch 1` makes player 0 a bot too; `bot_view next|prev|<n>`
   picks whose eyes to show, `bot_view auto 1` follows the action (the killer after a death; after
   12 s without a fight in view, a bot that is fighting; after 30 s, the next player), `bot_view map 0|1|2` and `bot_view zoom

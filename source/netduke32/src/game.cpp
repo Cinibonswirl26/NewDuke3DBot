@@ -8511,6 +8511,7 @@ static void G_DrawFrame()
     }
     // ---------
 
+    BotDebug_FrameDrawn();
     videoNextPage();
     S_Update();
 }

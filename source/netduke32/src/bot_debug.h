@@ -38,6 +38,7 @@ void BotDebug_MapLoaded(void);
 void BotDebug_PrePlayerInput(int playerNum);
 void BotDebug_PostPlayerInput(int playerNum);
 void BotDebug_EndTick(void);
+void BotDebug_FrameDrawn(void);  // bot_clip: a drawn frame, before it is shown.
 void BotDebug_AddThinkTime(int playerNum, uint64_t perfTicks);
 void BotDebug_PlayerHit(int victim, int attackerSprite, int picnum, int damage);
 bool BotDebug_Watching(void);  // Watch mode: the view may follow any player.

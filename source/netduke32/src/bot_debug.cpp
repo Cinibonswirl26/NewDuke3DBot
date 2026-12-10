@@ -1040,6 +1040,122 @@ static int osdcmd_bot_at(osdcmdptr_t parm)
 }
 
 static void BotDebug_ViewTick(void);
+static void BotDebug_SetView(int32_t p);
+static bool BotDebug_Offline(void);
+
+// bot_clip: (offline) save the frames of a stretch of the match from one
+// player's eyes as raw RGB, one frame per game tick, for a video of a moment
+// found in the logs. Matches repeat exactly for a map and seed, so the moment
+// is found in one run and filmed in the next. Display only: it sets the view
+// and bot_turbo and reads the frame buffer.
+static struct
+{
+    int32_t from, to, player;
+    char    name[48];
+} botClip[16];
+static int32_t     botClipCount, botClipSavedTurbo;
+static buildvfs_FILE botClipFile;
+static bool        botClipFrameDue;
+static int32_t     botClipFrames;
+
+static int osdcmd_bot_clip(osdcmdptr_t parm)
+{
+    if (!BotDebug_Offline())
+    {
+        OSD_Printf("bot_clip: offline only\n");
+        return OSDCMD_OK;
+    }
+    if (parm->numparms < 4)
+        return OSDCMD_SHOWHELP;
+    if (botClipCount >= (int32_t)ARRAY_SIZE(botClip))
+    {
+        OSD_Printf("bot_clip: queue full\n");
+        return OSDCMD_OK;
+    }
+    auto c    = &botClip[botClipCount++];
+    c->from   = Batol(parm->parms[0]);
+    c->to     = Batol(parm->parms[1]);
+    c->player = Batol(parm->parms[2]);
+    Bstrncpyz(c->name, parm->parms[3], sizeof(c->name));
+    return OSDCMD_OK;
+}
+
+static void BotDebug_ClipTick(void)
+{
+    if (!BotDebug_Offline())
+    {
+        // A netgame began: drop the queue and give back what a running clip took.
+        if (botClipFile)
+        {
+            buildvfs_fclose(botClipFile);
+            botClipFile = nullptr;
+            bot_turbo   = botClipSavedTurbo;
+            screenpeek  = myconnectindex;
+        }
+        botClipCount    = 0;
+        botClipFrameDue = false;
+        return;
+    }
+    if (botClipFile && (botClipCount == 0 || gameTick > botClip[0].to))
+    {
+        buildvfs_fclose(botClipFile);
+        botClipFile = nullptr;
+        bot_turbo   = botClipSavedTurbo;
+        OSD_Printf("bot_clip: %s done at tick %d (%dx%d, %d frames)\n", botClip[0].name, (int)gameTick, xdim, ydim, botClipFrames);
+        botClipFrames = 0;
+        for (int32_t j = 1; j < botClipCount; j++) botClip[j - 1] = botClip[j];
+        botClipCount--;
+    }
+    if (!botClipFile && botClipCount > 0 && gameTick >= botClip[0].from)
+    {
+        char fn[80];
+        Bsnprintf(fn, sizeof(fn), "clip_%s.rgb", botClip[0].name);
+        botClipFile = buildvfs_fopen_write(fn);
+        if (!botClipFile)
+        {
+            botClipCount = 0;
+            return;
+        }
+        if (videoGetRenderMode() != REND_CLASSIC)
+            OSD_Printf("bot_clip: no frames are saved outside the software renderer\n");
+        botClipSavedTurbo = bot_turbo;
+        bot_turbo         = 1;
+        BotDebug_SetView(botClip[0].player);
+    }
+    if (botClipFile)
+    {
+        if (screenpeek != botClip[0].player)
+            BotDebug_SetView(botClip[0].player);
+        botClipFrameDue = true;
+        // One tick a frame: drop the backlog, so the main loop draws before the
+        // next tick (local timing only; the clock is not game state offline).
+        totalclock = ototalclock;
+    }
+}
+
+// Called once a frame, after the view is drawn and before it is shown.
+void BotDebug_FrameDrawn(void)
+{
+    if (!botClipFile || !botClipFrameDue || videoGetRenderMode() != REND_CLASSIC)
+        return;
+    botClipFrameDue = false;
+    botClipFrames++;
+    static uint8_t row[MAXXDIM * 3];
+    videoBeginDrawing();
+    for (int y = 0; y < ydim; y++)
+    {
+        uint8_t const *src = (uint8_t const *)frameplace + ylookup[y];
+        for (int x = 0; x < xdim; x++)
+        {
+            auto const &c  = curpalettefaded[src[x]];
+            row[x * 3]     = c.r;
+            row[x * 3 + 1] = c.g;
+            row[x * 3 + 2] = c.b;
+        }
+        buildvfs_fwrite(row, 3, xdim, botClipFile);
+    }
+    videoEndDrawing();
+}
 
 void BotDebug_EndTick(void)
 {
@@ -1068,7 +1184,12 @@ void BotDebug_EndTick(void)
                 g_player[i].ps->inv_amount[GET_JETPACK] = 1600;
     }
 
+    // A tick stamp every second, so a log line can be tied to a game tick (bot_clip).
+    if (bot_debug >= 1 && numplayers < 2 && gameTick % REALGAMETICSPERSEC == 0)
+        OSD_Printf("TICK %d\n", (int)gameTick);
+
     BotDebug_ViewTick();
+    BotDebug_ClipTick();
     BotDebug_UpdateMetrics();
     BotDebug_WriteTrace();
 
@@ -1588,6 +1709,7 @@ void BotDebug_RegisterCommands(void)
     static osdcvardata_t cvar_bot_debug = { "bot_debug", "bot_debug: bot debug output level (0-3)", (void *)&bot_debug, CVAR_INT, 0, 3 };
     OSD_RegisterCvar(&cvar_bot_debug, osdcmd_cvar_set);
     OSD_RegisterFunction("bot_at", "bot_at <tick> <command...>: (offline tests) run a console command at a game tick (the count restarts at each map)", osdcmd_bot_at);
+    OSD_RegisterFunction("bot_clip", "bot_clip <fromTick> <toTick> <player> <name>: (offline) save that stretch from the player's eyes to clip_<name>.rgb (raw RGB frames, one per tick)", osdcmd_bot_clip);
     OSD_RegisterFunction("bot_watch", "bot_watch <0|1>: (offline) 1 = the local player is a bot too (watch the bots play); 0 = take over", osdcmd_bot_watch);
     OSD_RegisterFunction("bot_view", "bot_view next|prev|<player> | auto <0|1> | map <0-2> | zoom <steps>: (offline) whose view to show, the map mode and zoom", osdcmd_bot_view);
     OSD_RegisterFunction("bot_mark", "bot_mark [note]: log every bot's position, path and goal (to match a video or note to the log)", osdcmd_bot_mark);
