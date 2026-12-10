@@ -124,7 +124,14 @@ typedef struct
     uint8_t shoot;   // Use cannot reach it from standNode: shoot it from there (a dip or hand switch).
     uint8_t comboCount;  // A switch of a combination: the group's size, its members from g_nav.comboMembers[comboFirst]; else 0.
     int16_t comboFirst;
+    uint8_t dial;  // A four-position switch (MULTISWITCH): a press fires lotag + its position (0-3), then moves on one.
 } NavSwitch_t;
+
+// Can a press of this switch fire LOTAG (a dial: at one of its positions)?
+static inline bool BotNav_SwitchFires(NavSwitch_t const *sw, int32_t lotag)
+{
+    return sw->dial ? (lotag >= sw->lotag && lotag <= sw->lotag + 3) : sw->lotag == lotag;
+}
 
 // A switch of a combination: dip, tech and alien switches that share a lotag.
 // A press toggles one, and fires the lotag only when every other one shows
@@ -199,6 +206,7 @@ typedef struct
     uint8_t     *nodeTrap;          // Per node: cannot get back to the main component without flying.
     uint8_t     *linkLockFar;       // Bitmap per link: locked, and no switch that opens it is reachable from its start.
     int16_t           *linkSwing;         // Per link: the swing-door panel or ST30 bridge sector that stands across it when moved (-1: none); NULL without either.
+    int16_t           *linkDoor2;         // Per door link, two each: further switch-operated doors that must be open too (the link crosses their face or ends within a player's width of it; -1: none); NULL without any.
     int32_t     *trapRegion;        // Per trap node: its region (strongly connected over walkable links), else -1.
     int32_t     *trapRegionSize;    // Per trap region: its node count...
     int32_t     *trapExitFuel;      // ...and the fuel of its cheapest jetpack flight out (INT32_MAX: none).
@@ -313,6 +321,7 @@ bool BotNav_GateOpen(int16_t sect);
 // (-1: none)?
 bool    BotNav_SwingInWay(int16_t sect);
 int16_t BotNav_LinkSwing(int32_t link);
+int16_t BotNav_LinkDoor2(int32_t link, int32_t which);
 // Sliding doors (ST25): the door's SE15 sprite (-1: none, so not a door),
 // and whether it is sliding either way.
 int16_t BotNav_SlideSE(int16_t sect);

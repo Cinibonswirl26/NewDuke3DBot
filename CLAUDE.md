@@ -125,6 +125,7 @@ python3 -I tools/bottest/mapinfo.py $DUKE3D_GRP E1L2 lotag 264          # every 
 python3 -I tools/bottest/sectsprites.py $DUKE3D_GRP E3L1 241             # every sprite in those sectors: cstat, size, tags (what a node may stand on)
 python3 -I tools/bottest/sprbridge.py $DUKE3D_GRP [E2L7]               # sprite walkways: blocking floor sprites well over their sector's floor, per map and sector
 python3 -I tools/bottest/dipswitch.py $DUKE3D_GRP [E4L3]                 # switch combinations: members, states, presses needed, what the lotag opens
+python3 -I tools/bottest/puzzles.py $DUKE3D_GRP [E3L2] [--all]            # dials (4-position switches), doors with several activator lotags, activator lotags nothing known fires
 python3 -I tools/bottest/navquery.py navdump.txt sect 201 | comp 51 | node 123 | split | png 201 out.png  # graph around a spot / how a map falls apart; links show their door as walk[door]@176
 python3 -I tools/bottest/navquery.py old.nav diff new.nav   # two builds of one map: sectors that left/joined the main part, link changes
 python3 -I tools/bottest/clipsprites.py $DUKE3D_GRP tools/bottest/logs-s1   # which sprites block bots (STUCKC), by type and worst sprites
@@ -266,6 +267,14 @@ Things that will bite you:
   raised floor with a walkable top (E4L11's crater is a rock 76 units over the floor around it;
   bots jump onto sector 211, raised only 12, and walk across). A crack (CRACK1-4) goes off with a
   pipebomb's blast radius and sets off every other crack its blast reaches, a few ticks later.
+- Dials (MULTISWITCH, pictures 146-149): a press fires lotag + position (0-3), then moves on one. `NavSwitch_t.dial`,
+  `BotNav_SwitchFires`; a detour presses until its door moves. A door with a plain switch of its own never takes the dial
+  (E3L2's vault doors 40-42: the dial toggles two or three of them at once).
+- A link records one door plus up to two further ones (`g_nav.linkDoor2`, `Nav_MarkSecondDoors`): switch-operated height
+  doors whose face it crosses or ends within a player's width of (doors in a row, E3L2 40/41/42). Shut, they lock the link
+  like its own door (`Path_Door2Shut`).
+- A sprite switch that Use reaches from none of the 16 nodes nearest it (on the face of a platform, E3L2's dips) gets a
+  stand node from the niche and far searches, often one to shoot it from.
 - Pipebomb blasts (`Path_PipebombBlast`): a short press throws a bomb about 1,270 units on
   level ground; the game swaps in the detonator after the throw (PIPEBOMB_CONTROL remote).
   Anyone not full picks up a resting bomb within 788 units, its owner too.

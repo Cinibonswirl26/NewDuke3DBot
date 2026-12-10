@@ -241,6 +241,11 @@ int16_t BotNav_LinkSwing(int32_t link)
     return (g_nav.linkSwing && (unsigned)link < (unsigned)g_nav.numLinks) ? g_nav.linkSwing[link] : -1;
 }
 
+int16_t BotNav_LinkDoor2(int32_t link, int32_t which)
+{
+    return (g_nav.linkDoor2 && (unsigned)link < (unsigned)g_nav.numLinks) ? g_nav.linkDoor2[link * 2 + (which & 1)] : -1;
+}
+
 // The SE15 of an ST25 sliding door: Use on an ST25 sector looks for one in
 // that sector and slides every SE15 with its hitag (G_OperateSectors). An
 // ST25 sector without one is a doorway the next sector's panel drags open,
@@ -526,6 +531,7 @@ void BotNav_Free(void)
     DO_FREE_AND_NULL(g_nav.nodeFoot);
     DO_FREE_AND_NULL(g_nav.linkLockFar);
     DO_FREE_AND_NULL(g_nav.linkSwing);
+    DO_FREE_AND_NULL(g_nav.linkDoor2);
     DO_FREE_AND_NULL(g_nav.trapRegion);
     DO_FREE_AND_NULL(g_nav.trapRegionSize);
     DO_FREE_AND_NULL(g_nav.trapExitFuel);
@@ -3684,18 +3690,22 @@ static void Nav_ComputeReachStats(void)
 
 // The closest switch with this lotag to (x, y), in index order on ties. With
 // allowKey, access switches count too: the follower fetches the card first,
-// and in dukematch everyone has every card from the start.
+// and in dukematch everyone has every card from the start. A dial that fires
+// the lotag at one of its positions only if no plain switch has it: a dial
+// fires three other lotags on the way round.
 static int32_t Nav_ClosestSwitch(int32_t lotag, int32_t x, int32_t y, bool allowKey)
 {
     int32_t best = -1, bestD = INT32_MAX;
-    for (int32_t i = 0; i < g_nav.numSwitches; i++)
-    {
-        if (g_nav.switches[i].lotag != lotag || (g_nav.switches[i].keyBit && !allowKey))
-            continue;
-        int32_t const d = Nav_Dist2D(g_nav.switches[i].pos.x - x, g_nav.switches[i].pos.y - y);
-        if (d < bestD)
-            bestD = d, best = i;
-    }
+    for (int32_t dial = 0; dial < 2 && best < 0; dial++)
+        for (int32_t i = 0; i < g_nav.numSwitches; i++)
+        {
+            auto const sw = &g_nav.switches[i];
+            if (sw->dial != dial || !BotNav_SwitchFires(sw, lotag) || (sw->keyBit && !allowKey))
+                continue;
+            int32_t const d = Nav_Dist2D(sw->pos.x - x, sw->pos.y - y);
+            if (d < bestD)
+                bestD = d, best = i;
+        }
     return best;
 }
 
@@ -3960,10 +3970,13 @@ static void Nav_AddSwitch(int16_t wallNum, int16_t spriteNum)
         case ACCESSSWITCH2__: sw.keyBit = Nav_KeyBitForPal(pal); break;
         case TOUCHPLATE__: sw.touch = 1; break;
     }
+    int const mapped = tileGetMapping(picnum);
+    sw.dial          = mapped >= MULTISWITCH__ && mapped <= MULTISWITCH__ + 3;
 
     // Never stand inside a door: it may be the very door this switch opens.
     vec3_t standPos = { standXY.x, standXY.y, getflorzofslope(sect, standXY.x, standXY.y) };
     sw.standNode    = BotNav_NearestNodeEx(&standPos, sect, 384, false, sw.touch ? 0 : NNF_DOOR);
+    int32_t noReach = -1;  // The nearest node, when Use reaches the switch from none of the nodes near it.
     if (spriteNum >= 0 && !sw.touch)
     {
         // A sprite switch: Use finds it only within its height
@@ -3980,8 +3993,13 @@ static void Nav_AddSwitch(int16_t wallNum, int16_t spriteNum)
             if (reach && (!bestReach || reach < bestReach))
                 best = near16[i], bestReach = reach;
         }
+        // None: look further off, as for a switch in a niche (E3L2's dip
+        // switches 187, 188 and 293 are on the face of a platform 24 units
+        // high, and the 16 nodes nearest them stand on top of it).
         if (best >= 0)
             sw.standNode = best;
+        else if (count > 0)
+            noReach = sw.standNode, sw.standNode = -1;
     }
     if (sw.standNode < 0 && !sw.touch)
     {
@@ -4009,6 +4027,10 @@ static void Nav_AddSwitch(int16_t wallNum, int16_t spriteNum)
         if (shoot && bot_debug)
             OSD_Printf("nav: switch sprite %d (lotag %d) in sect %d: Use cannot reach it, shoot it from node %d\n", spriteNum, sw.lotag, sect, sw.standNode);
     }
+    // Still none: the nearest node after all (a switch buried for now under a
+    // raised floor, E4L11's 514, comes into reach when the floor is blown open).
+    if (sw.standNode < 0 && noReach >= 0)
+        sw.standNode = noReach, sw.shoot = 0;
     if (sw.standNode < 0)
     {
         if (bot_debug)
@@ -4174,14 +4196,18 @@ static void Nav_IndexPuzzles(void)
         // A door can hold several activators: use the first whose lotag has a
         // switch we can press, one that needs no card if there is one (E2L5's
         // door 121 has only access switches). Activators with hitag 2 only
-        // close the door.
+        // close the door. An activator with a plain switch before one only a
+        // dial fires: E3L2's vault doors 40-42 each have a dip switch of
+        // their own, and a dial that toggles two or three of them at a time.
         int32_t best = -1;
-        for (int32_t pass = 0; pass < 2 && best < 0; pass++)
+        for (int32_t pass = 0; pass < 4 && best < 0; pass++)
             for (int32_t a = headspritesect[sect]; a >= 0 && best < 0; a = nextspritesect[a])
             {
                 if ((sprite[a].picnum != ACTIVATOR && sprite[a].picnum != MASTERSWITCH) || (sprite[a].picnum == ACTIVATOR && sprite[a].hitag == 2))
                     continue;
-                best = Nav_ClosestSwitch(sprite[a].lotag, sprite[a].x, sprite[a].y, pass == 1);
+                best = Nav_ClosestSwitch(sprite[a].lotag, sprite[a].x, sprite[a].y, (pass & 1) != 0);
+                if (best >= 0 && pass < 2 && g_nav.switches[best].dial)
+                    best = -1;
                 if (best >= 0)
                     g_nav.sectRemoteLotag[sect] = sprite[a].lotag;
             }
@@ -4250,9 +4276,9 @@ static void Nav_IndexLockReach(void)
         // locked door's, on either side (E4L7 door 60, E1L2 door 80: an access
         // switch inside and one outside). Access switches too (Nav_ClosestSwitch).
         if (int32_t const lotag = BotNav_RemoteLotag(sect))
-            return sw->lotag == lotag;
+            return BotNav_SwitchFires(sw, lotag);
         int32_t const lock = BotNav_LockLotag(sect);
-        return lock && sw->lotag == lock;
+        return lock && BotNav_SwitchFires(sw, lock);
     };
     uint8_t *used = (uint8_t *)Xcalloc(g_nav.numSwitches, 1);
     bool     any  = false;
@@ -4401,6 +4427,91 @@ static void Nav_IndexLockReach(void)
     Xfree(from);
     Xfree(start);
     Xfree(used);
+}
+
+// More doors for door links. A link keeps one door (Nav_DoorRank), but doors
+// can stand in a row: E3L2's vault doors 40, 41 and 42 are 64 wide and 64
+// apart, so the nodes in door 40 are inside a player's width of door 41's
+// face, and links from one side of the row to the other pass all three. For
+// a door link that crosses a face of another door that only a switch opens,
+// or ends within reach of one, that door is one of its (up to two) further
+// doors: shut, the link is locked too.
+static void Nav_MarkSecondDoors(void)
+{
+    struct Face
+    {
+        int16_t sect;
+        int32_t x1, y1, x2, y2, z;
+    };
+    int32_t const reach    = PLAYER_WALLDIST - 24;
+    int32_t       numFaces = 0, capFaces = 0;
+    Face         *faces = NULL;
+    for (int16_t d = 0; d < numsectors; d++)
+    {
+        int32_t const lotag = Nav_SectLotag(d);
+        if ((lotag != ST_20_CEILING_DOOR && lotag != ST_21_FLOOR_DOOR && lotag != ST_22_SPLITTING_DOOR) || !((sector[d].lotag & 16384) || g_nav.sectRemote[d]))
+            continue;
+        for (int32_t w = sector[d].wallptr, we = w + sector[d].wallnum; w < we; w++)
+        {
+            int16_t const ns = wall[w].nextsector;
+            if (ns < 0)
+                continue;
+            if (numFaces == capFaces)
+                capFaces = capFaces ? capFaces * 2 : 64, faces = (Face *)Xrealloc(faces, capFaces * sizeof(Face));
+            auto const w1 = &wall[w], w2 = &wall[w1->point2];
+            faces[numFaces++] = { d, w1->x, w1->y, w2->x, w2->y, sector[ns].floorz };
+        }
+    }
+    if (!numFaces)
+        return;
+
+    // Which side of the line from (ax, ay) to (bx, by) a point is on.
+    auto side = [](int64_t ax, int64_t ay, int64_t bx, int64_t by, int64_t px, int64_t py)
+    {
+        int64_t const c = (bx - ax) * (py - ay) - (by - ay) * (px - ax);
+        return (c > 0) - (c < 0);
+    };
+
+    int32_t marked  = 0;
+    g_nav.linkDoor2 = (int16_t *)Xmalloc(max(g_nav.numLinks, 1) * 2 * sizeof(int16_t));
+    for (int32_t l = 0; l < g_nav.numLinks * 2; l++) g_nav.linkDoor2[l] = -1;
+    for (int32_t i = 0; i < g_nav.numNodes; i++)
+        for (int32_t l = g_nav.nodes[i].firstLink, le = l + g_nav.nodes[i].numLinks; l < le; l++)
+        {
+            auto const link = &g_nav.links[l];
+            if (!(link->flags & NLF_DOOR))
+                continue;
+            auto const a = &g_nav.nodes[i], b = &g_nav.nodes[link->to];
+            for (int32_t f = 0; f < numFaces && g_nav.linkDoor2[l * 2 + 1] < 0; f++)
+            {
+                auto const fc = &faces[f];
+                if (fc->sect == link->sect || fc->sect == a->sect || fc->sect == g_nav.linkDoor2[l * 2]
+                    || (klabs(a->pos.z - fc->z) > (48 << 8) && klabs(b->pos.z - fc->z) > (48 << 8)))
+                    continue;
+                if (max(a->pos.x, b->pos.x) < min(fc->x1, fc->x2) - reach || min(a->pos.x, b->pos.x) > max(fc->x1, fc->x2) + reach
+                    || max(a->pos.y, b->pos.y) < min(fc->y1, fc->y2) - reach || min(a->pos.y, b->pos.y) > max(fc->y1, fc->y2) + reach)
+                    continue;
+                // Crosses the face?
+                bool hit = side(a->pos.x, a->pos.y, b->pos.x, b->pos.y, fc->x1, fc->y1) * side(a->pos.x, a->pos.y, b->pos.x, b->pos.y, fc->x2, fc->y2) < 0
+                           && side(fc->x1, fc->y1, fc->x2, fc->y2, a->pos.x, a->pos.y) * side(fc->x1, fc->y1, fc->x2, fc->y2, b->pos.x, b->pos.y) < 0;
+                if (!hit && b->sect != fc->sect)
+                {
+                    // Ends within reach of it?
+                    int64_t const wx = fc->x2 - fc->x1, wy = fc->y2 - fc->y1, len2 = wx * wx + wy * wy;
+                    int64_t const px = b->pos.x - fc->x1, py = b->pos.y - fc->y1;
+                    int64_t const t  = clamp<int64_t>(len2 ? ((px * wx + py * wy) << 10) / len2 : 0, 0, 1024);
+                    int64_t const dx = px - ((wx * t) >> 10), dy = py - ((wy * t) >> 10);
+                    hit = dx * dx + dy * dy < (int64_t)reach * reach;
+                }
+                if (hit)
+                    g_nav.linkDoor2[l * 2 + (g_nav.linkDoor2[l * 2] >= 0)] = fc->sect, marked++;
+            }
+        }
+    Xfree(faces);
+    if (marked)
+        LOG_F(INFO, "BotNav: %d further switch-operated doors on door links", marked);
+    else
+        DO_FREE_AND_NULL(g_nav.linkDoor2);
 }
 
 // Before links are built: which door sectors ignore Use.
@@ -6113,6 +6224,7 @@ void BotNav_BuildForMap(void)
     Nav_ComputeComponents();
     Nav_IndexFrames();
     Nav_IndexPuzzles();
+    Nav_MarkSecondDoors();
     Nav_IndexBreakTriggers();  // Before the lock reach: breakables with a trigger may be blasted on a detour.
     Nav_IndexLockReach();
     Nav_ComputeTraps();  // After the puzzles: locks without a known switch are no way out.

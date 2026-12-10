@@ -1647,3 +1647,33 @@ All 41 maps, 2 seeds:
 What is left: rockets at the fringe of the blast against a bot with little health, and early explosions the two lines still miss.
 
 `determinism.sh` identical on E1L1, E2L4, E4L2 and E3L8; the determinism-reviewer found no hazards.
+
+### Puzzles from the map data: dials, doors in a row, switches on a platform's face (2026-12-10)
+
+The user: "We need to add puzzle solving. Might have to work it out from the map file itself." `tools/bottest/puzzles.py` reads every map of the GRP and lists what the switch index did not model: dials, sectors with activators of several lotags, and activator lotags that no switch, touchplate or door tile fires.
+
+What it found on the 41 maps: 5 dials (E1L3 two, E3L2, E4L3, E4L11), 54 sectors with two or more activator lotags, and 48 lotags nothing known fires. About a dozen of those carry the number of a C-9 canister or a reactor: a door that opens when the charge is blown. That trigger is not modelled yet.
+
+E3L2's vault (clip 5) is the worked case. Three ceiling doors, 40, 41 and 42, stand in a row, 64 wide and 64 apart. Each has a dip switch of its own (lotags 9604 to 9606, on the face of a platform in room 129) and all three hang on a dial (lotag 9600) that toggles one, two or three of them per press. Three things were wrong:
+
+- **Dials.** A MULTISWITCH fires `lotag + position` and then moves on one position (`P_ActivateSwitch`). The index knew only its base lotag, so a door on another position had no switch (E1L3's doors 362, 364, 367 and 369, E4L11's 653). `NavSwitch_t.dial` and `BotNav_SwitchFires` match all four; the detour presses until the door moves (at most four presses, since any position that toggles the door comes round). A plain switch is taken before a dial (`Nav_ClosestSwitch`, the four passes over a door's activators, `Path_SwitchOpens`): the dial alone never has E3L2's three doors open together.
+- **Doors in a row.** A link keeps one door. A bot in doorway 40 is held back by door 41, 128 units on, and links from the lobby to the vault cross all three. `Nav_MarkSecondDoors` gives a door link up to two further doors (`g_nav.linkDoor2`): switch-operated height doors whose face the link crosses, or within `PLAYER_WALLDIST - 24` of which it ends. A shut one counts like the link's own lock in A* (`Path_LinkUsable`, `Path_LockedPenalty`) and starts a detour in the follower. 13 maps have such links (E3L2 1,322, E4L10 1,016).
+- **A switch on a platform's face.** The dips are 16 units over room 129's floor, on the face of a platform 24 high; the 16 nodes nearest them stand on top of it, where Use cannot reach, and the switch counted as dead. `Nav_AddSwitch` now goes on to the niche and far searches in that case and keeps the nearest node only as the last resort (E4L11's buried 514). On 11 other maps this turned 25 switches Use never reached into ones that are shot.
+
+Sent to the vault (`bot_goto 176`), one bot presses the three dips in turn and walks in; before, it opened door 40 at the dial and stood in the doorway. All 41 maps, 2 seeds: only E3L2, E1L3 and E2L11 play differently.
+
+| metric | before | after |
+|---|---|---|
+| E3L2 stuck events at doors 40-42 (2 seeds) | 18 | 0 |
+| E3L2 stuck events /bot-min | 1.64 | 1.28 |
+| E1L3 doors opened at a dial (2 seeds) | 0 | 2 |
+| E1L3 stranded s /bot-min | 19.42 | 18.86 |
+| E1L3 stuck events /bot-min | 1.37 | 1.77 |
+| all maps: stuck s /bot-min | 5.20 | 5.21 |
+| all maps: goals failed | 236 | 256 |
+
+E1L3's extra stuck events are in sectors 142, 310, 312 and 459, where it had them before, on links without a door. Its 16 more failed goals are plans from rooms 210 and 212 after the bot gave up on breakable 233 (the open case of trap regions behind breakables), which the seeds before hit twice.
+
+Next for puzzles: lotags fired by blowing up a C-9 or a reactor, E1L4's submarine (clip 6), and E4L3's dial, which moves four SE25 pistons.
+
+`determinism.sh` identical on E1L1, E2L4, E4L2, E3L2 and E1L3; the determinism-reviewer found no hazards.

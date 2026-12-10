@@ -379,6 +379,20 @@ static inline bool Path_StillLocked(NavLink_t const *l)
     return (l->flags & NLF_LOCKED) && Path_SectorLockedShut(l->sect);
 }
 
+// The first of the link's further doors (BotNav_LinkDoor2) that is shut and needs a switch, else -1.
+static inline int16_t Path_Door2Shut(int32_t link)
+{
+    for (int32_t k = 0; k < 2; k++)
+    {
+        int16_t const d = BotNav_LinkDoor2(link, k);
+        if (d < 0)
+            break;
+        if (Path_SectorLockedShut(d))
+            return d;
+    }
+    return -1;
+}
+
 // A touchplate with a hitag counts down its uses; at none it never fires
 // again (t_data[5]).
 static inline bool Path_SwitchSpent(NavSwitch_t const *sw)
@@ -498,7 +512,11 @@ static bool Path_SwitchOpens(NavSwitch_t const *sw, int16_t sect)
         return false;
     int32_t const lotag = Path_RemoteLotagNow(sect);
     int32_t const lock  = lotag ? 0 : BotNav_LockLotag(sect);
-    return (lotag && sw->lotag == lotag) || (lock && sw->lotag == lock);
+    if (!(lotag && BotNav_SwitchFires(sw, lotag)) && !(lock && BotNav_SwitchFires(sw, lock)))
+        return false;
+    // A dial only for a door that no plain switch opens (Nav_ClosestSwitch).
+    int32_t const known = BotNav_UnlockSwitch(sect);
+    return !sw->dial || (known >= 0 && g_nav.switches[known].dial);
 }
 
 // Is there a switch that opens sect, other than a spent touchplate or one
@@ -537,7 +555,11 @@ static inline int32_t Path_LockedPenalty(NavLink_t const *l, int32_t from)
     if (swing >= 0 && BotNav_BridgeSE(swing) >= 0 && BotNav_SwingInWay(swing))
         return BOTPATH_LOCKED_PENALTY / 4;  // A bridge to turn back (a gate to turn out) at its switch first.
     if (!Path_StillLocked(l) || (from == astarStart && l->sect == astarStartSect))
-        return 0;  // Open, or the bot stands inside it (Path_LinkUsable).
+    {
+        // Open, or the bot stands inside it (Path_LinkUsable). Its second door may be shut.
+        int16_t const d2 = Path_Door2Shut((int32_t)(l - g_nav.links));
+        return (d2 >= 0 && !(from == astarStart && d2 == astarStartSect)) ? BOTPATH_LOCKED_PENALTY / 4 : 0;
+    }
     return BotNav_IsRemoteDoor(l->sect) ? BOTPATH_LOCKED_PENALTY / 4 : BOTPATH_LOCKED_PENALTY;
 }
 
@@ -991,6 +1013,12 @@ static bool Path_LinkUsable(NavLink_t const *l, int32_t from)
             && (!Path_BridgeSwitchable(panel) || (astarBot && (astarBot->detourSwitch >= 0 || Path_GaveUpOn(astarBot, panel)))))
             return false;
     }
+
+    // The same for a second door the link ends within reach of.
+    int16_t const d2 = Path_Door2Shut((int32_t)(l - g_nav.links));
+    if (d2 >= 0 && !(from == astarStart && d2 == astarStartSect)
+        && (d2 == astarAvoidSect || (astarBot && (astarBot->detourSwitch >= 0 || Path_GaveUpOn(astarBot, d2))) || !Path_HasLiveSwitch(d2)))
+        return false;
 
     // Locked doors/lifts are usable if we know which switch unlocks them, but
     // not on the way to that switch (no detours inside detours: the card for
@@ -1533,6 +1561,8 @@ static void Path_DebugPlanCut(int playerNum, int32_t start)
                 else if (!BotNav_LockedLinkOk(li))
                     why = "locked-far";
             }
+            else if (Path_Door2Shut(li) >= 0)
+                why = "door2", sect = Path_Door2Shut(li);
             else if (!Path_FrameLinkOk(i, l->to))
                 why = "frame";
             if (!why)
@@ -2034,7 +2064,7 @@ static int32_t Path_PickUnlockSwitch(int playerNum, int16_t sect)
     if (fallback >= 0 && (!Path_SwitchLive(&g_nav.switches[fallback]) || !Path_ComboPressOk(&g_nav.switches[fallback])))
         fallback = -1;
     // A remote door with a lock: the build's switch may be the other one.
-    if (fallback >= 0 && BotNav_RemoteLotag(sect) && BotNav_LockLotag(sect) && g_nav.switches[fallback].lotag != Path_RemoteLotagNow(sect))
+    if (fallback >= 0 && BotNav_RemoteLotag(sect) && BotNav_LockLotag(sect) && !BotNav_SwitchFires(&g_nav.switches[fallback], Path_RemoteLotagNow(sect)))
         fallback = -1;
 
     int32_t candidates = 0, only = -1;
@@ -2778,9 +2808,13 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
         {
             // A turned-out bridge (or a gate at rest) stands across it: turn
             // it at its switch first.
-            int16_t const bridge = BotNav_LinkSwing(Path_FindLink(bp->wp[bp->cur - 1].node, wp->node));
+            int32_t const link   = Path_FindLink(bp->wp[bp->cur - 1].node, wp->node);
+            int16_t const bridge = BotNav_LinkSwing(link), door2 = Path_Door2Shut(link);
             if (bridge >= 0 && Path_BridgeSwitchable(bridge))
                 lockSect = bridge;
+            // The door after the one it goes through stands too close to pass.
+            else if (door2 >= 0 && door2 != p->cursectnum)
+                lockSect = door2;
         }
         if (lockSect >= 0)
         {
