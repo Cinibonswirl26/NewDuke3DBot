@@ -123,6 +123,7 @@ python3 -I tools/bottest/doorstuck.py $DUKE3D_GRP LOGDIR... [--lotag 25] [--maps
 python3 -I tools/bottest/mapinfo.py $DUKE3D_GRP E1L1 sect 12 34          # sector tags, SEs, activators from the GRP
 python3 -I tools/bottest/mapinfo.py $DUKE3D_GRP E1L2 lotag 264          # every sprite and wall with that lotag (a door's triggers)
 python3 -I tools/bottest/sectsprites.py $DUKE3D_GRP E3L1 241             # every sprite in those sectors: cstat, size, tags (what a node may stand on)
+python3 -I tools/bottest/sprbridge.py $DUKE3D_GRP [E2L7]               # sprite walkways: blocking floor sprites well over their sector's floor, per map and sector
 python3 -I tools/bottest/dipswitch.py $DUKE3D_GRP [E4L3]                 # switch combinations: members, states, presses needed, what the lotag opens
 python3 -I tools/bottest/navquery.py navdump.txt sect 201 | comp 51 | node 123 | split | png 201 out.png  # graph around a spot / how a map falls apart; links show their door as walk[door]@176
 python3 -I tools/bottest/navquery.py old.nav diff new.nav   # two builds of one map: sectors that left/joined the main part, link changes
@@ -283,6 +284,9 @@ Things that will bite you:
   player 164 away and ignores a wall's line for a move that starts on or behind it. A replica test
   from a node in that band can slip through a wall no moving player passes (E4L3 47's ledge). The
   jump test starts from pushmove with `PLAYER_WALLDIST + 5`, at 165 or more.
+- Sprite walkways: a row of blocking floor-aligned sprites 24 units or more over the floor is a second floor
+  (E2L7 402's grate bridge over the slime). `Nav_SampleSector` samples nodes on them, a walk that ends on one above
+  its target fails, and slime hurts only within 16 units of the sector's own floor (`Nav_HazardAt`).
 - Weak breakable props (`BotNav_IsBreakProp`: phones, lamps, mops, food; blocking upright actors with 1 to 10
   health) are hidden for the build like fans, since a node on a prop's top floats once it breaks, and a bot shoots
   one in its way (`FAN` log line). Nothing but aiming sets a bot's pitch, so a bot with nobody in sight levels it.

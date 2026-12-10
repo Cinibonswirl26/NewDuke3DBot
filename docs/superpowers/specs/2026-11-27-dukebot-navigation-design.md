@@ -1552,3 +1552,35 @@ The waiting view is a change to how bots look, not to where they go, and its col
 `determinism.sh` identical on E1L1, E2L4, E4L2, E4L3 and E2L3; the determinism-reviewer found no hazards.
 
 Still open from the review: the E4L5 jetpack loop (clip 1), plans that fail on jetpack-only links (clip 4), the E1L4 submarine (clip 6), standing on a sprite with the route below (clips 7 and 14), RPG and pipebomb self-kills (clips 10 and 13), E1L2's jumping route (clip 11), and the E3L2 switch puzzle (clip 5).
+
+### Walkways made of sprites (2026-12-10)
+
+Clip 7 (E2L7 402, "bad route"): a bot stood on a grate bridge with its waypoint under its feet. The bridge is twelve blocking floor-aligned sprites 112 units over a slime floor, and the graph had nodes only on the slime. The walk test from the room at the bridge's end went out onto the bridge, and since it ended in the target's sector it passed: 174 "walk" links led from the room to the slime nodes under the bridge. `tools/bottest/sprbridge.py` counts such sprites: 187 on 21 of the 41 maps.
+
+- **Nodes on walkways.** `Nav_SampleSector` samples the bounding square of every blocking floor-aligned sprite (not the one-sided ones facing down) that lies 24 units or more over the floor (`NAV_SPRITE_FLOOR_MIN`), from an eye at the sprite's height. A point counts where getzrange gives the sprite's height, whatever holds it there: the last stretch of a bridge rests on the floor of the room it leads into.
+- **The walk test** fails when it ends standing on a floor sprite more than that over its target. Failing every walk that ended above its target was tried first and cut real links (E2L2 lost 11 reachable items).
+- **The jump test** took any landing in the target's sector as arrival, whatever its height. E2L7 294 is a tube with a sprite floor and a sprite roof 40 units over it: with nodes on the roof, the "jump" from the floor to the roof passed without leaving the ground, and jump stuck events rose from 203 to 369. A landing in the target's sector now counts only with the eye within 24 units of where the target's would be, slopes allowed for. This also removed a few hundred older jump links per map that ended at another height (E1L6 and E3L8 each lost one reachable item to it).
+- **Slime** hurts only a player within 16 units of the sector's own floor (`P_HandleDamagingFloors`), so nodes and walks on a walkway or a ledge's edge over slime are no longer hazards (`Nav_HazardAt`).
+
+Graph: E2L7's main part grew from 20,413 to about 24,000 nodes and its reachable items from 58 to 62; E2L8 95 to 99, E4L11 87 to 89, E4L2 49 to 50; E2L4 has one more reachable spawn.
+
+All 41 maps, 2 seeds, against the build before:
+
+| metric | before | after |
+|---|---|---|
+| stuck events /bot-min | 1.20 | 1.19 |
+| stuck s /bot-min | 5.13 | 5.26 |
+| of which fight | 1.56 | 1.69 |
+| of which path | 2.39 | 2.38 |
+| jump-link stuck events | 203 | 216 |
+| fall deaths | 36 | 30 |
+| item reach % | 82.9 | 83.2 |
+| secrets reachable | 142 | 145 |
+| goals failed | 229 | 272 |
+| rooms visited % | 81.9 | 81.7 |
+| kills /bot-min | 5.07 | 5.08 |
+
+E2L7 has 0.97 fewer stuck events per bot-minute and E2L4 15 fewer fall deaths (its walkways are over a drop). The rise in stuck seconds is all fights. Goals failed rose on E3L1 (+21) and E1L3 (+19); not looked into yet.
+
+`determinism.sh` identical on E1L1, E2L7, E4L2 and E2L4 (and on E2L8 before the jump check); the determinism-reviewer found no hazards.
+

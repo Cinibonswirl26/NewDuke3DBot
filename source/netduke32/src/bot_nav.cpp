@@ -34,6 +34,7 @@ int32_t    bot_nav_show;
 #define NAV_DROP_MIN        (24 << 8)
 #define NAV_DEDUPE_DIST     48
 #define NAV_PUSH_MAX        96
+#define NAV_SPRITE_FLOOR_MIN (24 << 8)  // A floor sprite this far over the floor is a walkway of its own.
 #define NAV_SUBSTEP         64
 #define NAV_HEADROOM_STAND  (44 << 8)
 #define NAV_HEADROOM_CROUCH (22 << 8)
@@ -412,6 +413,15 @@ static bool Nav_IsHazardFloor(int sect)
         case FLOORPLASMA__: return true;
     }
     return false;
+}
+
+// Does standing at this height in the sector hurt? The game hurts a player
+// on the ground within 16 units of the sector's own floor
+// (P_HandleDamagingFloors): not one on a ledge's edge or a sprite walkway
+// over the slime.
+static bool Nav_HazardAt(int sect, int32_t x, int32_t y, int32_t standZ)
+{
+    return Nav_IsHazardFloor(sect) && getflorzofslope(sect, x, y) - standZ <= (16 << 8);
 }
 
 bool BotNav_IsPickup(int picnum)
@@ -1290,10 +1300,13 @@ static bool Nav_InsideProp(int32_t x, int32_t y, int32_t eyeZ, int32_t flordist)
     return false;
 }
 
-static void Nav_TryAddNode(int32_t x, int32_t y, int16_t sect, uint16_t flags)
+// standZ: the top of a sprite walkway to stand on (see Nav_SampleSector), or
+// INT32_MAX for the sector's own floor.
+static void Nav_TryAddNode(int32_t x, int32_t y, int16_t sect, uint16_t flags, int32_t standZ = INT32_MAX)
 {
-    vec3_t  pos  = { x, y, getflorzofslope(sect, x, y) - Nav_EyeOffset(sect, false) };
-    int16_t psec = sect;
+    bool const onSprite = standZ != INT32_MAX;
+    vec3_t     pos      = { x, y, (onSprite ? standZ : getflorzofslope(sect, x, y)) - Nav_EyeOffset(sect, false) };
+    int16_t    psec     = sect;
 
     // A crawlspace lower than standing eye height: probe from just under its
     // ceiling, or the ceiling reads as a floor.
@@ -1308,6 +1321,11 @@ static void Nav_TryAddNode(int32_t x, int32_t y, int16_t sect, uint16_t flags)
 
     int32_t ceilZ, ceilHit, floorZ, floorHit;
     getzrange(&pos, sect, &ceilZ, &ceilHit, &floorZ, &floorHit, 163L, CLIPMASK0);
+
+    // The walkway's height, whatever holds it there: its last stretch can
+    // rest on the floor of the room it leads into.
+    if (onSprite && klabs(floorZ - standZ) > (1 << 8))
+        return;
 
     int32_t const lotag    = Nav_SectLotag(sect);
     int32_t const headroom = floorZ - ceilZ;
@@ -1344,11 +1362,12 @@ static void Nav_TryAddNode(int32_t x, int32_t y, int16_t sect, uint16_t flags)
 
     if (crouch)
         n->flags |= NNF_CROUCH;
-    if (lotag == ST_1_ABOVE_WATER)
+    // On a walkway the feet are clear of the water below.
+    if (lotag == ST_1_ABOVE_WATER && !onSprite)
         n->flags |= NNF_WATER;
     if (lotag == ST_2_UNDERWATER)
         n->flags |= NNF_UNDERWATER;
-    if (Nav_IsHazardFloor(sect))
+    if (Nav_HazardAt(sect, pos.x, pos.y, floorZ))
         n->flags |= NNF_HAZARD;
     if (Nav_IsDoorSector(sect))
         n->flags |= NNF_DOOR;
@@ -1477,6 +1496,32 @@ static void Nav_SampleSector(int16_t sect)
                 }
             }
         }
+    }
+
+    // Walkways made of sprites: a player stands on a blocking floor-aligned
+    // sprite (getzrange), so a row of them well over the floor is a second
+    // floor the sector data does not show (E2L7 402: a grate bridge 112 units
+    // over the slime; bots on it found only the nodes below). One-sided ones
+    // facing down are the walkway's underside.
+    for (int32_t i = headspritesect[sect]; i >= 0; i = nextspritesect[i])
+    {
+        auto const s = &sprite[i];
+        if (s->statnum != STAT_DEFAULT || (s->cstat & (CSTAT_SPRITE_BLOCK | CSTAT_SPRITE_ALIGNMENT_MASK)) != (CSTAT_SPRITE_BLOCK | CSTAT_SPRITE_ALIGNMENT_FLOOR))
+            continue;
+        if ((s->cstat & (CSTAT_SPRITE_ONE_SIDED | CSTAT_SPRITE_YFLIP)) == (CSTAT_SPRITE_ONE_SIDED | CSTAT_SPRITE_YFLIP))
+            continue;
+        if (getflorzofslope(sect, s->x, s->y) - s->z < NAV_SPRITE_FLOOR_MIN)
+            continue;
+
+        // The sprite's rectangle may be turned: sample its bounding square.
+        int32_t const half = (tilesiz[s->picnum].x * s->xrepeat + tilesiz[s->picnum].y * s->yrepeat) >> 3;
+        int32_t const x0 = s->x - half, y0 = s->y - half;
+        int32_t const gx = (x0 >= 0) ? (x0 / NAV_GRID) * NAV_GRID : -(((-x0) + NAV_GRID - 1) / NAV_GRID) * NAV_GRID;
+        int32_t const gy = (y0 >= 0) ? (y0 / NAV_GRID) * NAV_GRID : -(((-y0) + NAV_GRID - 1) / NAV_GRID) * NAV_GRID;
+        for (int32_t y = gy; y <= s->y + half; y += NAV_GRID)
+            for (int32_t x = gx; x <= s->x + half; x += NAV_GRID)
+                if (inside(x, y, sect) == 1)
+                    Nav_TryAddNode(x, y, sect, 0, s->z);
     }
 
     g_nav.sectNumNodes[sect] = g_nav.numNodes - g_nav.sectFirstNode[sect];
@@ -1803,6 +1848,7 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
     int32_t const dist      = Nav_Dist2D(dx, dy);
     int32_t const steps     = max(1, (dist + NAV_SUBSTEP - 1) / NAV_SUBSTEP);
     int32_t       prevFloor = a->pos.z;
+    bool          onWalkway = false;  // The last step stood on a floor-aligned sprite.
 
     for (int32_t i = 1; i <= steps; i++)
     {
@@ -1888,6 +1934,7 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
         if (floorZ > prevFloor)
             info->maxDrop = max(info->maxDrop, floorZ - prevFloor);
         prevFloor = floorZ;
+        onWalkway = (floorHit & 49152) == 49152 && (sprite[floorHit & (MAXSPRITES - 1)].cstat & CSTAT_SPRITE_ALIGNMENT_MASK) == CSTAT_SPRITE_ALIGNMENT_FLOOR;
 
         int32_t const lotag = Nav_SectLotag(sect);
         if (Nav_IsDoorSector(sect) && Nav_DoorRank(sect, a) >= Nav_DoorRank(info->doorSect, a))
@@ -1916,7 +1963,7 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
             }
         if (Nav_IsLiftLotag(lotag))
             info->liftSect = sect;
-        if (Nav_IsHazardFloor(sect))
+        if (Nav_HazardAt(sect, pos.x, pos.y, floorZ))
             info->hazard = 1;
 
         if (!swim)
@@ -1937,6 +1984,15 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
     if (!swim && prevFloor - b->pos.z > PLAYER_STEP_HEIGHT)
     {
         info->fail = NAVFAIL_UNDER;
+        return false;
+    }
+    // Nor on a walkway over B: the walk from the room at a sprite bridge's end
+    // went out onto the bridge and "reached" the floor nodes under it, 112
+    // units down in the same sector (E2L7 402; bots stood on the bridge over
+    // their waypoint).
+    if (!swim && onWalkway && b->pos.z - prevFloor > NAV_SPRITE_FLOOR_MIN)
+    {
+        info->fail = NAVFAIL_LAYER;
         return false;
     }
     if ((sect == b->sect) || (klabs(prevFloor - b->pos.z) <= (8 << 8) && !Nav_OverlapsNode(sect, b)))
@@ -2082,7 +2138,18 @@ static int32_t Nav_TestJumpInner(NavNode_t const *a, NavNode_t const *b, int32_t
             if (*nearDoor < 0)
                 *nearDoor = Nav_DoorWithinReach(st.sect, st.pos.x, st.pos.y);
 
-            if (t > delay + 2 && st.on_ground && ed < 96 && st.jumping_counter == 0 && !Nav_OverlapsNode(st.sect, b)
+            // In B's sector but on another layer of it: under or on a sprite
+            // walkway (E2L7 294, a tube with a sprite floor and a sprite roof
+            // 40 units over it: the "jump" from the floor to the roof ended
+            // where it began). Slopes aside, the eye stands where B's would.
+            bool layerOff = false;
+            if (st.sect == b->sect && !((a->flags | b->flags) & (NNF_WATER | NNF_UNDERWATER)))
+            {
+                int32_t const slope = getflorzofslope(st.sect, st.pos.x, st.pos.y) - getflorzofslope(st.sect, b->pos.x, b->pos.y);
+                layerOff            = klabs(st.pos.z + NAV_EYE_STAND - b->pos.z - slope) > NAV_SPRITE_FLOOR_MIN;
+            }
+
+            if (!layerOff && t > delay + 2 && st.on_ground && ed < 96 && st.jumping_counter == 0 && !Nav_OverlapsNode(st.sect, b)
                 && (st.sect == b->sect || klabs(st.pos.z + NAV_EYE_STAND - b->pos.z) < (6 << 8)
                     || (crouchJump && klabs(st.pos.z + NAV_EYE_CROUCH - b->pos.z) < (8 << 8))))
             {
