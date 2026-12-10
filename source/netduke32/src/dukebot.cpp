@@ -76,16 +76,56 @@ static int32_t weapScore[MAX_WEAPONS][2] = {
     // Weapon, Ammo
     { 0, 0 },    { 20, 10 },  // PISTOL_WEAPON
     { 120, 25 },              // SHOTGUN_WEAPON
-    { 50, 20 },               // CHAINGUN_WEAPON
+    { 120, 25 },              // CHAINGUN_WEAPON (more damage per tick than the shotgun)
     { 200, 50 },              // RPG_WEAPON
     { 60, 30 },               // HANDBOMB_WEAPON
     { 80, 10 },               // SHRINKER_WEAPON
-    { 120, 25 },              // DEVISTATOR_WEAPON
+    { 150, 25 },              // DEVISTATOR_WEAPON
     { 50, 10 },               // TRIPBOMB_WEAPON
-    { 25, 10 },               // FREEZE_WEAPON
+    { 80, 15 },               // FREEZE_WEAPON (as much damage per tick as the RPG)
     { 0, 0 },                 // HANDREMOTE_WEAPON
     { 200, 50 },              // GROW_WEAPON
 };
+
+// The guns a bot fights with rather than the pistol: not bombs, mines or the
+// shrinker (which only shrinks).
+static inline bool DukeBot_IsFightingGun(int32_t w)
+{
+    return w == SHOTGUN_WEAPON || w == CHAINGUN_WEAPON || w == RPG_WEAPON || w == DEVISTATOR_WEAPON || w == FREEZE_WEAPON || w == GROW_WEAPON;
+}
+
+// Has a fighting gun with ammo. A bot respawns with the pistol alone and lives
+// about 11 s, most of it with the pistol in hand.
+static bool DukeBot_Armed(DukePlayer_t const *p)
+{
+    for (int32_t w = 0; w < MAX_WEAPONS; w++)
+        if (DukeBot_IsFightingGun(w) && p->gotweapon[w] && p->ammo_amount[w] > 0)
+            return true;
+    return false;
+}
+
+// The fighting gun a pickup arms a bot with (the gun, or ammo for one it
+// has), or -1.
+static int32_t DukeBot_ItemGun(DukePlayer_t const *p, int32_t spriteNum)
+{
+    int32_t w    = -1;
+    bool    ammo = false;
+    switch (tileGetMapping(sprite[spriteNum].picnum))
+    {
+        case SHOTGUNSPRITE__: w = SHOTGUN_WEAPON; break;
+        case CHAINGUNSPRITE__: w = CHAINGUN_WEAPON; break;
+        case RPGSPRITE__: w = RPG_WEAPON; break;
+        case DEVISTATORSPRITE__: w = DEVISTATOR_WEAPON; break;
+        case FREEZESPRITE__: w = FREEZE_WEAPON; break;
+        case SHOTGUNAMMO__: w = SHOTGUN_WEAPON, ammo = true; break;
+        case BATTERYAMMO__: w = CHAINGUN_WEAPON, ammo = true; break;
+        case RPGAMMO__: w = RPG_WEAPON, ammo = true; break;
+        case DEVISTATORAMMO__: w = DEVISTATOR_WEAPON, ammo = true; break;
+        case FREEZEAMMO__: w = FREEZE_WEAPON, ammo = true; break;
+        case GROWAMMO__: w = GROW_WEAPON, ammo = true; break;
+    }
+    return (w < 0 || (ammo && !p->gotweapon[w])) ? -1 : w;
+}
 
 static int32_t DukeBot_GetWeaponScore(int32_t pNum, int32_t spriteNum, int32_t weapon, bool ammo_only)
 {
@@ -354,6 +394,7 @@ static void DukeBot_ChooseItem(int snum)
 
     bool const haveField = BotPath_CostField(snum, BOTPATH_MAXEXPAND / 2);
     bool const exploring = DukeBot_Exploring(bot);
+    bool const armed     = DukeBot_Armed(g_player[snum].ps);
 
     static int32_t const stat_list[] = { STAT_ACTOR, STAT_ZOMBIEACTOR };
     int32_t              bestSprite = -1, bestUtility = 0, bestScore = 0;
@@ -379,8 +420,13 @@ static void DukeBot_ChooseItem(int snum)
                 continue;
             // Novelty: pickups in places we have not been lately are worth a
             // detour; pickups in secret areas (often the good weapons) more so.
-            int32_t const score = baseScore + min(DukeBot_StaleSeconds(snum, spr->sectnum) / 6, 20)
-                                  + (BotNav_IsSecretArea(spr->sectnum) ? min(baseScore, 40) : 0);
+            // With the pistol alone, a gun comes first (a player's first
+            // move after a respawn).
+            // Only a gun that is there now: one just taken would have every
+            // freshly spawned bot wait on its spot.
+            bool const    gearUp = !armed && respawn <= 0 && DukeBot_ItemGun(g_player[snum].ps, spriteNum) >= 0;
+            int32_t const score  = baseScore + min(DukeBot_StaleSeconds(snum, spr->sectnum) / 6, 20)
+                                  + (BotNav_IsSecretArea(spr->sectnum) ? min(baseScore, 40) : 0) + (gearUp ? 150 : 0);
 
             int32_t cost;
             if (haveField)
@@ -404,7 +450,7 @@ static void DukeBot_ChooseItem(int snum)
             }
 
             // Exploring: only what is close, valuable, or needed to survive.
-            if (exploring && cost > 2 * REALGAMETICSPERSEC * NAV_COST_SCALE && baseScore < 50 && sprite[g_player[snum].ps->i].extra >= 40)
+            if (exploring && !gearUp && cost > 2 * REALGAMETICSPERSEC * NAV_COST_SCALE && baseScore < 50 && sprite[g_player[snum].ps->i].extra >= 40)
                 continue;
 
             // Value per unit of travel time; the constant favours nearby small items less.
@@ -893,6 +939,15 @@ void DukeBot_GetInput(int snum, input_t *syn)
     {
         bot->respawnTime++;
         botPaths[snum].valid = 0;
+        // The next life starts somewhere else with the pistol alone: choose
+        // the item goal and the patrol spot afresh.
+        bot->goalSprite          = -1;
+        bot->goalSpriteScore     = 0;
+        bot->lastGoalSprite      = -1;
+        bot->seekSpriteFailCount = 0;
+        bot->seekSpriteCooldown  = 0;
+        bot->roamNode            = -1;
+        bot->patrolUntil         = 0;
 
         if ((bot->respawnTime >= BOT_MAX_RESPAWN_TIME) || (bot->respawnTime >= BOT_MIN_RESPAWN_TIME && !(seed_krand(&bot->rand) % 64)))
             syn->bits |= BIT(SK_OPEN);
@@ -970,6 +1025,11 @@ void DukeBot_GetInput(int snum, input_t *syn)
         t.seePlayer = ((bot->goalPlayer != snum) && !goalp->dead_flag && DukeBot_CanSee(&pSpr->xyz, pSpr->sectnum, &gpSpr->xyz, gpSpr->sectnum));
     t.prioritizeItems = ((pSpr->extra <= 50) || (p->curr_weapon == KNEE_WEAPON && p->inv_amount[GET_STEROIDS] == 0)
                          || (p->ammo_amount[p->curr_weapon] <= (p->max_ammo_amount[p->curr_weapon] >> 3)));
+    // With the pistol alone and a gun as the goal: keep going for the gun,
+    // firing on the way, rather than stand and fight with the pistol. (Not
+    // for the original code, which the A/B test keeps as it was.)
+    if (!baseline && gItemSpr && !DukeBot_Armed(p) && DukeBot_ItemGun(p, bot->goalSprite) >= 0 && DukeBot_ItemRespawnTicks(bot->goalSprite) <= 0)
+        t.prioritizeItems = true;
     t.gpDist          = max(ldist(&pSpr->xyz, &gpSpr->xyz), 1);
     t.faceAngle       = fix16_to_int(p->q16ang);
 

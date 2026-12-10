@@ -1459,3 +1459,48 @@ The jumps halved the stuck events at water ledges, but bots that "arrived" at a 
 `bot_simwalk <x> <y> <eyez> <sect> <tx> <ty> [ticks]` (offline) replays a walk with the physics replica from any spot and prints each tick, and `bot_nav_why` on a node pair now prints the walk replay too.
 
 `determinism.sh` identical on E1L1, E2L4, E4L2, E1L3 and E2L6; the determinism-reviewer found no hazards.
+
+### Getting a gun before fighting; the stock bot measured (2026-12-10)
+
+**Why the pistol did 78% of the damage.** New report numbers (the weapon in hand per tick, and how soon a life gets a fighting gun: shotgun, chaingun, RPG, devastator, freezer or expander with ammo) showed that lives last about 11 s, only 26% of them ever got such a gun, about 8 s in, and the pistol was in hand 85% of the time alive. The weapon choice was not at fault: with a gun owned, one was in hand 74% of the time.
+
+**Changes.**
+- A bot with no fighting gun adds 150 to the score of a gun pickup, or of ammo for a gun it owns, if the pickup is there now. Such a pickup also passes the exploring phase's filter.
+- While its goal is such a pickup, the bot keeps going for it with an enemy in sight, firing on the way, instead of standing to fight with the pistol (`prioritizeItems`). The original code in the A/B test does not do this; it shares the item choice, so the other three changes apply to it too.
+- A dead bot drops its item goal and patrol spot: the next life starts elsewhere.
+- Pickup values: chaingun 50 → 120, devastator 120 → 150, freezer 25 → 80 (ammo 10 → 15), by damage per tick.
+
+A first version gave the bonus to guns that had just been taken too. Freshly spawned bots then stood on the empty spot: stuck seconds waiting on a respawn went 1,498 → 2,041 over 2 seeds, and stuck time 4.84 → 5.64 s per bot-minute.
+
+**Results, all 41 maps, 2 seeds, against 816b9b3:**
+
+| metric | before | after |
+|---|---|---|
+| pistol share of damage | 78.1% | 71.7% |
+| lives with a fighting gun | 25.7% | 30.9% |
+| seconds to the first one | 8.1 | 6.8 |
+| alive with one | 27.4% | 33.2% |
+| items picked | 13,449 | 15,162 |
+| rooms visited | 80.7% | 82.2% |
+| kills /bot-min | 5.01 | 5.06 |
+| stuck s /bot-min | 4.84 | 5.16 |
+| of which fight | 1.47 | 1.60 |
+| of which noplan | 0.73 | 0.74 |
+| of which path | 2.19 | 2.29 |
+| suicides | 250 | 280 |
+
+The bots travel more (13% more pickups), and stuck events per goal reached stay at about 0.20 in the A/B runs.
+
+**A/B test, 4 against 4, 2 seeds:** kill share 62.5% → 63.1%, damage share 60.9% → 60.3%: no change in strength beyond noise. The new code's bots fired 60% more chaingun rounds (11,488 → 18,726) and more than twice the freezer rounds (1,321 → 2,936), and 12% fewer pistol rounds (113,287 → 99,912).
+
+**The stock bot, measured.** Commit 2200dae has the test harness and still the stock bot (StrikerTheHedgefox's, descended from Ken Silverman's 1996 bot): sector BFS steering at wall midpoints, random unsticking, the original combat. Swept on the same test (8 players, 5 minutes a map, one seed, each bot against its own kind; E2L8, E3L4 and E3L7 left out, where that commit's graph build hangs at load):
+
+| over 38 maps | stock bot | 816b9b3 |
+|---|---|---|
+| stuck s /bot-min | 15.6 | 4.8 |
+| speed, units/s | 2,252 | 3,302 |
+| fall deaths | 63 (62 on E2L4) | 32 |
+| net frags /bot-min | 2.99 | 4.71 |
+| peak think time, µs | 60 | 340 |
+
+`determinism.sh` identical on E1L1, E2L4, E4L2 and E3L5; the determinism-reviewer found no hazards.
