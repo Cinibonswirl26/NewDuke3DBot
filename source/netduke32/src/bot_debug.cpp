@@ -739,6 +739,52 @@ void BotDebug_AddThinkTime(int playerNum, uint64_t perfTicks)
 
 // Damage to a player, as A_IncurDamage applies it (observation only). The
 // weapon is the attacker's current one, except for delayed explosives.
+static struct
+{
+    uint32_t tick;
+    int32_t  weapon, impact, aimDist, targetDist, hitKind, closing;
+    vec3_t   pos;
+} botLastShot[MAXPLAYERS];
+
+// Each player's own rocket nearest to them, as last seen in flight.
+static struct
+{
+    uint32_t tick;
+    int32_t  dist, flown, dz, sprite;
+} botNearRocket[MAXPLAYERS];
+static vec3_t botRocketStart[MAXSPRITES];
+static uint8_t botRocketSeen[MAXSPRITES];
+
+static void BotDebug_TrackRockets(void)
+{
+    static uint8_t seenNow[MAXSPRITES];
+    Bmemset(seenNow, 0, sizeof(seenNow));
+    for (int32_t i = headspritestat[STAT_PROJECTILE]; i >= 0; i = nextspritestat[i])
+    {
+        if (sprite[i].picnum != RPG || (unsigned)sprite[i].owner >= MAXSPRITES || sprite[sprite[i].owner].picnum != APLAYER)
+            continue;
+        int const pl = sprite[sprite[i].owner].yvel;
+        if ((unsigned)pl >= MAXPLAYERS || g_player[pl].ps == NULL)
+            continue;
+        seenNow[i] = 1;
+        if (!botRocketSeen[i])
+            botRocketStart[i] = sprite[i].xyz;
+        auto const    ps = g_player[pl].ps;
+        int32_t const d  = FindDistance2D(sprite[i].x - ps->pos.x, sprite[i].y - ps->pos.y);
+        if (botNearRocket[pl].tick != (uint32_t)gameTick || d < botNearRocket[pl].dist)
+            botNearRocket[pl] = { (uint32_t)gameTick, d, (int32_t)FindDistance2D(sprite[i].x - botRocketStart[i].x, sprite[i].y - botRocketStart[i].y),
+                                  (sprite[i].z - ps->pos.z) >> 8, i };
+    }
+    Bmemcpy(botRocketSeen, seenNow, sizeof(seenNow));
+}
+
+void BotDebug_NoteShot(int playerNum, int weapon, int impact, int aimDist, int targetDist, int hitKind, int closing)
+{
+    if ((unsigned)playerNum >= MAXPLAYERS || g_player[playerNum].ps == NULL)
+        return;
+    botLastShot[playerNum] = { (uint32_t)gameTick, weapon, impact, aimDist, targetDist, hitKind, closing, g_player[playerNum].ps->pos };
+}
+
 void BotDebug_PlayerHit(int victim, int attackerSprite, int picnum, int damage)
 {
     if ((unsigned)victim >= MAXPLAYERS || damage <= 0 || g_player[victim].ps == NULL || g_player[victim].ps->dead_flag)
@@ -820,6 +866,15 @@ static void BotDebug_UpdateMetrics(void)
                     p->cursectnum >= 0 ? (int)sector[p->cursectnum].floorpicnum : -1, p->falling_counter, p->frag_ps, wp ? wp->linkType : -1,
                     wp ? wp->linkFlags : -1, killer, (int)actor[p->i].htpicnum, killer >= 0 ? (int)g_player[killer].ps->curr_weapon : -1, (int)p->airleft,
                     (int)p->inv_amount[GET_SCUBA]);
+                    if (killer == i)
+                    {
+                        auto const ls = &botLastShot[i];
+                        OSD_Printf("SELFKILL p%d pic %d shot %d ticks ago weapon %d impact %d aimDist %d targetDist %d hit %d closing %d moved %d\n", i,
+                                   (int)actor[p->i].htpicnum, (int)(gameTick - ls->tick), ls->weapon, ls->impact, ls->aimDist, ls->targetDist, ls->hitKind,
+                                   ls->closing, (int)FindDistance2D(p->pos.x - ls->pos.x, p->pos.y - ls->pos.y));
+                        auto const nr = &botNearRocket[i];
+                        OSD_Printf("SELFROCKET p%d seen %d ticks ago dist %d flown %d dz %d\n", i, (int)(gameTick - nr->tick), nr->dist, nr->flown, nr->dz);
+                    }
                 }
             }
             m->wasDead     = 1;
@@ -1161,6 +1216,9 @@ void BotDebug_EndTick(void)
 {
     if (ud.pause_on)
         return;
+
+    if (bot_debug)
+        BotDebug_TrackRockets();
 
     // Due bot_at commands, in the order given.
     for (int32_t i = 0; i < botAtCount;)

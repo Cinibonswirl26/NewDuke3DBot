@@ -41,6 +41,8 @@ void BotDebug_EndTick(void);
 void BotDebug_FrameDrawn(void);  // bot_clip: a drawn frame, before it is shown.
 void BotDebug_AddThinkTime(int playerNum, uint64_t perfTicks);
 void BotDebug_PlayerHit(int victim, int attackerSprite, int picnum, int damage);
+// A splash weapon's fire decision, for the DEATH line of a self-kill (observation only).
+void BotDebug_NoteShot(int playerNum, int weapon, int impact, int aimDist, int targetDist, int hitKind, int closing);
 bool BotDebug_Watching(void);  // Watch mode: the view may follow any player.
 
 #endif

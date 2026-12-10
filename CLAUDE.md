@@ -196,6 +196,7 @@ Things that will bite you:
   place: on to the next), `nav: combination` (at the build), `nav: switch ... no node
   to stand on` (at the build). `bot_debug 2` adds `USEPROBE` (each
   switch press: the neartag hits at three heights and whether the activator is still moving).
+- `SELFKILL` / `SELFROCKET` (`bot_debug 1`): on a bot's own-rocket death, its last splash fire decision (age, expected impact, hit kind) and its nearest own rocket's last position. Blocking cracks tied to an SE13 are hidden for the build like fans (`Nav_HideFans`).
 - Bots must never end the round: no exit sectors, exit switches or nuke buttons
   (`Path_SafeToUse`).
 - Sweep results are chaotic: any graph change alters the whole match, so "secrets found"

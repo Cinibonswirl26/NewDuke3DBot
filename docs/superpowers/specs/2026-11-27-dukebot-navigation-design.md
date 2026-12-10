@@ -1609,3 +1609,18 @@ All 41 maps, 2 seeds, against the build before:
 The stuck numbers are within the noise between like builds (4.96 to 5.22 stuck s). Neither seed's E4L5 match had the clip's flight in it, so the landing rule is checked only by reading and by doing no harm.
 
 `determinism.sh` identical on E1L1, E2L4, E4L2, E4L3 and E4L5; the determinism-reviewer found no hazards.
+
+### The jump landing check, corrected; cracks hidden for the build; self-kill logging (2026-12-10)
+
+Goals failed rose on E3L1 after the walkway change (46 failed plans from sector 72 in two seeds). Two causes, both in the new landing check of the jump test:
+
+- A landing on a crouch node (a ledge under a low ceiling) has the eye at crouch height, 22 units under where the check expected it, so every such jump failed (E3L1 172: 37 to 11). The check now allows the crouch eye when the target is a crouch node.
+- The only way out of the room at sector 72 was a "jump" that landed on top of a crack (CRACK1, a blocking wall sprite 60 units over the target) and counted as arrived. The real way is to blast the crack: it sets off the SE13 next to it and is gone. `Nav_HideFans` now hides blocking cracks whose hitag has an SE13, so the build makes walk links through the gap, marked as breakable links as before (E3L1 72 <-> 74: 6 walk[break] each way).
+
+Letting any landing above the target on something solid count was tried first: it brought back the jumps the check was made to stop on E2L7.
+
+All 41 maps, 2 seeds, against the build before: stuck events 1.23 to 1.21 per bot-minute, stuck s 5.34 to 5.26, failed plans on E3L1 46 to 2, goals failed 238 to 233, secrets reachable 145 to 146, item reach 83.2 to 83.3%. E2L7 has more stuck events (40 to 76) in sectors whose links did not change (135, 374, 375); taken as match-to-match noise.
+
+For clip 10 (bots killed by their own rockets, about 250 a sweep): `BotDebug_NoteShot` records each splash-weapon fire decision and the debug code tracks each player's nearest own rocket; a self-kill prints `SELFKILL` (ticks since the decision, expected impact distance, what the line of fire hit) and `SELFROCKET` (the rocket's last distance from the bot, how far it flew, height). First reading: nine in ten self-kills come within 10 ticks of a decision that expected the impact 2,000 units or more away, so the rocket hits something the single hitscan from the eye does not see.
+
+`determinism.sh` identical on E1L1, E2L4, E4L2, E3L1 and E2L7; the determinism-reviewer found no hazards.

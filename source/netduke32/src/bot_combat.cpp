@@ -18,6 +18,7 @@ as published by the Free Software Foundation.
 #include "bot_combat.h"
 #include "bot_path.h"
 #include "bot_nav.h"
+#include "bot_debug.h"
 
 // ---- Per-bot state --------------------------------------------------------
 
@@ -513,6 +514,8 @@ static void Combat_AimAndFire(int snum, BotTick_t *t, input_t *syn)
             // between) is wasted.
             if (w == RPG_WEAPON && hit.sprite != po->i && FindDistance2D(hit.x - aim.x, hit.y - aim.y) > 1024)
                 fire = false;
+            if (fire)  // hit: 0 wall or floor, 1 the target, 2 another sprite
+                BotDebug_NoteShot(snum, w, impact, aimDist, d, hit.sprite == po->i ? 1 : hit.sprite >= 0 ? 2 : 0, closing);
             break;
         }
         case HANDBOMB_WEAPON: fire = d > 1024 && d < 3072 && errAng < 64 && !(seed_krand(&bot->rand) & 7); break;

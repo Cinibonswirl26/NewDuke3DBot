@@ -1095,11 +1095,21 @@ static void Nav_HideFans(void)
 {
     navNumFans = 0;
     for (int32_t i = 0; i < MAXSPRITES && navNumFans < ARRAY_SSIZE(navFanSprite); i++)
-        if (sprite[i].statnum != MAXSTATUS && ((sprite[i].picnum == FANSPRITE && (sprite[i].cstat & CSTAT_SPRITE_BLOCK)) || BotNav_IsBreakProp(i)))
+    {
+        if (sprite[i].statnum == MAXSTATUS)
+            continue;
+        // A crack goes with the breakable it sets off (E3L1 72 -> 74: the
+        // crack stands in the gap the blast opens).
+        bool crack = false;
+        if (sprite[i].picnum >= CRACK1 && sprite[i].picnum <= CRACK4 && sprite[i].hitag > 0 && (sprite[i].cstat & CSTAT_SPRITE_BLOCK))
+            for (int32_t j = headspritestat[STAT_EFFECTOR]; j >= 0 && !crack; j = nextspritestat[j])
+                crack = sprite[j].lotag == SE_13_EXPLOSIVE && sprite[j].hitag == sprite[i].hitag;
+        if (crack || (sprite[i].picnum == FANSPRITE && (sprite[i].cstat & CSTAT_SPRITE_BLOCK)) || BotNav_IsBreakProp(i))
         {
             navFanSprite[navNumFans] = (int16_t)i, navFanCstat[navNumFans++] = sprite[i].cstat;
             sprite[i].cstat &= ~(CSTAT_SPRITE_BLOCK | CSTAT_SPRITE_BLOCK_HITSCAN);
         }
+    }
 }
 
 static void Nav_RestoreWorld(void)
@@ -2153,7 +2163,11 @@ static int32_t Nav_TestJumpInner(NavNode_t const *a, NavNode_t const *b, int32_t
             if (st.sect == b->sect && !((a->flags | b->flags) & (NNF_WATER | NNF_UNDERWATER)))
             {
                 int32_t const slope = getflorzofslope(st.sect, st.pos.x, st.pos.y) - getflorzofslope(st.sect, b->pos.x, b->pos.y);
-                layerOff            = klabs(st.pos.z + NAV_EYE_STAND - b->pos.z - slope) > NAV_SPRITE_FLOOR_MIN;
+                int32_t const off   = st.pos.z + NAV_EYE_STAND - b->pos.z - slope;
+                layerOff            = klabs(off) > NAV_SPRITE_FLOOR_MIN;
+                // A jump that lands crouched (a ledge under a low ceiling) has its eye lower.
+                if (layerOff && crouchJump && klabs(off - NAV_EYE_STAND + NAV_EYE_CROUCH) <= NAV_SPRITE_FLOOR_MIN)
+                    layerOff = false;
             }
 
             if (!layerOff && t > delay + 2 && st.on_ground && ed < 96 && st.jumping_counter == 0 && !Nav_OverlapsNode(st.sect, b)
