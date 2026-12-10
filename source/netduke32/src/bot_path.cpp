@@ -419,6 +419,8 @@ static int32_t Path_SwitchUseReach(NavSwitch_t const *sw, int32_t fz)
         return 1;
     if (sprite[sw->spriteNum].statnum == MAXSTATUS)
         return 0;  // Gone.
+    if (sw->swim)
+        return 1;  // A swimmer goes to its height.
     int32_t top, bottom;
     Path_SpriteSpanZ(sw->spriteNum, &top, &bottom);
     // Over a standing eye, or under the floor (E4L11 sprite 514, buried
@@ -437,6 +439,10 @@ static bool Path_SwitchLive(NavSwitch_t const *sw)
 {
     if (sw->standNode < 0 || Path_SwitchSpent(sw))
         return false;
+    // One to shoot from its stand node: live at any height the build found
+    // a shot from.
+    if (sw->shoot)
+        return sw->spriteNum < 0 || sprite[sw->spriteNum].statnum != MAXSTATUS;
     auto const    n  = &g_nav.nodes[sw->standNode];
     int32_t const fz = BotNav_BreakShut(n->sect) ? g_nav.sectBreakFloor[n->sect] : getflorzofslope(n->sect, n->pos.x, n->pos.y);
     return Path_SwitchUseReach(sw, fz) != 0;
@@ -2740,6 +2746,20 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
                     Path_SpriteSpanZ(sw->spriteNum, &top, &bottom);
                     out->bits |= BIT(SK_CROUCH);
                     eyeLow = p->pos.z + (16 << 8) >= top;
+                }
+                if (sw->swim && sw->spriteNum >= 0)
+                {
+                    // Swim to the switch's height: under water Use takes
+                    // the sprite a level hitscan from a unit over the eye
+                    // meets (A_CheckHitSprite).
+                    int32_t top, bottom;
+                    Path_SpriteSpanZ(sw->spriteNum, &top, &bottom);
+                    int32_t const mid = (top + bottom) >> 1;
+                    if (p->pos.z > mid + (2 << 8))
+                        out->bits |= BIT(SK_JUMP);
+                    else if (p->pos.z < mid - (2 << 8))
+                        out->bits |= BIT(SK_CROUCH);
+                    eyeLow = p->pos.z > top + (3 << 8) && p->pos.z < bottom - (1 << 8);
                 }
                 int32_t const delta = G_GetAngleDelta(fix16_to_int(p->q16ang), out->faceAngle);
                 if (klabs(delta) < pressAngle && bp->useCooldown <= 0 && eyeLow && Path_ClaimSwitchUse(playerNum, sw))

@@ -125,6 +125,7 @@ typedef struct
     uint8_t comboCount;  // A switch of a combination: the group's size, its members from g_nav.comboMembers[comboFirst]; else 0.
     int16_t comboFirst;
     uint8_t dial;  // A four-position switch (MULTISWITCH): a press fires lotag + its position (0-3), then moves on one.
+    uint8_t swim;  // Under water, over or under a floor-bound eye: swim to its height at standNode, then Use.
 } NavSwitch_t;
 
 // Can a press of this switch fire LOTAG (a dial: at one of its positions)?

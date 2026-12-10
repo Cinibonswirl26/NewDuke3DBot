@@ -38,6 +38,7 @@ int32_t    bot_nav_show;
 #define NAV_SUBSTEP         64
 #define NAV_HEADROOM_STAND  (44 << 8)
 #define NAV_HEADROOM_CROUCH (22 << 8)
+#define NAV_SHOT_MAX_VZ      (180 * 2000)  // Steepest shot at a switch, in hitscan z per 16384 xy.
 
 
 // ---- Small helpers --------------------------------------------------------
@@ -3790,7 +3791,23 @@ static bool Nav_UseFinds(NavSwitch_t const *sw, int32_t x, int32_t y, int32_t ey
         int32_t td = 0;
         neartag(x, y, eyeZ + dz, sect, ang, &ts, &tw, &tsp, &td, 1280, 1, NULL);
         if (ts >= 0 || tw >= 0 || tsp >= 0)
-            return sw->spriteNum >= 0 ? tsp == sw->spriteNum : (tw == sw->wallNum && tsp < 0);
+        {
+            if (tsp >= 0 || tw >= 0 || sector[sect].lotag != ST_2_UNDERWATER)
+                return sw->spriteNum >= 0 ? tsp == sw->spriteNum : (tw == sw->wallNum && tsp < 0);
+            break;
+        }
+    }
+    // Under water, with no sprite or wall found, Use takes the sprite a level
+    // hitscan from the player meets within 1280 (P_CheckSectors,
+    // A_CheckHitSprite: a unit over the eye). Every underwater sector is
+    // tagged, so neartag stops at the first sector edge: this is how a
+    // switch in a niche under water is pressed at all (E1L4's hatch switches).
+    if (sw->spriteNum >= 0 && sector[sect].lotag == ST_2_UNDERWATER)
+    {
+        vec3_t const from = { x, y, eyeZ - (1 << 8) };
+        hitdata_t    hit  = {};
+        hitscan(&from, sect, sintable[(ang + 512) & 2047], sintable[ang & 2047], 0, &hit, CLIPMASK1);
+        return hit.sprite == sw->spriteNum && Nav_Dist2D(hit.x - x, hit.y - y) <= 1280;
     }
     return false;
 }
@@ -3823,7 +3840,12 @@ static bool Nav_ShotHits(NavSwitch_t const *sw, int32_t x, int32_t y, int32_t ey
     int32_t const d    = max(Nav_Dist2D(dx, dy), 1);
     vec3_t const  from = { x, y, eyeZ };
     hitdata_t     hit  = {};
-    hitscan(&from, sect, dx * 16384 / d, dy * 16384 / d, (int32_t)((int64_t)(tz - eyeZ) * 16384 / d), &hit, CLIPMASK1);
+    // No steeper than a player can look (horiz 100 +- 199, 2000 a step; a
+    // margin off that).
+    int64_t const vz = (int64_t)(tz - eyeZ) * 16384 / d;
+    if (vz < -NAV_SHOT_MAX_VZ || vz > NAV_SHOT_MAX_VZ)
+        return false;
+    hitscan(&from, sect, dx * 16384 / d, dy * 16384 / d, (int32_t)vz, &hit, CLIPMASK1);
     return hit.sprite == sw->spriteNum;
 }
 
@@ -3996,6 +4018,22 @@ static void Nav_AddSwitch(int16_t wallNum, int16_t spriteNum)
         // None: look further off, as for a switch in a niche (E3L2's dip
         // switches 187, 188 and 293 are on the face of a platform 24 units
         // high, and the 16 nodes nearest them stand on top of it).
+        // Under water a swimmer goes to the switch's height: the nearest
+        // of them from which a level Use at that height finds it (E1L4's
+        // hatch switches 936 and 937, 40 and 72 units up the submarine's
+        // wall; a shot from the floor would need a pitch no player has).
+        if (best < 0)
+        {
+            int32_t       height = 0;
+            int32_t const bottom = sprite[spriteNum].z + spriteheightofs(spriteNum, &height, 1), midZ = bottom - (height >> 1);
+            for (int32_t i = 0; i < count && best < 0; i++)
+            {
+                auto const nn = &g_nav.nodes[near16[i]];
+                if ((nn->flags & NNF_UNDERWATER) && midZ >= nn->ceilz + (8 << 8) && midZ <= nn->pos.z - (4 << 8)
+                    && Nav_UseFinds(&sw, nn->pos.x, nn->pos.y, midZ, nn->sect, getangle(sw.pos.x - nn->pos.x, sw.pos.y - nn->pos.y)))
+                    best = near16[i], sw.swim = 1;
+            }
+        }
         if (best >= 0)
             sw.standNode = best;
         else if (count > 0)
@@ -4137,6 +4175,14 @@ static void Nav_IndexPuzzles(void)
     // Exit switches (lotag 65535) end the level: never a puzzle step.
     // A door-tile wall with a lotag is a switch too (P_CheckSectors): E2L2's
     // doors 73-77 open from the door faces either side of them.
+    // A one-shot room is a room, not a door slab: a switch in it is pressed
+    // from its own floor once it has arrived (E1L4's submarine, whose three
+    // hatch switches are under water that rises once). Its nodes are no door
+    // nodes while the stand nodes are picked.
+    for (int32_t n = 0; n < g_nav.numNodes; n++)
+        if (BotNav_IsOneShot(g_nav.nodes[n].sect))
+            g_nav.nodes[n].flags &= ~NNF_DOOR;
+
     for (int16_t w = 0; w < numwalls; w++)
         if (wall[w].lotag != 0 && (uint16_t)wall[w].lotag != 65535
             && (Nav_IsSwitchPic(wall[w].picnum) || Nav_IsSwitchPic(wall[w].overpicnum) || (wall[w].lotag > 0 && CheckDoorTile(wall[w].picnum))))
@@ -4146,6 +4192,10 @@ static void Nav_IndexPuzzles(void)
         if (sprite[s].statnum != MAXSTATUS && sprite[s].lotag != 0 && (uint16_t)sprite[s].lotag != 65535
             && (Nav_IsSwitchPic(sprite[s].picnum) || sprite[s].picnum == TOUCHPLATE))
             Nav_AddSwitch(-1, s);
+
+    for (int32_t n = 0; n < g_nav.numNodes; n++)
+        if (BotNav_IsOneShot(g_nav.nodes[n].sect))
+            g_nav.nodes[n].flags |= NNF_DOOR;
 
     Nav_IndexCombos();
 
@@ -4328,7 +4378,13 @@ static void Nav_IndexLockReach(void)
             return false;
         if (!(l->flags & NLF_LOCKED) || (unsigned)l->sect >= (unsigned)numsectors || !shutNow[l->sect])
             return true;
-        return g_nav.nodes[a].sect == l->sect || (okPrev[li >> 3] & (1 << (li & 7)));
+        // From one one-shot room into another that the same trigger moves:
+        // a bot standing in the first is there after both arrived (E1L4's
+        // submarine is all such rooms, its touchplate in one of them).
+        int16_t const as = g_nav.nodes[a].sect;
+        if (BotNav_IsOneShot(as) && BotNav_IsOneShot(l->sect) && BotNav_RemoteLotag(as) == BotNav_RemoteLotag(l->sect))
+            return true;
+        return as == l->sect || (okPrev[li >> 3] & (1 << (li & 7)));
     };
 
     for (int32_t round = 0; round < 4; round++)
@@ -5304,10 +5360,18 @@ static void Nav_MarkOneShot(void)
     g_nav.sectOneShotZ = (int32_t *)Xcalloc(numsectors * 2, sizeof(int32_t));
     for (int16_t s = 0; s < numsectors; s++)
     {
-        if (sector[s].lotag != 0 || BotNav_IsSEDoor(s))
+        // Water that rises once is a one-shot room whatever its heights
+        // before: E1L4's submarine floods when a player first stands in it
+        // (touchplate 122), the surface rooms' floors rise to 30 units under
+        // their ceilings and the water under them goes from 112 units deep
+        // (16 in the strips 57-59 under the hatch) to the rooms' full height.
+        bool const water = sector[s].lotag == ST_1_ABOVE_WATER || sector[s].lotag == ST_2_UNDERWATER;
+        if (water ? false : (sector[s].lotag != 0 || BotNav_IsSEDoor(s)))
             continue;
         int32_t curF, curC, fz, cz;
         if (!Nav_MoverStates(s, &curF, &curC, &fz, &cz) || (fz == curF && cz == curC))
+            continue;
+        if (water && fz - cz < NAV_HEADROOM_CROUCH)
             continue;
         // The first run takes every mover to its other height.
         int32_t master    = -1;
@@ -5319,6 +5383,7 @@ static void Nav_MarkOneShot(void)
                 master = i;
         if (master < 0 || activated || !Nav_LotagHasTrigger(sprite[master].lotag))
             continue;
+        g_nav.sectSEDoor[s]           = 0;
         g_nav.sectOneShot[s]          = 1;
         g_nav.sectOneShotZ[s * 2]     = fz;
         g_nav.sectOneShotZ[s * 2 + 1] = cz;

@@ -275,6 +275,12 @@ Things that will bite you:
   like its own door (`Path_Door2Shut`).
 - A sprite switch that Use reaches from none of the 16 nodes nearest it (on the face of a platform, E3L2's dips) gets a
   stand node from the niche and far searches, often one to shoot it from.
+- Water that rises once (lotag 1 or 2 sectors with an SE31/SE32 and a MASTERSWITCH, no ACTIVATOR) is a one-shot room built
+  flooded (E1L4's submarine: touchplate 122 floods it when a player first stands in 540, and the hatch 240 is over the water
+  until then). Use under water is a level hitscan from a unit over the eye (`A_CheckHitSprite`, within 1280), since neartag
+  stops at the first tagged sector edge and every underwater sector is tagged (`Nav_UseFinds`). A switch over or under a
+  swimmer is a swim switch (`NavSwitch_t.swim`): the bot swims to its height at the stand node and presses Use. A switch is
+  never shot at a pitch a player cannot look (`NAV_SHOT_MAX_VZ`).
 - Pipebomb blasts (`Path_PipebombBlast`): a short press throws a bomb about 1,270 units on
   level ground; the game swaps in the detonator after the throw (PIPEBOMB_CONTROL remote).
   Anyone not full picks up a resting bomb within 788 units, its owner too.

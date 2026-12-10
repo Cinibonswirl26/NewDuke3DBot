@@ -1677,3 +1677,38 @@ E1L3's extra stuck events are in sectors 142, 310, 312 and 459, where it had the
 Next for puzzles: E1L4's submarine (clip 6), E4L3's dial, which moves four SE25 pistons, and the 54 sectors with several activator lotags outside E3L2 (E4L10 has 24).
 
 `determinism.sh` identical on E1L1, E2L4, E4L2, E3L2 and E1L3; the determinism-reviewer found no hazards.
+
+### E1L4's submarine: water that rises once, switches pressed by swimming (2026-12-10)
+
+Clip 6, and the user: "Underwater in the sub there's a three button puzzle. You have to find the right combination." One of E1L4's spawns is in the submarine (sector 540). A bot that spawned there never left: 13 stranded seconds per bot-minute, and most of its lives ended by drowning.
+
+What the map does. Touchplate 122 in sector 540 fires once, when a player first stands there, and starts a MASTERSWITCH in every room of the submarine. The surface rooms (lotag 1) have an SE31 that raises their floor, the water's surface, to 30 units under the ceiling; the water under them (lotag 2) has an SE32 that takes its ceiling from 112 units over the floor (16 in the strips 57-59) to the rooms' full height. The way out is a hatch in the side, sector 240: 64 units high, 32 thick, its sill 128 units over the floor, above the water until the flood. Its ACTIVATOR 185 is fired by three dip switches on a wall of niche 52, one above the other at 8, 40 and 72 units; the top and bottom ones must be flipped (`dipswitch.py E1L4`).
+
+The build already had the combination and its door. Four things kept bots from using them:
+
+- **The graph was built before the flood.** The water rooms were not one-shot rooms (`Nav_MarkOneShot` took only sectors with lotag 0), so sector 51 stood 112 units deep with its ceiling under the hatch, and no sample in 57-59, 240 or 241 survived pushmove. Water sectors (lotag 1 or 2) that a MASTERSWITCH moves once are now one-shot rooms whatever their heights before, and are built flooded. The hatch then links sector 51 to the open water (73, 525) as a locked door. The surface rooms keep their nodes, at the raised floor, and their dive links; with 30 units of air nothing walks there.
+- **One-shot rooms hid the switches' stand node.** A one-shot room's nodes are door nodes, and a switch never stands on a door node. For the stand-node search they are not (`Nav_IndexPuzzles`). The lock reach (`Nav_IndexLockReach`) passes from one one-shot room into another that the same trigger moves: a bot standing in one is there after both arrived.
+- **Use under water is a hitscan.** Every underwater sector is tagged, so neartag stops at the first sector edge and never finds a sprite in the next sector. P_CheckSectors then takes the sprite a level hitscan from a unit over the eye meets within 1280 (`A_CheckHitSprite`). `Nav_UseFinds` models that.
+- **A switch over a swimmer's head.** The top switch is 72 units up; the build called it one to shoot from the floor, at a pitch of about 80 degrees. `Nav_ShotHits` now refuses shots steeper than a player can look (`NAV_SHOT_MAX_VZ`), and a sprite switch that an underwater node reaches with a level Use at the switch's own height is a swim switch (`NavSwitch_t.swim`): at its stand node the bot swims up or down to the sprite's middle and presses Use there. `Path_SwitchLive` counts a shoot switch as live at any height the build found a shot from.
+
+E1L4, 4 seeds (`mapab.sh`), and all 41 maps, 2 seeds:
+
+| metric | before | after |
+|---|---|---|
+| E1L4 matches in which the hatch opened (4 seeds) | 0 | 4 |
+| E1L4 stranded s /bot-min | 13.06 | 0.00 |
+| E1L4 deaths out of air (4 seeds) | 32 | 15 |
+| E1L4 stuck events /bot-min | 2.40 | 2.36 |
+| E1L4 stuck s /bot-min | 6.55 | 7.43 |
+| E1L4 kills (4 seeds) | 106 | 133 |
+| E1L4 rooms visited % | 72.5 | 59.5 |
+| all maps: stuck events /bot-min | 1.23 | 1.22 |
+| all maps: stuck s /bot-min | 5.21 | 5.22 |
+| all maps: stranded s /bot-min | 2.03 | 1.69 |
+| all maps: goals failed | 256 | 247 |
+
+In each match one bot presses the bottom switch, swims up, presses the top one and leaves through the hatch about 15 seconds in; later bots swim in and out of the submarine (5 stuck events at the hatch in the four matches). E1L4's rooms visited fell because in three of the four old matches one bot reached the far water rooms 122, 155 and 442/443 (9 % of the map) and in three of the four new ones none did; the rooms each bot saw went from 48.1 to 50.1 %. With the eighth bot in the fight, kills rose by a quarter. Not checked further. Bots still run out of air there (task: air-aware swimming).
+
+Other maps that play differently: E3L3 (a water room is now a one-shot room; stuck events -0.06), E3L2 (switch 220 is now shot from a node), E4L9 (switch 835 is no longer shot from under it; stuck events -0.19) and E4L8 (stranded -0.98). The rest are unchanged at the build.
+
+`determinism.sh` identical on E1L1, E2L4, E4L2, E1L4, E4L8 and E4L9; the determinism-reviewer found no hazards.
