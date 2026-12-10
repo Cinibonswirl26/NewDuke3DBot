@@ -557,6 +557,7 @@ static bool Path_GaveUpOn(BotPath_t const *bp, int32_t sect)
 
 static BotPath_t const *astarBot;           // Bot we are planning for (NULL: no per-bot state).
 static bool             astarIgnoreBlocks;  // Fallback search: shared failure blocks don't apply.
+static uint32_t         astarRouteSeed;     // The planning bot's route bias (0: none; Path_RouteBias).
 static bool             astarHeld;          // The bot is held on a teleporter pad (transporter_hold).
 static int16_t          astarAvoidSect = -1;  // A trip to the switches of this lock may not pass it (Path_InnerLock).
 
@@ -1196,6 +1197,30 @@ static inline int32_t Path_FailPenalty(int32_t li)
     return (linkFailGen == g_nav.generation && linkFail) ? linkFail[li] * BOTPATH_FAIL_PENALTY : 0;
 }
 
+// Route diversity: each bot, for each life, prices every sector up to
+// BOTPATH_ROUTE_BIAS percent dearer, drawn from its own seed. Where two
+// routes cost about the same, bots then spread over both instead of all
+// taking the one shortest path. Costs only go up, so the heuristic still
+// holds. Only a bot's own trips: detour, switch and item pricing see the
+// plain costs.
+#define BOTPATH_ROUTE_BIAS 30
+
+static inline int32_t Path_RouteBias(int32_t linkCost, int16_t sect)
+{
+    if (!astarRouteSeed || (unsigned)sect >= (unsigned)numsectors)
+        return 0;
+    uint32_t h = ((uint32_t)sect * 2654435761u) ^ astarRouteSeed;
+    h ^= h >> 15;
+    h *= 2246822519u;
+    h ^= h >> 13;
+    return (int32_t)((int64_t)linkCost * (int32_t)(h % (BOTPATH_ROUTE_BIAS + 1)) / 100);
+}
+
+void BotPath_NewLife(int playerNum, uint32_t routeSeed)
+{
+    botPaths[playerNum].routeSeed = routeSeed | 1;
+}
+
 static int32_t Path_BadPenalty(BotPath_t const *bp, int32_t from, int32_t to)
 {
     for (int i = 0; i < BOTPATH_MAXBAD; i++)
@@ -1324,7 +1349,7 @@ static int32_t AStar_Search(BotPath_t const *bp, int32_t start, int32_t goalNode
             if (astarStamp[to] == closedStamp || (padState >= 0 && Path_PadBlocks(padState, link)) || !Path_LinkUsable(link, cur) || !Path_FrameLinkOk(cur, to))
                 continue;
 
-            relax(to, astarG[cur] + link->cost + (bp ? Path_BadPenalty(bp, cur, to) : 0) + Path_LockedPenalty(link, cur) + Path_FailPenalty(li), li);
+            relax(to, astarG[cur] + link->cost + Path_RouteBias(link->cost, g_nav.nodes[to].sect) + (bp ? Path_BadPenalty(bp, cur, to) : 0) + Path_LockedPenalty(link, cur) + Path_FailPenalty(li), li);
         }
 
         // Across a moving sector's edge: whatever is next to us right now.
@@ -1570,7 +1595,8 @@ bool BotPath_Plan(int playerNum, vec3_t const *goal, int16_t goalSect)
     }
 
     int32_t cost = 0;
-    int32_t end  = (start == goalNode) ? goalNode : AStar_Search(bp, start, goalNode, BOTPATH_MAXEXPAND, &cost);
+    astarRouteSeed = bp->routeSeed;
+    int32_t end    = (start == goalNode) ? goalNode : AStar_Search(bp, start, goalNode, BOTPATH_MAXEXPAND, &cost);
 
     // Failure blocks are a preference, not a wall. If they are all that
     // stands between two nodes of the same walkable component (every way
@@ -1582,6 +1608,7 @@ bool BotPath_Plan(int playerNum, vec3_t const *goal, int16_t goalSect)
         end               = AStar_Search(bp, start, goalNode, BOTPATH_MAXEXPAND, &cost);
         astarIgnoreBlocks = false;
     }
+    astarRouteSeed = 0;
 
     if (end < 0)
     {

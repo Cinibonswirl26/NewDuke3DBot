@@ -270,6 +270,17 @@ static int32_t botVisit[MAXPLAYERS][MAXSECTORS];
 #define BOT_COLLECT_TIME (30 * REALGAMETICSPERSEC)
 #define BOT_EXPLORE_TIME (15 * REALGAMETICSPERSEC)
 
+// A new route bias for a new life (BotPath_NewLife), from the bot's own seed.
+// Two draws in two statements: their order in one expression is up to the
+// compiler, and peers built with different compilers must agree.
+static void DukeBot_NewRoute(int32_t playerNum)
+{
+    auto const     bot = &botAI[playerNum];
+    uint32_t const hi  = (uint32_t)seed_krand(&bot->rand);
+    uint32_t const lo  = (uint32_t)seed_krand(&bot->rand);
+    BotPath_NewLife(playerNum, (hi << 16) ^ lo);
+}
+
 static void DukeBot_Init(int32_t playerNum)
 {
     auto const bot = &botAI[playerNum];
@@ -305,6 +316,7 @@ static void DukeBot_Init(int32_t playerNum)
     Bmemset(botVisit[playerNum], 0, sizeof(botVisit[playerNum]));
 
     BotPath_Reset(playerNum);
+    DukeBot_NewRoute(playerNum);
     BotCombat_Reset(playerNum);
 }
 
@@ -937,7 +949,8 @@ void DukeBot_GetInput(int snum, input_t *syn)
 
     if (p->dead_flag)
     {
-        bot->respawnTime++;
+        if (bot->respawnTime++ == 0)
+            DukeBot_NewRoute(snum);
         botPaths[snum].valid = 0;
         // The next life starts somewhere else with the pistol alone: choose
         // the item goal and the patrol spot afresh.

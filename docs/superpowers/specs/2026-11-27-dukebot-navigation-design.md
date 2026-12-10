@@ -1504,3 +1504,23 @@ The bots travel more (13% more pickups), and stuck events per goal reached stay 
 | peak think time, µs | 60 | 340 |
 
 `determinism.sh` identical on E1L1, E2L4, E4L2 and E3L5; the determinism-reviewer found no hazards.
+
+### Route variety (2026-12-10)
+
+Every bot planned with the same link costs, so between two places they all took the one cheapest route. Each bot now has a route seed for each life, drawn from its own random seed at the start and on the tick it dies (`BotPath_NewLife`). In the search for its own trip, a link's cost rises by 0 to 30% (`BOTPATH_ROUTE_BIAS`), by an integer hash of the seed and the sector the link leads into (`Path_RouteBias`). Costs only rise, so the A* heuristic still holds. Item values, detour and switch pricing and the cost field use the plain costs.
+
+All 41 maps, 2 seeds, against cabf3d9: nothing moved beyond the spread of the seeds.
+
+| metric | before | after |
+|---|---|---|
+| stuck s /bot-min | 5.16 | 5.07 |
+| stuck events /bot-min | 1.20 | 1.21 |
+| repaths /bot-min | 2.37 | 2.31 |
+| rooms visited | 82.2% | 83.0% |
+| coverage | 55.6% | 56.4% |
+| fall deaths | 28 | 33 |
+| kills /bot-min | 5.06 | 5.09 |
+
+How much the routes themselves differ was not measured; there is no report number for it yet. The planned trip cost in the report now includes the bias, so "slow trips" (actual over twice the planned) reads lower than in earlier sweeps.
+
+`determinism.sh` identical on E1L1, E2L4 and E4L2; the determinism-reviewer found no hazards.

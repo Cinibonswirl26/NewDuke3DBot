@@ -124,6 +124,7 @@ typedef struct
     int32_t        switchWaitLast;                 // The last tick we stood at a detour's switch (the stuck split only).
 
     int32_t lastCallTick;  // Last tick MoveTo ran (combat skips it).
+    uint32_t routeSeed;    // This life's route bias (BotPath_NewLife; 0: none).
 
     int32_t startNode, startTick;  // Cached search start (Path_BotNode)...
     int16_t startSect;
@@ -171,6 +172,7 @@ int32_t BotPath_FeelerDist(int playerNum, int32_t ang, int32_t maxDist);
 extern int32_t   bot_path_show;
 
 void BotPath_Reset(int playerNum);
+void BotPath_NewLife(int playerNum, uint32_t routeSeed);  // A new life: a new route bias from the bot's seed.
 void BotPath_ResetAll(void);
 
 // Plan a path for a bot to a world position. Returns false if unreachable.
