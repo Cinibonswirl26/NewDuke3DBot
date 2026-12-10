@@ -195,6 +195,7 @@ typedef struct
     int32_t      numBreakTriggers;
     int32_t     *secretNodes;       // A target node for each secret on the main component.
     uint8_t     *secretNeedsJet;    // Per secret target: only reachable by flying (jetpack links).
+    uint8_t     *nodeFoot;          // Per node: reachable from a spawn without flying.
     uint8_t     *nodeTrap;          // Per node: cannot get back to the main component without flying.
     uint8_t     *linkLockFar;       // Bitmap per link: locked, and no switch that opens it is reachable from its start.
     int16_t           *linkSwing;         // Per link: the swing-door panel or ST30 bridge sector that stands across it when moved (-1: none); NULL without either.
@@ -227,6 +228,7 @@ void BotNav_DrawOverhead(int32_t cposx, int32_t cposy, int32_t xvect, int32_t yv
 // Nearest node to a point (floor or eye height) in or around a sector.
 // Returns -1 if nothing is within maxDist.
 bool BotNav_IsBreakProp(int32_t spriteNum);  // A weak scripted prop: built as broken, shot when in the way.
+bool BotNav_OnFoot(int32_t node);  // Reachable from a spawn without flying.
 int32_t BotNav_NearestNode(vec3_t const *pos, int16_t sect, int32_t maxDist);
 // Same, for a player standing at pos (feet): nodes above step height are a last resort.
 int32_t BotNav_NearestNodeEx(vec3_t const *pos, int16_t sect, int32_t maxDist, bool standing, uint16_t excludeFlags = 0);

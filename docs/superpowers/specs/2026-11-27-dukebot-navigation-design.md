@@ -1584,3 +1584,28 @@ E2L7 has 0.97 fewer stuck events per bot-minute and E2L4 15 fewer fall deaths (i
 
 `determinism.sh` identical on E1L1, E2L7, E4L2 and E2L4 (and on E2L8 before the jump check); the determinism-reviewer found no hazards.
 
+
+### From the clip review: landing a flight, patrol spots only a jetpack reaches (2026-12-10)
+
+Clip 1 (E4L5 123): a bot flew over a pit, dropped into it, and flew again. The follower advanced past a jetpack waypoint as soon as the bot was within the node's radius and height, in the air or not, so the flight "landed" while hovering beside the ledge and the next walk link began over the pit. A jetpack waypoint (not an underwater one) now counts as reached only when the floor under the bot (`actor[].floorz`) is within 16 units of the node's height.
+
+Clip 4 (E4L3): a bot stood at a wall. `DukeBot_ChoosePatrol` drew a random node in a part of the map that only a jetpack enters (about a fifth of E4L3); with no fuel the plan was partial and the bot waited at its nearest point. The build already floods "on foot from any spawn" for the secret index; that array is now kept (`g_nav.nodeFoot`, `BotNav_OnFoot`), and a bot without fuel that is itself on foot skips patrol nodes that are not.
+
+All 41 maps, 2 seeds, against the build before:
+
+| metric | before | after |
+|---|---|---|
+| stuck events /bot-min | 1.19 | 1.23 |
+| stuck s /bot-min | 5.26 | 5.34 |
+| of which path | 2.38 | 2.37 |
+| stranded s /bot-min | 2.12 | 1.98 |
+| goals failed | 272 | 238 |
+| failed plans (log lines) | 515 | 449 |
+| jetpack takeoffs | 192 | 151 |
+| rooms visited % | 81.7 | 83.2 |
+| items picked | 15,146 | 15,314 |
+| kills /bot-min | 5.08 | 5.07 |
+
+The stuck numbers are within the noise between like builds (4.96 to 5.22 stuck s). Neither seed's E4L5 match had the clip's flight in it, so the landing rule is checked only by reading and by doing no harm.
+
+`determinism.sh` identical on E1L1, E2L4, E4L2, E4L3 and E4L5; the determinism-reviewer found no hazards.

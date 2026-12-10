@@ -2941,6 +2941,12 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
         if (!(dist < radius && Path_AtNodeHeight(p, n, 28 << 8)))
             break;
 
+        // A flight is over with ground under us at the ledge's height: level
+        // with the ledge and near it is still over the pit (E4L5 123: the bot
+        // shut the jetpack off there, fell, and flew up again, time after time).
+        if (bp->wp[bp->cur].linkType == NL_JETPACK && !(n->flags & NNF_UNDERWATER) && klabs((int32_t)actor[p->i].floorz - n->pos.z) > (16 << 8))
+            break;
+
         if (bp->cur + 1 >= bp->len)
         {
             // Last node reached; head straight for the goal point.

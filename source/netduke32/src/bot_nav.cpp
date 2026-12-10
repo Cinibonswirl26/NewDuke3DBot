@@ -523,6 +523,7 @@ void BotNav_Free(void)
     DO_FREE_AND_NULL(g_nav.secretNodes);
     DO_FREE_AND_NULL(g_nav.secretNeedsJet);
     DO_FREE_AND_NULL(g_nav.nodeTrap);
+    DO_FREE_AND_NULL(g_nav.nodeFoot);
     DO_FREE_AND_NULL(g_nav.linkLockFar);
     DO_FREE_AND_NULL(g_nav.linkSwing);
     DO_FREE_AND_NULL(g_nav.trapRegion);
@@ -1069,6 +1070,12 @@ static void Nav_HidePlayers(void)
 // floor 30 units below; once someone shot the phone the nodes hung in the
 // air and bots slid along the counter for 17 seconds. Tougher actors
 // (barrels that explode, the women) stay as they are.
+// Can this node be reached from a spawn without flying?
+bool BotNav_OnFoot(int32_t node)
+{
+    return g_nav.nodeFoot && (unsigned)node < (unsigned)g_nav.numNodes && g_nav.nodeFoot[node];
+}
+
 bool BotNav_IsBreakProp(int32_t i)
 {
     if ((unsigned)i >= MAXSPRITES)
@@ -5118,7 +5125,9 @@ static void Nav_IndexSecrets(void)
             g_nav.secretNodes[g_nav.numSecretNodes++]  = best;
         }
     }
-    Xfree(foot);
+    // Kept: where a bot without fuel can go (BotNav_OnFoot).
+    Xfree(g_nav.nodeFoot);
+    g_nav.nodeFoot = foot;
 
     int32_t jet = 0;
     for (int32_t k = 0; k < g_nav.numSecretNodes; k++) jet += g_nav.secretNeedsJet[k];

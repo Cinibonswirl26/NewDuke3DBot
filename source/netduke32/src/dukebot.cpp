@@ -628,6 +628,11 @@ static int32_t DukeBot_ChoosePatrol(int snum)
         // Outside a trap, never aim into one (A* would refuse every plan).
         if (node < 0 || (trapRegion < 0 && BotNav_IsTrap(node)))
             continue;
+        // Nor, without fuel, at a part only a flight gets into (E4L3: a fifth
+        // of the map; the bot walked as near as it could and stood there).
+        // (A bot that is in such a part itself goes anywhere it likes.)
+        if (!canFly && trapRegion < 0 && BotNav_OnFoot(here) && !BotNav_OnFoot(node))
+            continue;
         consider(node, secret, jet, (trapRegion >= 0) ? 256 : 1024);  // A trap region may be small.
     }
     return best;
