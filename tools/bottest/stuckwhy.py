@@ -6,9 +6,11 @@ Usage: python3 -I tools/bottest/stuckwhy.py LOGDIR [LOGDIR...] [--maps E1L2,E3L1
 --door lists the door seconds (at a switch, clear of a swing door) by detour instead.
 
 A stuck second is a one-second window in which a live bot moved under 256 units.
-The report splits them by cause (fight, lift, door, blast, nocall, noplan, noway,
-path); bot_debug 1 logs a STUCKW line for each of the last three, the ones a
-player would not make. This groups those lines by what the bot was doing:
+The report splits them by cause (fight, lift, door, blast, wait, nocall, noplan,
+noway, path); bot_debug 1 logs a STUCKW line for each of the last three, the ones
+a player would not make. This groups those lines by what the bot was doing.
+(Since 2026-12-25 most waits on a taken item's spot are their own class, wait,
+and are not logged: "respawn" below is what is left of them, and older logs.)
 
   noplan  (no path to follow)
     no-goal       roaming with no patrol spot (roam -1): the goal is where it stands

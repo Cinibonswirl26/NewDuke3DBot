@@ -3398,8 +3398,15 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
                 }
                 // Jumping into a vent: tuck in 4 ticks after take-off, as the
                 // link was proven (Nav_TestJump); jumping_counter grows by 180
-                // per tick. Crouching sooner kills the jump.
-                if ((g_nav.nodes[wp->node].flags & NNF_CROUCH) && !p->on_ground && (p->jumping_counter > 4 * 180 || p->jumping_counter == 0))
+                // per tick. Crouching sooner kills the jump. Where the jump
+                // never leaves the ground (the low ceiling ahead is already
+                // over the eye), duck on the same tick all the same: off a
+                // sprite floor the crawl space's mouth counts as a step up, a
+                // crouched eye is under clipmove's floor distance and a
+                // standing one over its ceiling, so only an eye on its way
+                // down gets in (E2L7 294 -> 345; bots stood there jumping).
+                if ((g_nav.nodes[wp->node].flags & NNF_CROUCH)
+                    && (p->on_ground ? (bp->jumpHold > 0 && bp->jumpHold <= 6) : (p->jumping_counter > 4 * 180 || p->jumping_counter == 0)))
                     out->bits |= BIT(SK_CROUCH);
                 break;
             }

@@ -1765,3 +1765,39 @@ Largest per-map falls in stuck events per bot-minute: E4L4 -1.39, E1L4 -1.21, E3
 `determinism.sh` identical on E1L1, E2L4, E4L2, E1L4, E1L2, E3L5, E4L4 and E1L3; the determinism-reviewer found no hazards.
 
 Seen on the way, not done yet: nuke barrels are hidden for the build as weak props but the game moves them to another sprite list once seen, so no bot shoots them (E4L7 271 and 66); a grate sprite level with a vent's floor over a pit lets vent walks "reach" the pit floor (E4L1 23); a bot on E2L2's train tries to walk out through the car's wall (157).
+
+### Barrels in the way, a grate level with a vent, ducking into a crawl space, waits that are fair (2026-12-25)
+
+What the dumb stuck seconds were after the last batch (`stuckwhy.py`, 2 seeds, 7,045 s): two thirds "following a path", a fifth waiting on a taken item's spot. Four fixes and one change to the reports:
+
+- **Nuke barrels and rubber cans are shot.** The build hides weak props (`BotNav_IsBreakProp`) and the follower shoots one in its way. Barrels and cans start in STAT_ZOMBIEACTOR, where the test found them at the build, but `G_MoveZombieActors` moves them to STAT_STANDABLE the first time a player sees them, where the follower's test did not: the nodes of E4L7's pads 39 and 40 lie inside the clip boxes of ten barrels nobody shot (sectors 271 and 66, 116 path-stuck seconds in 2 seeds). The test takes both lists. `FAN` lines on E4L7: 1 → 34 in 4 seeds; stuck events in 271: 12 → 0.
+- **A grate level with the floor beside it.** E4L1's sector 23 is a pit 68 units deep with armor on its floor and a grate sprite over it, level with vent 22's floor. A walk from the vent ended on the grate with the pit node under it; the walkway rule missed it, because getzrange reports the vent's floor at that height, not the sprite. The walk test now looks up from under the target: a floor-aligned sprite between it and the height the walk ended at fails the walk (`NAVFAIL_LAYER`). The same rule took the roof of E2L4's sprite tube (sectors 98 and 99, 1,791 nodes) out of the main component: its walks "down" through the roof to the tube's floor were the only way off it, and no bot ever stood there. Item, spawn and secret reach are unchanged on all 41 maps.
+- **Ducking into a crawl space from a sprite floor.** clipmove's portal test knows sector floors only. From E2L7's tube 294 (a sprite floor 2,188 units over the sector's own) the crawl space 345 is a step up of that height on paper: a crouched eye is under clipmove's floor distance and a standing one over the crawl space's ceiling. The build found a "jump" that ducks four ticks later and gets in while the eye sinks, without ever leaving the ground; the follower ducked only in the air, and stood there jumping (87 stuck events in 4 seeds, 0 after).
+- **A crouched walk can end in a fall.** Crouch links took no fall into account: one led out of the end of the same tube and 2,188 units down the shaft, at the price of a crawl. They now get the fall's time and damage like a walk, and a deadly one is not made (8 links on E2L7, 187 on E2L4, 2 on E1L1, 1 on E1L5).
+- **Reports: waiting for an item is a stop a player makes too.** A stuck second on the last waypoint of an item goal that is taken (hidden until it respawns) is now its own class, `wait`, beside fight, lift, door and blast; `summarize.py` and `compare.py` print "dumb: the last three" (noplan + noway + path). Older reports count these waits in noplan and path.
+
+All 41 maps, 2 seeds, against 0f140ad:
+
+| metric | before | after |
+|---|---|---|
+| stuck events /bot-min | 1.04 | 1.03 |
+| stuck s /bot-min | 4.93 | 4.83 |
+| of which wait | (in noplan, path) | 0.69 |
+| of which noplan | 0.73 | 0.11 |
+| of which path | 2.12 | 1.89 |
+| repaths /bot-min | 2.12 | 1.93 |
+| stranded s /bot-min | 1.70 | 1.78 |
+| goals failed | 250 | 242 |
+| items picked | 15,436 | 15,564 |
+| rooms visited % | 82.3 | 82.3 |
+| fall deaths | 21 | 21 |
+| max think µs | 408 | 358 |
+
+Largest per-map changes in stuck events per bot-minute: E4L7 -1.59, E4L9 -0.74, E3L2 +0.86, E4L4 +0.72. The two rises are not the graph (unchanged on both maps): they are bots frozen by the freezer, which the stuck check takes for bots that cannot get on (see below).
+
+`determinism.sh` identical on E1L1, E2L4, E4L2, E2L7, E4L7 and E4L1; the determinism-reviewer found no hazards.
+
+Seen on the way, not done yet:
+- A player killed by the freezer stands frozen with no health, palette 1 and `dead_flag` unset, and thaws with 1 health unless shattered. The bot code tests `dead_flag` only, so a frozen bot keeps planning and trips the stuck check (about 250 "path" seconds per two sweeps, and failure marks on links that were fine); once shattered it respawns only when its path code happens to press Use.
+- After a dive a bot sinks 200 to 480 units to the floor node at 6 units a tick; progress counts distance on the map only, so it trips the stuck check and hops upward (E1L4 74 and 525).
+- A node on the rim of a lava sector (the player's box rests on the floor beside it) is safe, but the ledge guard's narrow probe reads lava ahead and brakes (E3L10 86 -> 125).

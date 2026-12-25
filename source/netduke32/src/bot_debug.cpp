@@ -31,13 +31,14 @@ enum
     STUCKBY_LIFT,    // Calling, waiting for or riding a lift.
     STUCKBY_DOOR,    // At a switch to open a door, or keeping clear of a turning swing door.
     STUCKBY_BLAST,   // Blowing a breakable wall open, or shooting a fan.
+    STUCKBY_WAIT,    // On a taken item's spot, waiting for it to come back.
     STUCKBY_NOCALL,  // The path follower did not run: combat moved the bot.
     STUCKBY_NOPLAN,  // No path to follow (idle, or between goals).
     STUCKBY_NOWAY,   // The last plan found no way to its goal.
     STUCKBY_PATH,    // Following a path and not getting anywhere.
     STUCKBY_NUM
 };
-static char const *const stuckByName[STUCKBY_NUM] = { "fight", "lift", "door", "blast", "nocall", "noplan", "noway", "path" };
+static char const *const stuckByName[STUCKBY_NUM] = { "fight", "lift", "door", "blast", "wait", "nocall", "noplan", "noway", "path" };
 
 typedef struct
 {
@@ -891,6 +892,13 @@ static int BotDebug_StuckWhy(int playerNum, int32_t seeTicks)
         return STUCKBY_NOWAY;
     if (gameTick - bp->lastCallTick > REALGAMETICSPERSEC / 2)
         return STUCKBY_NOCALL;
+    // A weapon or health that was just taken: a bot stands on its spot for the
+    // last seconds before it is back (dukebot.cpp, DukeBot_RespawnSlack), as a
+    // player does. A fifth of the "dumb" seconds were these.
+    auto const ai = &botAI[playerNum];
+    if ((bp->dbgCtx & BOTPATH_CTX_ITEM) && ai->goalSprite >= 0 && sprite[ai->goalSprite].statnum != MAXSTATUS && (sprite[ai->goalSprite].cstat & 32768)
+        && (!bp->valid || bp->cur >= bp->len - 1))
+        return STUCKBY_WAIT;
     if (!bp->valid)
         return STUCKBY_NOPLAN;
     return STUCKBY_PATH;

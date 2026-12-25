@@ -207,8 +207,9 @@ Things that will bite you:
   per-map log counts (e.g. `STUCK` lines naming a link's sector) to tie a change to its effect.
 - "Stuck seconds" are one-second windows in which a live bot moved under 256 units, fair stops
   included. Reports since 2026-12-09 split them (`stuckBy`; summarize.py and compare.py print
-  "of which ..."): fight, lift, door (at a switch, or clear of a swing door) and blast are stops a player makes too; nocall means combat
-  steered (no enemy in sight); noplan, noway and path are the dumb ones. `exploreRooms.unseen` lists the largest rooms no bot went into.
+  "of which ..."): fight, lift, door (at a switch, or clear of a swing door), blast and wait (on a taken item's spot until
+  it is back; its own class since 2026-12-25, in noplan and path before) are stops a player makes too; nocall means combat
+  steered (no enemy in sight); noplan, noway and path are the dumb ones ("dumb: the last three"). `exploreRooms.unseen` lists the largest rooms no bot went into.
 - Reports since 2026-12-09 also count the weapon in hand (`heldW`: alive ticks, `seeW`: ticks with an
   enemy in sight) and how soon a life gets a real gun (shotgun, chaingun, RPG, devastator, freezer or
   expander with ammo: `lives`, `gunLives`, `gunDelay`, `gunTicks`, `gunHeld`); summarize.py prints them.
@@ -312,10 +313,15 @@ Things that will bite you:
   jump test starts from pushmove with `PLAYER_WALLDIST + 5`, at 165 or more.
 - Sprite walkways: a row of blocking floor-aligned sprites 24 units or more over the floor is a second floor
   (E2L7 402's grate bridge over the slime). `Nav_SampleSector` samples nodes on them, a walk that ends on one above
-  its target fails, and slime hurts only within 16 units of the sector's own floor (`Nav_HazardAt`).
-- Weak breakable props (`BotNav_IsBreakProp`: phones, lamps, mops, food; blocking upright actors with 1 to 10
-  health) are hidden for the build like fans, since a node on a prop's top floats once it breaks, and a bot shoots
-  one in its way (`FAN` log line). Nothing but aiming sets a bot's pitch, so a bot with nobody in sight levels it.
+  its target fails (also where getzrange reports a floor beside it at the same height: E4L1 23's grate level with a
+  vent), and slime hurts only within 16 units of the sector's own floor (`Nav_HazardAt`). clipmove's portal test knows
+  only sector floors: off a sprite floor a crawl space's mouth is a step up, which a crouched eye (18 units) is too low
+  for and a standing one too high, so the build finds a "jump" that ducks on its way in and the follower ducks on the
+  same tick even when the jump never leaves the ground (E2L7 294 -> 345).
+- Weak breakable props (`BotNav_IsBreakProp`: phones, lamps, mops, food, nuke barrels, rubber cans; blocking upright
+  actors with 1 to 10 health) are hidden for the build like fans, since a node on a prop's top floats once it breaks,
+  and a bot shoots one in its way (`FAN` log line). The game moves barrels and cans from STAT_ZOMBIEACTOR to
+  STAT_STANDABLE once a player sees them, so both lists count. Nothing but aiming sets a bot's pitch, so a bot with nobody in sight levels it.
 - A jetpack link onto a ledge that is a door's own sector carries that door (E3L5 148, a ceiling
   door up a wall that a touchplate opens), and a flight counts as progress only while the bot
   moves: hovering under a door that shut is a stuck event like any other.

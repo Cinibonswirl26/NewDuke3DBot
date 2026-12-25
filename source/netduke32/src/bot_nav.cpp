@@ -1102,6 +1102,12 @@ static void Nav_HidePlayers(void)
     }
 }
 
+// Can this node be reached from a spawn without flying?
+bool BotNav_OnFoot(int32_t node)
+{
+    return g_nav.nodeFoot && (unsigned)node < (unsigned)g_nav.numNodes && g_nav.nodeFoot[node];
+}
+
 // A prop the game's script breaks at a few hits and that never comes back:
 // a desk phone, a lamp, a mop, a food tray (GAME.CON's breakobject actors,
 // strength WEAK or MEDIUMSTRENGTH). A player stands on a blocking face
@@ -1110,19 +1116,17 @@ static void Nav_HidePlayers(void)
 // floor 30 units below; once someone shot the phone the nodes hung in the
 // air and bots slid along the counter for 17 seconds. Tougher actors
 // (barrels that explode, the women) stay as they are.
-// Can this node be reached from a spawn without flying?
-bool BotNav_OnFoot(int32_t node)
-{
-    return g_nav.nodeFoot && (unsigned)node < (unsigned)g_nav.numNodes && g_nav.nodeFoot[node];
-}
-
 bool BotNav_IsBreakProp(int32_t i)
 {
     if ((unsigned)i >= MAXSPRITES)
         return false;
     auto const s = &sprite[i];
-    if ((s->statnum != STAT_ACTOR && s->statnum != STAT_ZOMBIEACTOR) || (s->cstat & (CSTAT_SPRITE_BLOCK | CSTAT_SPRITE_ALIGNMENT_MASK)) != CSTAT_SPRITE_BLOCK
-        || s->picnum == APLAYER || A_CheckEnemySprite(s))
+    // STAT_STANDABLE too: the game moves barrels, cans and the wooden horse
+    // there from STAT_ZOMBIEACTOR when a player first sees them (G_MoveZombieActors
+    // in actors.cpp). The build hid E4L7's nuke barrels (strength 10) and
+    // then no bot shot them: they pushed at the pads' clip boxes.
+    if ((s->statnum != STAT_ACTOR && s->statnum != STAT_ZOMBIEACTOR && s->statnum != STAT_STANDABLE)
+        || (s->cstat & (CSTAT_SPRITE_BLOCK | CSTAT_SPRITE_ALIGNMENT_MASK)) != CSTAT_SPRITE_BLOCK || s->picnum == APLAYER || A_CheckEnemySprite(s))
         return false;
     int32_t const strength = G_DefaultActorHealthForTile(s->picnum);
     return strength >= 1 && strength <= 10;
@@ -2056,6 +2060,23 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
         info->fail = NAVFAIL_LAYER;
         return false;
     }
+    // The same where the walkway is level with a floor beside it, which
+    // getzrange then reports instead of the sprite: is B under a floor sprite
+    // at the height the walk ended on? (E4L1 23: a grate level with a vent's
+    // floor over a pit 68 units deep; vent walks "reached" the pit's floor
+    // and bots stood on the grate over the armor down there.)
+    if (!swim && !onWalkway && b->pos.z - prevFloor > NAV_SPRITE_FLOOR_MIN)
+    {
+        int32_t ceilZ, ceilHit, floorZ, floorHit;
+        vec3_t  under = { b->pos.x, b->pos.y, b->pos.z - (8 << 8) };
+        getzrange(&under, b->sect, &ceilZ, &ceilHit, &floorZ, &floorHit, 163L, CLIPMASK0);
+        if ((ceilHit & 49152) == 49152 && (sprite[ceilHit & (MAXSPRITES - 1)].cstat & CSTAT_SPRITE_ALIGNMENT_MASK) == CSTAT_SPRITE_ALIGNMENT_FLOOR
+            && ceilZ >= prevFloor - (8 << 8))
+        {
+            info->fail = NAVFAIL_LAYER;
+            return false;
+        }
+    }
     if ((sect == b->sect) || (klabs(prevFloor - b->pos.z) <= (8 << 8) && !Nav_OverlapsNode(sect, b)))
         return true;
     info->fail = NAVFAIL_LAYER;
@@ -2466,8 +2487,21 @@ static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
             info.breakSect = b->sect;
         if (info.breakSect < 0 && BotNav_IsBreakable(a->sect))
             info.breakSect = a->sect;
+        // A crouched walk can end in a fall like any other (E2L7 294: out of
+        // the end of a sprite tube, 2,188 units down a shaft; the link was
+        // made with no fall in its price and bots queued up for it).
+        int32_t damage = 0, fallTicks = 0;
+        if (info.maxDrop > NAV_DROP_MIN)
+        {
+            BotNav_FallModel(info.maxDrop, &fallTicks, &damage);
+            if (b->flags & NNF_WATER)
+                damage = 0;
+            if (damage >= BOTSIM_DEATH_DAMAGE)
+                return NULL;
+        }
         *outInfo = info;
-        return Nav_EmitLink(bi, NL_CROUCH, baseCost * 2 + hazardCost + ((info.doorSect >= 0) ? 15 * NAV_COST_SCALE : 0), &info, 0);
+        return Nav_EmitLink(bi, NL_CROUCH, baseCost * 2 + hazardCost + ((info.doorSect >= 0) ? 15 * NAV_COST_SCALE : 0) + (fallTicks + damage * 3) * NAV_COST_SCALE,
+                            &info, damage);
     }
 
     // Upright into a crawl space. P_ProcessInput holds the eye 4 units under

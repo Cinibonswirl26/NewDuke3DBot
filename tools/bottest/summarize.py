@@ -184,14 +184,18 @@ def totals(rows):
         trips = sum(r["trips"] for r in ok)
         t["trips"] = trips
         t["trips_slow_pct"] = 100.0 * sum(r["trips_slow"] for r in ok) / max(trips, 1)
+    # The dumb stuck seconds: no plan, no way, or following a path and getting nowhere.
+    # (Reports before 2026-12-25 count waits on a taken item's spot in these.)
+    if all("stuck_" + k in t for k in ("noplan", "noway", "path")):
+        t["stuck_dumb"] = t["stuck_noplan"] + t["stuck_noway"] + t["stuck_path"]
     return t
 
 
 # Order and format of the headline numbers in multi-folder output.
-STUCK_BY = ["fight", "lift", "door", "blast", "nocall", "noplan", "noway", "path"]  # bot_debug.cpp STUCKBY_*.
+STUCK_BY = ["fight", "lift", "door", "blast", "wait", "nocall", "noplan", "noway", "path"]  # bot_debug.cpp STUCKBY_*.
 
 HEADLINE = [("stuck_ev", "stuck events /bot-min", ".2f"), ("stuck_s", "stuck s /bot-min", ".2f")] + \
-           [("stuck_" + k, "  of which " + k, ".2f") for k in STUCK_BY] + [
+           [("stuck_" + k, "  of which " + k, ".2f") for k in STUCK_BY] + [("stuck_dumb", "  dumb: the last three", ".2f")] + [
             ("repaths", "repaths /bot-min", ".2f"), ("stranded", "stranded s /bot-min", ".2f"), ("avoids", "feeler avoids /bot-min", ".2f"), ("rooms", "rooms visited %", ".1f"),
             ("coverage", "coverage %", ".1f"), ("item_reach", "item reach %", ".1f"), ("items", "items picked", ".0f"),
             ("sec_found", "secrets found", ".0f"), ("sec_reach", "secrets reachable", ".0f"),
