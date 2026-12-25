@@ -645,6 +645,9 @@ static uint16_t          navSavedPlayerCstat[MAXPLAYERS];
 static int16_t           navFanSprite[4096];  // Fans made non-blocking for the build...
 static uint16_t          navFanCstat[4096];   // ...and their flags before.
 static int32_t           navNumFans;
+static int16_t           navBarWall[256];   // Walls of swing doors made of bars, made non-blocking for the build...
+static uint16_t          navBarCstat[256];  // ...and their flags before.
+static int32_t           navNumBars;
 static vec2_t           *navSavedWalls;  // Every wall's position, once a wall-moving door moved.
 
 // Wall-moving doors the build opened: the walls each one moved, shut and open,
@@ -1082,6 +1085,21 @@ static void Nav_OpenDoors(void)
                         sec->floorz   = bestFloor;
                         sec->ceilingz = bestCeil;
                     }
+                    // A swing door made of bars or glass is no block but a
+                    // sliver as high as the room with a blocking masked wall
+                    // (E1L3's cell doors 319 and 322: the only way out of two
+                    // spawn rooms). The wall turns away with the panel.
+                    if (lotag == ST_23_SWINGING_DOOR && BotNav_SwingSE(s) >= 0)
+                        for (int32_t w = sec->wallptr, we = w + sec->wallnum; w < we; w++)
+                        {
+                            int32_t const pair[2] = { w, wall[w].nextwall };
+                            for (int32_t k = 0; k < 2 && pair[1] >= 0; k++)
+                                if ((wall[pair[k]].cstat & CSTAT_WALL_BLOCK) && navNumBars < ARRAY_SSIZE(navBarWall))
+                                {
+                                    navBarWall[navNumBars] = (int16_t)pair[k], navBarCstat[navNumBars++] = wall[pair[k]].cstat;
+                                    wall[pair[k]].cstat &= ~CSTAT_WALL_BLOCK;
+                                }
+                        }
                     break;
                 }
         }
@@ -1208,6 +1226,8 @@ static void Nav_RestoreWorld(void)
 
     if (navFieldsOpen)
         Nav_SetFields(false);
+    for (int32_t i = navNumBars - 1; i >= 0; i--) wall[navBarWall[i]].cstat = navBarCstat[i];
+    navNumBars = 0;
 
     for (int ALL_PLAYERS(i))
     {

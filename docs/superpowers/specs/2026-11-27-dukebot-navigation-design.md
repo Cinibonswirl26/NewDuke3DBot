@@ -1969,3 +1969,42 @@ Seen on the way, not done yet:
 - E1L3 has three spawn regions cut off from the rest (3 of its 8 spawns; the map with the most stranded time). Comp 76 (1,065 nodes): its way out is the blast hole 234/235 of SE13 group 59, and the two C-9 canisters in sector 336 stand in the walk test's way, so the region has no links at all. Comp 72 (741 nodes): behind glass (wall 718 with GLASS over it, sector 311 -> 429); a shot breaks it, and the graph takes it for a wall. A census of all maps' split reports names glass in 3 maps (E1L3, E3L11, E4L8).
 - Final-approach stuck events rose (45 -> 56); not yet looked at.
 - Round trips with no goal reached (`got` over 30) are the next thing to read in the path seconds: 55 item and 26 roam ones in one seed.
+
+### Cell doors made of bars, a swimmer's start node (2026-12-25, fourth batch)
+
+E1L3 was the map with the most stranded time: three of its eight spawn points lay in regions the graph had cut off, and a bot that spawned there stood until it died (about 13,000 stranded ticks a match, a fifth of all bot time on the map). The first guesses were wrong (the C-9 canisters in the blast hole 234/235, and a pane of glass). The split report's border pair said `blockwall:1191/915`: a blocking wall with MASKWALL4, bars, over it.
+
+- **A swing door can be a row of bars.** The cell doors 319 and 322 are ST23 swing doors with an SE11 like any other, but the door sector is a sliver as high as the room, and what stops a player is the blocking masked wall on it. The build "opens" doors by their heights, so clipmove still met the wall's block bit and no link passed. `Nav_OpenDoors` now clears the block bit on the walls of an ST23 sector with an SE11 (both sides of each red wall) and `Nav_RestoreWorld` puts every one back; the links through get the door as usual, so the follower opens it with Use and A* treats the panel as it does any swing door. 11 such doors in 5 maps: E1L3 319, 322; E1L4 4, 5 (the underwater gates; switch-operated, their links are door|locked); E3L8 4, 5 and E4L6 104, 105 (glass); E4L5 338, 339, 342.
+- **A swimmer in mid-water took its start node from the wrong room.** For a player not standing, the nearest-node search scores height loosely and another sector costs only 64 units, so in a deep sector a bot at mid-depth can be nearer to a node of the sector beside it than to its own floor. In E1L4's flooded submarine the sealed tanks 54-56 (142 trap nodes with no links in or out, 100 units over room 61's floor) won: the bot planned from a tank, failed, and was counted stranded. It showed only once more bots swam there (seeds 1 and 2 after the door fix; the sub's graph was the same before). `Path_BotNode` now takes the nearest node of the bot's own sector that is not a trap node, within 2,048 units, when the bot is under water and the best candidate is a trap node of another sector.
+
+Graph: the main component grew on E1L3 (28,958 -> 30,766 nodes, spawns in it 5 -> 7; the eighth is in a region with links out), E1L4 (+571), E4L5 (+625, three more items), E3L8 (+5) and E4L6 (+6); all maps 982,372 -> 985,387.
+
+All 41 maps, 2 seeds, against 77382cb:
+
+| metric | before | after |
+|---|---|---|
+| stuck events /bot-min | 0.58 | 0.55 |
+| stuck s /bot-min | 3.82 | 3.80 |
+| dumb (noplan + noway + path) | 1.10 | 1.07 |
+| repaths /bot-min | 1.59 | 1.57 |
+| stranded s /bot-min | 1.86 | 1.36 |
+| rooms visited % | 83.1 | 83.2 |
+| items picked | 15,601 | 15,694 |
+| secrets found | 94 | 96 |
+| goals failed | 225 | 225 |
+| stuck events: door | 86 | 80 |
+| stuck events: pushing-wall | 82 | 75 |
+| stuck events: final approach | 56 | 48 |
+| stuck events: jetpack links | 1 | 5 |
+
+On the five maps alone: stuck events 0.66 -> 0.41 per bot-minute, dumb seconds 1.25 -> 0.98, stranded 4.18 -> 0.01, items 1,815 -> 1,908. E1L3's stranded ticks went from 12,749 and 14,638 (two seeds) to 0 and 0. E1L4 keeps 50 stranded ticks in one seed (sectors 61 and 41).
+
+`determinism.sh` identical on E1L1, E2L4, E4L2, E1L3, E1L4, E4L5, E3L8 and E4L6; the determinism-reviewer found no hazards (every wall changed is recorded in the same statement and restored on all four build paths; the start-node scan runs in index order with a strict compare).
+
+Seen on the way, not done yet:
+- E4L5: a bot with a jetpack stuck on jetpack links from sectors 123/124 to nodes in 393 (the 4 extra jetpack stuck events).
+- E3L6's region beyond its two turnstiles (1,249 trap nodes, one spawn): sectors 2 and 19 are SE0 rotating crosses with blocking MASKWALL4 walls inside the octagons 4 and 20; the game carries a player round with them. About 4,000 stranded ticks a match.
+- Spawn regions that are still traps: E2L4's end area (2,253 nodes, no way out), E2L1 (200 nodes behind blocking walls 369 and 378), E4L7's region beyond the river 217 (next section).
+- The C-9 canisters still stand in E1L3's blast hole 234/235 (a second way into the cells).
+- `bot_mark`'s "goal x y z" field prints a fixed position per bot, not the goal; `goalnode` is right.
+

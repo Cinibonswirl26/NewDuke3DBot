@@ -1520,6 +1520,29 @@ static int32_t Path_BotNode(int playerNum)
     }
     int32_t best = (count > 0) ? cand[0] : -1;
 
+    // A swimmer part-way up deep water is nearest in height to whatever lies
+    // beside the water at that depth: E1L4's flooded submarine has sealed
+    // tanks (54-56, a trap region with no way in) 100 units over the floor of
+    // room 61, and a bot that replanned while fighting in mid-water took a
+    // tank node for its start and pushed at the tank's wall for 13 seconds.
+    // Water joins every depth of its own sector: take that sector's nearest
+    // node that is no trap instead.
+    if (best >= 0 && sector[p->cursectnum].lotag == ST_2_UNDERWATER && g_nav.nodeTrap && g_nav.nodeTrap[best] && g_nav.nodes[best].sect != p->cursectnum)
+    {
+        int32_t own = -1, ownDist = INT32_MAX;
+        for (int32_t i = g_nav.sectFirstNode[p->cursectnum], ie = i + g_nav.sectNumNodes[p->cursectnum]; i < ie; i++)
+        {
+            auto const n = &g_nav.nodes[i];
+            if ((n->flags & NNF_ORPHAN) || g_nav.nodeTrap[i])
+                continue;
+            int32_t const d = Path_Dist2D(n->pos.x - pos.x, n->pos.y - pos.y);
+            if (d < ownDist)
+                ownDist = d, own = i;
+        }
+        if (own >= 0 && ownDist <= 2048)
+            best = own;
+    }
+
     if (p->on_ground && sector[p->cursectnum].lotag != ST_2_UNDERWATER)
     {
         int32_t walkable = -1, leavable = -1;

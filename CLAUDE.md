@@ -386,6 +386,14 @@ Things that will bite you:
 - A jetpack link onto a ledge that is a door's own sector carries that door (E3L5 148, a ceiling
   door up a wall that a touchplate opens), and a flight counts as progress only while the bot
   moves: hovering under a door that shut is a stuck event like any other.
+- A swing door can be a row of bars or a pane of glass: an ST23 sector with an SE11 that is a sliver as high as the room,
+  with a blocking masked wall (E1L3's cell doors 319 and 322, the only ways out of two spawn rooms; 11 doors in 5 maps).
+  Opening a door by its heights does nothing for those, so `Nav_OpenDoors` clears the block bit on such a sector's walls
+  for the build (`navBarWall`, put back by `Nav_RestoreWorld`). `mapinfo.py`'s wall dicts carry `cstat` and `overpicnum`;
+  a split report's `blockwall:W/915` names a blocking wall with bars over it.
+- A swimmer's nearest node can be one of the sector beside it (height counts for little under water): when that is a trap
+  node, `Path_BotNode` takes the nearest node of the bot's own sector instead (E1L4's sealed tanks 54-56 beside the
+  flooded sub's rooms). `bot_mark`'s "goal x y z" is a fixed position per bot, not the goal; trust `goalnode`.
 - Windows headers define `near` and `far` as macros: don't use them as names (the Windows
   CI build catches this).
 
