@@ -489,6 +489,17 @@ Things that will bite you:
   booth and was teleported again, up to four times. Past means: the walk to a waypoint beyond crosses no door, and the
   walk back to the node before the door's link crosses that door. Not for sliding panels, flat stretch walls, force
   fields or a swing door while it turns (the walk test does not see those as a sector on the way).
+- A start node whose every link out crosses an open swing panel (`Path_NodeBoxedIn`, `astarStartBoxed`) may take one of them:
+  the bot is in the panel's clip band already and the replica walks out (E4L1's closet 23 behind swing door 24: 63 confined
+  seconds in two seeds). Set it wherever `astarStart` is set (A*, the cost field, `Path_NodeHasWayOut`).
+- The ledge guard on a rim (the box on the ledge, the centre over a deadly drop): a move back toward `safePos` is never braked,
+  since the brake reverses the input and would push outward (E2L4's ledge 238: a bot twitched on the spot for 17 s). On a
+  planned walk or crouch link that carries damage, a hurting floor at the bot's own height is no danger (`levelOk`; E4L8's rail
+  317 before door 138); a pool under a rim still is. `Path_SkipAhead` takes no skip across a hurting floor or its rim.
+- A jetpack flies at `BotNav_FlyEye`: 16 units over a standing eye on the ledge, but never nearer the take-off's ceiling than 19
+  units (the game holds a flying eye 18 under it; E3L10 75 -> 85 hovered for ever under a roof 49 units over the ledge).
+- E4L8's slime pool 171 (ST1, 64 units under its rim, underwater part 42/174) is a trap: bots that fall in swim about until
+  the slime kills them, up to 105 s. A jump out of water must land on its target's floor (`layerOff` in `Nav_TestJumpInner`).
 - E4L4's booth counters (167, 32 units of room): the 155 -> 167 portal lets a player in only with the eye 20 units over
   the counter and 4 under its ceiling, a band of 8 units. A crouched eye (18) is too low, a standing one pressed under
   the ceiling too high at the moment clipmove runs; the build's "jump" 9431 -> 14882 passes with the eye on its way down.

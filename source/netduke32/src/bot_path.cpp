@@ -575,6 +575,29 @@ static bool Path_BridgeSwitchable(int16_t sect)
 
 static int32_t astarStart     = -1;  // Node the search starts from (where the bot stands).
 static int16_t astarStartSect = -1;  // The sector the bot stands in (cursectnum).
+static bool    astarStartBoxed;      // Every link out of the start node crosses an open swing panel (Path_NodeBoxedIn).
+
+// Every link out of this node crosses where an open swing door's panel
+// stands: a bot there is shut in for as long as the door stays open, and
+// nobody shuts it. The marks are wide (a panel's clip band, any angle of the
+// swing), so the bot tries the links all the same. (E4L1's armor closet 23
+// behind door 24: the one link out starts and ends 15 to 20 units inside the
+// open panel's band, a player slides out along the panel, and bots that had
+// jumped in stood there until they died.) Not for bridges: a link across a
+// turned-out bridge is a fall.
+static bool Path_NodeBoxedIn(int32_t node)
+{
+    if (!g_nav.linkSwing || (unsigned)node >= (unsigned)g_nav.numNodes)
+        return false;
+    auto const n = &g_nav.nodes[node];
+    for (int32_t i = 0; i < n->numLinks; i++)
+    {
+        int16_t const panel = g_nav.linkSwing[n->firstLink + i];
+        if (panel < 0 || BotNav_BridgeSE(panel) >= 0 || !BotNav_SwingInWay(panel))
+            return false;
+    }
+    return n->numLinks > 0;
+}
 
 // Extra planning cost for a link that needs a switch first. Remote doors'
 // switches are usually right next to them.
@@ -1066,7 +1089,7 @@ int32_t BotPath_FeelerDist(int playerNum, int32_t ang, int32_t maxDist)
     return gone;
 }
 
-static bool Path_DangerAt(DukePlayer_t const *p, int32_t x, int32_t y, int32_t myFloor, bool boots);
+static bool Path_DangerAt(DukePlayer_t const *p, int32_t x, int32_t y, int32_t myFloor, bool boots, bool levelOk = false);
 
 // Is the ground along `ang` (128 and 256 units out) walkable from here: no
 // drop or rise beyond a step from our floor, no hurting floor, not outside
@@ -1170,7 +1193,7 @@ static bool Path_LinkUsable(NavLink_t const *l, int32_t from)
         // node it starts from is in the sector beside it (E1L3 306: a bot in
         // the doorway with its nearest node in 378 failed 717 plans).
         int16_t const panel = g_nav.linkSwing[l - g_nav.links];
-        if (panel >= 0 && BotNav_SwingInWay(panel) && !(from == astarStart && (g_nav.nodes[from].sect == panel || astarStartSect == panel))
+        if (panel >= 0 && BotNav_SwingInWay(panel) && !(from == astarStart && (g_nav.nodes[from].sect == panel || astarStartSect == panel || astarStartBoxed))
             && (!Path_BridgeSwitchable(panel) || (astarBot && (astarBot->detourSwitch >= 0 || Path_GaveUpOn(astarBot, panel)))))
             return false;
     }
@@ -1471,6 +1494,7 @@ static int32_t AStar_Search(BotPath_t const *bp, int32_t start, int32_t goalNode
         astarBot         = bp;
         astarStart       = start;
         astarStartSect   = (pn >= 0 && g_player[pn].ps) ? g_player[pn].ps->cursectnum : -1;
+        astarStartBoxed  = Path_NodeBoxedIn(start);
     }
 
     if (++astarGen >= 0x7fffffff)
@@ -1605,6 +1629,7 @@ static bool Path_NodeHasWayOut(int playerNum, int32_t node)
     astarBot     = &botPaths[playerNum];
     astarStart   = node;
     astarStartSect = p->cursectnum;
+    astarStartBoxed = Path_NodeBoxedIn(node);
     auto const n = &g_nav.nodes[node];
     for (int32_t l = n->firstLink, le = l + n->numLinks; l < le; l++)
         if (Path_LinkUsable(&g_nav.links[l], node))
@@ -1996,6 +2021,7 @@ bool BotPath_CostField(int playerNum, int32_t maxExpand)
     astarBot   = &botPaths[playerNum];
     astarStart = start;
     astarStartSect = g_player[playerNum].ps->cursectnum;
+    astarStartBoxed = Path_NodeBoxedIn(start);
     if (++astarGen >= 0x7fffffff)
     {
         Bmemset(astarStamp, 0, astarCap * sizeof(uint32_t));
@@ -2146,10 +2172,14 @@ static bool Path_SkipAhead(int playerNum, BotPath_t *bp)
             continue;
 
         int32_t maxDrop;
-        bool    crouched;
+        // Not across a hurting floor or the rim of one: the links around it
+        // were planned, the straight line was not, and the ledge guard brakes
+        // on it (E4L8: a skip across a corner of slime pool 171, the bot
+        // standing at its edge).
+        bool    crouched, hurts;
         int16_t walkDoor;
-        if (BotNav_CanWalkTo(&p->pos, p->cursectnum, bp->wp[j].node, &maxDrop, NULL, p->on_ground ? Path_FeetZ(p) : INT32_MIN, &crouched, &walkDoor)
-            && maxDrop < PLAYER_STEP_HEIGHT && (plain || !crouched) && (door < 0 || walkDoor < 0))
+        if (BotNav_CanWalkTo(&p->pos, p->cursectnum, bp->wp[j].node, &maxDrop, NULL, p->on_ground ? Path_FeetZ(p) : INT32_MIN, &crouched, &walkDoor, &hurts)
+            && !hurts && maxDrop < PLAYER_STEP_HEIGHT && (plain || !crouched) && (door < 0 || walkDoor < 0))
         {
             if (door > 0)
             {
@@ -3313,7 +3343,7 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
             // "and" here, a bot in the inner sector of a two-sector door
             // whose start node was in the outer one got a plan and lost it
             // every tick, with no stuck event: E3L7 62/63, 250 seconds.)
-            bool const leaving = k == 1 && (p->cursectnum == panel || g_nav.nodes[bp->wp[0].node].sect == panel);
+            bool const leaving = k == 1 && (p->cursectnum == panel || g_nav.nodes[bp->wp[0].node].sect == panel || Path_NodeBoxedIn(bp->wp[0].node));
             if (panel >= 0 && BotNav_SwingInWay(panel) && !Path_BridgeSwitchable(panel) && !leaving)
             {
                 bp->valid = 0;
@@ -3967,7 +3997,7 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
             {
                 // Take off from the source node, climb above the ledge, fly over, land.
                 auto const    from     = &g_nav.nodes[bp->wp[max(bp->cur - 1, 0)].node];
-                int32_t const flyEye   = target.z - NAV_EYE_STAND - (16 << 8);
+                int32_t const flyEye   = BotNav_FlyEye(from, &g_nav.nodes[wp->node]);
                 int32_t const fromDist = Path_Dist2D(from->pos.x - p->pos.x, from->pos.y - p->pos.y);
 
                 if (!p->jetpack_on)
@@ -4301,7 +4331,9 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
 }
 
 // Is the floor at (x, y) a deadly drop or a damaging floor, compared with ours?
-static bool Path_DangerAt(DukePlayer_t const *p, int32_t x, int32_t y, int32_t myFloor, bool boots)
+// levelOk: a hurting floor at our own height is no danger (a planned walk
+// across one); a pool under a rim still is.
+static bool Path_DangerAt(DukePlayer_t const *p, int32_t x, int32_t y, int32_t myFloor, bool boots, bool levelOk)
 {
     int16_t sect = p->cursectnum;
     updatesector(x, y, &sect);
@@ -4327,7 +4359,7 @@ static bool Path_DangerAt(DukePlayer_t const *p, int32_t x, int32_t y, int32_t m
     // brake there creeps in (E4L8's slime pool 171, 64 units under its rim).
     bool const walkway = (floorHit & 49152) == 49152 && (sprite[floorHit & (MAXSPRITES - 1)].cstat & 48) == CSTAT_SPRITE_ALIGNMENT_FLOOR
                          && getflorzofslope(sect, x, y) - floorZ > (16 << 8);
-    if (!boots && !walkway && sector[sect].floorpicnum != sector[p->cursectnum].floorpicnum)
+    if (!boots && !walkway && !(levelOk && floorZ - myFloor <= PLAYER_STEP_HEIGHT) && sector[sect].floorpicnum != sector[p->cursectnum].floorpicnum)
         switch (tileGetMapping(sector[sect].floorpicnum))
         {
             case FLOORPLASMA__:
@@ -4368,17 +4400,26 @@ bool BotPath_LedgeGuard(int playerNum, int32_t *fvel, int32_t *svel, bool moment
         }
     }
 
+    // A planned walk across a hurting floor: A* took it at its damage cost
+    // (the only way to E4L8's door 138 is over the electrified rail 317), so
+    // a hurting floor at the bot's own height does not brake it. Before, the
+    // momentum check stopped the bot at the floor's edge every time. A pool
+    // under a rim still brakes: walks along a rim are marked damage too, and
+    // without the brake bots slid into E4L8's slime pool 171, a trap.
+    bool const planHurt = momentumOnly && bp->valid && bp->cur < bp->len && (bp->wp[bp->cur].linkFlags & NLF_DAMAGE)
+                          && (bp->wp[bp->cur].linkType == NL_WALK || bp->wp[bp->cur].linkType == NL_CROUCH);
     bool const boots = p->inv_amount[GET_BOOTS] > 0;
 
     // Standing floor including sprite bridges (getzrange in P_ProcessInput);
     // in the air, measure from where our feet are.
     int32_t const myFloor = p->on_ground ? (int32_t)actor[p->i].floorz : p->pos.z + NAV_EYE_STAND;
 
+    bool onRim = false;
     if (!p->on_ground)
     {
         // Airborne over a deadly drop (combat hop, knock-back): air control is
         // total in Duke, so steer back to the last safe ground.
-        if (Path_DangerAt(p, p->pos.x, p->pos.y, myFloor, boots) && gameTick - bp->safeTick < 3 * REALGAMETICSPERSEC)
+        if (Path_DangerAt(p, p->pos.x, p->pos.y, myFloor, boots, planHurt) && gameTick - bp->safeTick < 3 * REALGAMETICSPERSEC)
         {
             int32_t const dx = bp->safePos.x - p->pos.x, dy = bp->safePos.y - p->pos.y;
             int32_t const d = max(Path_Dist2D(dx, dy), 1);
@@ -4387,21 +4428,43 @@ bool BotPath_LedgeGuard(int playerNum, int32_t *fvel, int32_t *svel, bool moment
             return true;
         }
     }
-    else if (!Path_DangerAt(p, p->pos.x, p->pos.y, myFloor, boots))
+    else if (!Path_DangerAt(p, p->pos.x, p->pos.y, myFloor, boots, planHurt))
     {
         bp->safePos  = p->pos;
         bp->safeTick = gameTick;
     }
+    else
+        onRim = true;
+
+    // On a rim (the box on the ledge, the centre over the drop: slid there on
+    // the brake) every way off starts over the drop, the way back onto the
+    // ledge too. Braking each of them reversed the input every tick and the
+    // bot twitched on the spot (E2L4's ledge 238 over the reactor pit, 17 s).
+    // There a move back toward the last safe ground is never braked (the
+    // brake's reversed input would push outward); any other move is judged
+    // as usual, or by where it ends, past the box's reach, when no safe
+    // ground is known nearby (waded far into slime, spawned on a rim).
+    int32_t const sdx = bp->safePos.x - p->pos.x, sdy = bp->safePos.y - p->pos.y;
+    bool const    safeNear   = onRim && klabs(sdx) < 512 && klabs(sdy) < 512 && klabs(bp->safePos.z - p->pos.z) < (48 << 8);
+    auto const    firstProbe = [&](int32_t dx, int32_t dy) -> int32_t
+    {
+        if (!onRim)
+            return 96;
+        if (!safeNear)
+            return 288;
+        return (dx * sdx + dy * sdy > 0) ? 0 : 96;
+    };
 
     // 1. Momentum: Duke slides a long way. If danger lies within our stopping
     //    distance along the current velocity, brake hard.
     int32_t const vx = p->vel.x >> 14, vy = p->vel.y >> 14;
     int32_t const speed = Path_Dist2D(vx, vy);
-    if (speed > 8)
+    int32_t const firstV = firstProbe(vx, vy);
+    if (speed > 8 && firstV > 0)
     {
-        int32_t const stopDist = min(speed * 3 + 96, 640);
-        for (int32_t ahead = 96; ahead <= stopDist; ahead += 96)
-            if (Path_DangerAt(p, p->pos.x + (vx * ahead) / speed, p->pos.y + (vy * ahead) / speed, myFloor, boots))
+        int32_t const stopDist = max(min(speed * 3 + 96, 640), firstV);
+        for (int32_t ahead = firstV; ahead <= stopDist; ahead += 96)
+            if (Path_DangerAt(p, p->pos.x + (vx * ahead) / speed, p->pos.y + (vy * ahead) / speed, myFloor, boots, planHurt))
             {
                 *fvel = -(vx * BOTPATH_MAXINPUT) / speed;
                 *svel = -(vy * BOTPATH_MAXINPUT) / speed;
@@ -4411,9 +4474,10 @@ bool BotPath_LedgeGuard(int playerNum, int32_t *fvel, int32_t *svel, bool moment
 
     // 2. Requested direction: don't start moving towards danger.
     int32_t const len = Path_Dist2D(*fvel, *svel);
-    if (len > 0 && !momentumOnly)
-        for (int32_t ahead = 96; ahead <= 288; ahead += 96)
-            if (Path_DangerAt(p, p->pos.x + (*fvel * ahead) / len, p->pos.y + (*svel * ahead) / len, myFloor, boots))
+    int32_t const firstR = firstProbe(*fvel, *svel);
+    if (len > 0 && !momentumOnly && firstR > 0)
+        for (int32_t ahead = firstR; ahead <= 288; ahead += 96)
+            if (Path_DangerAt(p, p->pos.x + (*fvel * ahead) / len, p->pos.y + (*svel * ahead) / len, myFloor, boots, planHurt))
             {
                 *fvel = *svel = 0;
                 return true;

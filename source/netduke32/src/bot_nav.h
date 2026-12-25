@@ -265,6 +265,7 @@ int32_t BotNav_ItemNode(vec3_t const *pos, int16_t sect);
 
 // Fall model shared with the path planner: ticks spent falling and the
 // expected damage (BOTSIM_DEATH_DAMAGE if lethal) for a drop of dropZ units.
+int32_t BotNav_FlyEye(NavNode_t const *a, NavNode_t const *b);  // Eye height of a jetpack flight a -> b.
 void BotNav_FallModel(int32_t dropZ, int32_t *ticks, int32_t *damage);
 
 bool BotNav_IsPickup(int picnum);
@@ -377,8 +378,9 @@ bool BotNav_LiftAt(int16_t sect, int32_t level);
 // feetZ (optional): the floor the player stands on, if known.
 // crouched: set when only a crouched walk gets there.
 // doorSect: a door sector the walk enters or passes, else -1.
+// hazard: the walk crosses a hurting floor, or its rim with only the box on it.
 bool BotNav_CanWalkTo(vec3_t const *eyePos, int16_t sect, int32_t to, int32_t *maxDrop, bool *blockedByPlayer = NULL, int32_t feetZ = INT32_MIN,
-                      bool *crouched = NULL, int16_t *doorSect = NULL);
+                      bool *crouched = NULL, int16_t *doorSect = NULL, bool *hazard = NULL);
 
 // Random node in the main component (for roaming), using the caller's seed.
 int32_t BotNav_RandomNode(int32_t *seed);

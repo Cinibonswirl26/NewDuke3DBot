@@ -2311,3 +2311,41 @@ Found on the way, for the next batch:
 - E2L4: an item on the rim of ledge 238 over the reactor pit 253. The bot that takes it stands with its centre over the pit and the guard brakes every move off the rim.
 
 Determinism: E1L1, E2L4, E4L2, E4L8, E2L8, E3L2.
+
+### Four dumb spots and a jetpack under a low roof (2026-12-26, fourteenth batch)
+
+The four spots the thirteenth batch found, plus one more from the same sweep.
+
+- **Boxed in behind an open swing door** (E4L1's closet 23). Every link out of the node crosses the open panel's clip band, so A* had no first step and the bot was "confined" in the closet (63 s in two seeds, 49 s in one match), though the replica walks out. `Path_NodeBoxedIn`: a start node whose links out all cross a panel that is in the way may take one of them (`astarStartBoxed`, set wherever `astarStart` is: A*, the cost field, the start-node choice), and the follower's panel check allows the same.
+- **A jump out of water that lands back in it** (E3L8 86). The jump test skipped its landing-height check when the take-off was a water node in the target's sector; it now skips it only for a water target.
+- **A planned walk across a hurting floor** (E4L8: the electrified rail 317 is the only way to door 138). The ledge guard's momentum check takes no hurting floor at the bot's own height for danger while the bot is on a walk or crouch link that carries damage (`planHurt`, `levelOk` in `Path_DangerAt`). A pool under a rim still brakes: a first version let every hurting floor pass, and bots slid off rim walks into E4L8's slime pool 171.
+- **On a rim** (E2L4: an item on the edge of ledge 238 over the reactor pit). A bot braked onto a rim stands with its box on the ledge and its centre over the drop; every probe from there is over the drop, so the guard reversed the input every tick and the bot twitched on the spot for 17 to 26 s a sweep. On a rim a move back toward the last safe ground (`safePos`, within 512 units and 48 in height) is never braked, since the brake's reversed input would push outward; any other move is judged as before. With no safe ground known nearby, a move is judged by where it ends (probes from 288 units).
+- **A jetpack under a low roof** (E3L10 75 -> 85, a ledge 86 units up with the take-off's ceiling 49 over it). The game holds a flying eye 18 units under the ceiling, the link's flight height was over that, and the follower climbed for ever (24 s in one match). `BotNav_FlyEye` gives build and follower one flight height, never nearer the take-off's ceiling than 19 units, and the build no longer looks for the sector at that height with `updatesectorz` (it found the room above).
+- `Path_SkipAhead` takes no skip whose walk crosses a hurting floor or its rim (`BotNav_CanWalkTo`'s `hazard`): the links round a pool were planned, the straight line across its corner was not.
+
+All 41 maps, two seeds, against the thirteenth batch:
+
+| | thirteenth batch | fourteenth batch |
+|---|---|---|
+| stuck events / bot-min | 0.36 | 0.32 |
+| stuck s / bot-min | 3.47 | 3.34 |
+| dumb stuck s / bot-min | 0.76 | 0.62 |
+| of which no way | 0.04 | 0.00 |
+| of which path | 0.65 | 0.54 |
+| jump stuck events | 99 | 92 |
+| door stuck events | 29 | 24 |
+| failed plans, same component | 130 | 125 |
+| stranded s / bot-min | 0.31 | 0.41 |
+| rooms visited % | 82.7 | 82.9 |
+| `CONFINED` lines in E4L1's closet 23 | 2,428 | 0 |
+| stuck seconds on E3L10's jetpack link | 24 | 0 |
+| stuck seconds at E2L4's rim 253 | 26 | 4 |
+| stuck seconds at E4L8's rail 318 | 5 | 0 |
+
+Eight maps, four seeds: dumb 1.09 -> 0.75, stuck events 0.41 -> 0.33.
+
+The stranded seconds went up on two maps, neither by a bot getting somewhere new. E4L8: bots that fall into the slime pool 171 (a trap, 64 units under its rim) now live longer there. The jump test's old rule had made "jumps" out of the pool that landed back in it; bots stood in the slime trying them and died in half a minute, and without them they swim about for up to 105 s. No more bots fall in than before (five in four seeds, four now). E1L2: 5,024 of its nodes are shut in behind locks, the count swings between 280 and 2,370 ticks a match from seed to seed, and seed 1 drew the high end.
+
+Open, from this batch: a 64-unit bank out of shallow water. The replica makes it with a second hop and no bot does (E2L9 16 -> 161, capped at 48 units by `NAV_WADE_HOP_MAX` for that reason); the same jump would be the way out of E4L8's pool.
+
+Determinism: E1L1, E2L4, E4L2, E4L8, E4L1, E3L10, E3L8.

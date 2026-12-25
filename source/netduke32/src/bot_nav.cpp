@@ -2748,8 +2748,11 @@ static int32_t Nav_TestJumpInner(NavNode_t const *a, NavNode_t const *b, int32_t
                 // walkway (E2L7 294, a tube with a sprite floor and a sprite roof
                 // 40 units over it: the "jump" from the floor to the roof ended
                 // where it began). Slopes aside, the eye stands where B's would.
+                // A take-off in water counts too when B is dry: a rim node of
+                // the water's own sector, on a ledge beside it (E3L8 86: an
+                // 80-unit "jump" that landed back in the water).
                 bool layerOff = false;
-                if (st.sect == b->sect && !((a->flags | b->flags) & (NNF_WATER | NNF_UNDERWATER)))
+                if (st.sect == b->sect && !(b->flags & (NNF_WATER | NNF_UNDERWATER)))
                 {
                     int32_t const slope = getflorzofslope(st.sect, st.pos.x, st.pos.y) - getflorzofslope(st.sect, b->pos.x, b->pos.y);
                     int32_t const off   = st.pos.z + NAV_EYE_STAND - b->pos.z - slope;
@@ -3436,6 +3439,14 @@ static void Nav_BuildTransportLinks(void)
         LOG_F(INFO, "BotNav: %d links onto deadly warp spots removed", dropped);
 }
 
+// The eye height a jetpack flight from a to b is made at: 16 units over where
+// the eye stands at b, or as high as a's ceiling lets the jetpack rise (the
+// game holds a flying eye 18 units under the ceiling).
+int32_t BotNav_FlyEye(NavNode_t const *a, NavNode_t const *b)
+{
+    return max(b->pos.z - NAV_EYE_STAND - (16 << 8), a->ceilz + (19 << 8));
+}
+
 // Jetpack links: from a node up to a ledge too high to jump to. Proven by
 // checking that the take-off point has headroom up to the flight height and
 // that a straight sweep at that height reaches the ledge.
@@ -3463,8 +3474,13 @@ static void Nav_BuildJetpackLinks(void)
                           int32_t const rise = a->pos.z - b->pos.z;
                           if (rise <= NAV_MAX_JUMP_UP || rise > (1024 << 8) || (b->flags & (NNF_UNDERWATER | NNF_LIFT | NNF_HAZARD)))
                               return;
-                          // The ledge must be under open sky from where we take off.
-                          if (a->ceilz > b->pos.z - (48 << 8))
+                          // The ledge must be under open sky from where we take off:
+                          // the eye, held 18 units under the ceiling, gets over the
+                          // ledge by clipmove's step (20 units) with room to spare.
+                          // (The flight height was tested with updatesectorz, which
+                          // under a ceiling too low for it found the room above:
+                          // E3L10 75 -> 85, a bot hovering under the ceiling for 24 s.)
+                          if (a->ceilz + (19 << 8) > b->pos.z - (30 << 8))
                               return;
                           int32_t const d = Nav_Dist2D(b->pos.x - a->pos.x, b->pos.y - a->pos.y);
                           // Keep the 4 closest candidates (deterministic: ties by index).
@@ -3484,14 +3500,11 @@ static void Nav_BuildJetpackLinks(void)
         for (int k = 0; k < numCands; k++)
         {
             auto const    b      = &g_nav.nodes[cands[k]];
-            int32_t const flyEye = b->pos.z - NAV_EYE_STAND - (16 << 8);
+            int32_t const flyEye = BotNav_FlyEye(a, b);
 
             // Vertical: room to climb at the take-off point.
             vec3_t  pos  = { a->pos.x, a->pos.y, flyEye };
             int16_t sect = a->sect;
-            updatesectorz(pos.x, pos.y, pos.z, &sect);
-            if (sect < 0)
-                continue;
             int32_t cz, ch, fz, fh;
             getzrange(&pos, sect, &cz, &ch, &fz, &fh, 163L, CLIPMASK0);
             if (cz > flyEye - (18 << 8))
@@ -7485,8 +7498,11 @@ void BotNav_BuildForMap(void)
     }
 }
 
-bool BotNav_CanWalkTo(vec3_t const *eyePos, int16_t sect, int32_t to, int32_t *maxDrop, bool *blockedByPlayer, int32_t feetZ, bool *crouched, int16_t *doorSect)
+bool BotNav_CanWalkTo(vec3_t const *eyePos, int16_t sect, int32_t to, int32_t *maxDrop, bool *blockedByPlayer, int32_t feetZ, bool *crouched, int16_t *doorSect,
+                      bool *hazard)
 {
+    if (hazard)
+        *hazard = false;
     *maxDrop = 0;
     if (crouched)
         *crouched = false;
@@ -7529,6 +7545,8 @@ bool BotNav_CanWalkTo(vec3_t const *eyePos, int16_t sect, int32_t to, int32_t *m
     }
     if (doorSect)
         *doorSect = (int16_t)info.doorSect;
+    if (hazard)
+        *hazard = info.hazard != 0;
     return ok;
 }
 
