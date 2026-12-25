@@ -53,7 +53,12 @@ static inline int32_t Nav_Dist2D(int32_t dx, int32_t dy)
 
 static inline int32_t Nav_SectLotag(int sect)
 {
-    return sector[sect].lotag & 0x3fff;  // Strip lock (16384) and toggle (32768) bits.
+    int32_t const lotag = sector[sect].lotag & 0x3fff;  // Strip lock (16384) and toggle (32768) bits.
+    // A platform strip that carries a fence is a door, not a lift to ride
+    // (Nav_MoverStates).
+    if ((lotag == ST_16_PLATFORM_DOWN || lotag == ST_17_PLATFORM_UP) && g_nav.sectSEDoor && (unsigned)sect < (unsigned)numsectors && g_nav.sectSEDoor[sect] == 2)
+        return 0;
+    return lotag;
 }
 
 // Sectors that end the level when entered (-1) or start the exit timer (-2).
@@ -161,7 +166,8 @@ bool BotNav_SEDoorMoving(int16_t sect)
         if (sprite[i].statnum == STAT_EFFECTOR && (sprite[i].lotag == SE_31_FLOOR_RISE_FALL || sprite[i].lotag == SE_32_CEILING_RISE_FALL)
             && actor[i].t_data[0] == 1)
             return true;
-    return false;
+    // A fence on a platform strip.
+    return GetAnimationGoal(sect, SECTANIM_FLOOR) != -1;
 }
 
 bool BotNav_IsOneShot(int16_t sect)
@@ -247,6 +253,29 @@ static bool Nav_MoverStates(int16_t s, int32_t *curF, int32_t *curC, int32_t *to
         else
             *togC = other;
         movers = true;
+    }
+    // A platform strip (ST16, ST17) with an activator and a fence standing on
+    // it: each firing sends its floor to the next neighbouring floor below,
+    // or with none below, to the next one above (G_OperateSectors), and
+    // everything on it rides along (E1L5 187: a strip 64 wide with bars the
+    // length of a passage, which an access switch sinks 64 units).
+    int32_t const lotag = sector[s].lotag & 0x3fff;
+    if (!movers && (lotag == ST_16_PLATFORM_DOWN || lotag == ST_17_PLATFORM_UP))
+    {
+        bool activator = false, fence = false;
+        for (int32_t i = headspritesect[s]; i >= 0; i = nextspritesect[i])
+        {
+            activator |= sprite[i].picnum == ACTIVATOR;
+            fence |= (sprite[i].cstat & (CSTAT_SPRITE_BLOCK | CSTAT_SPRITE_ALIGNMENT_MASK)) == (CSTAT_SPRITE_BLOCK | CSTAT_SPRITE_ALIGNMENT_WALL);
+        }
+        int n = (activator && fence) ? nextsectorneighborz(s, sector[s].floorz, 1, 1) : -1;
+        if (activator && fence && n < 0)
+            n = nextsectorneighborz(s, sector[s].floorz, 1, -1);
+        if (n >= 0)
+        {
+            *togF  = sector[n].floorz;
+            movers = true;
+        }
     }
     return movers;
 }
@@ -1587,6 +1616,106 @@ static bool Nav_InsideFence(int32_t x, int32_t y, int32_t eyeZ, int32_t flordist
     return false;
 }
 
+// Every blocking wall-aligned sprite (bars, a fence, a grate), and the sectors
+// within two of one, for Nav_CrossesBars.
+static int16_t navRailSprite[MAXSPRITES];
+static int32_t navNumRails;
+static uint8_t navSectBars[MAXSECTORS];
+
+static void Nav_IndexBars(void)
+{
+    navNumRails = 0;
+    Bmemset(navSectBars, 0, sizeof(navSectBars));
+    for (int32_t i = 0; i < MAXSPRITES; i++)
+    {
+        auto const s = &sprite[i];
+        if (s->statnum == MAXSTATUS || (unsigned)s->sectnum >= (unsigned)numsectors
+            || (s->cstat & (CSTAT_SPRITE_BLOCK | CSTAT_SPRITE_ALIGNMENT_MASK)) != (CSTAT_SPRITE_BLOCK | CSTAT_SPRITE_ALIGNMENT_WALL))
+            continue;
+        // Vent grates and panels break at any hit: the graph runs through
+        // them and a bot shoots the one in its way (Path_IsFan).
+        if (s->picnum == FANSPRITE || s->picnum == GRATE1 || s->picnum == CIRCLEPANNEL || s->picnum == PANNEL1 || s->picnum == PANNEL2 || s->picnum == PANNEL3)
+            continue;
+        navRailSprite[navNumRails++] = (int16_t)i;
+        navSectBars[s->sectnum]      = 3;
+    }
+    for (int32_t level = 3; level > 1; level--)
+        for (int16_t s = 0; s < numsectors; s++)
+            if (navSectBars[s] == level)
+                for (int32_t w = sector[s].wallptr, we = w + sector[s].wallnum; w < we; w++)
+                    if (wall[w].nextsector >= 0 && !navSectBars[wall[w].nextsector])
+                        navSectBars[wall[w].nextsector] = (uint8_t)(level - 1);
+}
+
+// Does the straight line from a to b cross a blocking wall-aligned sprite
+// that stops a player with the eye at eyeA at a and at eyeB at b? No moving
+// player gets through one, but a node can lie inside its clip band (116 units
+// in front, 58 behind) or on its line, and a sweep or a jump that starts
+// there is behind the sprite's clip line to clipmove and goes through (E4L2
+// 70: an alcove behind a grate 512 wide, one node at the grate's end on its
+// line, one walk link each way; bots pushed at the grate for the item
+// behind it). Throwing out the nodes cut real ways along such sprites (sixth
+// batch), so the nodes stay and only the links across go. The sprite counts
+// 58 units past each end: its side blockers reach 116.
+static int32_t Nav_BarsCrossed(NavNode_t const *a, NavNode_t const *b, int32_t eyeA, int32_t eyeB, int32_t flordist)
+{
+    if (!navSectBars[a->sect] && !navSectBars[b->sect])
+        return -1;
+    for (int32_t k = 0; k < navNumRails; k++)
+    {
+        int32_t const i = navRailSprite[k];
+        auto const    s = &sprite[i];
+        // As it is now: the build hides some and sinks others.
+        if (s->statnum == MAXSTATUS || (s->cstat & (CSTAT_SPRITE_BLOCK | CSTAT_SPRITE_ALIGNMENT_MASK)) != (CSTAT_SPRITE_BLOCK | CSTAT_SPRITE_ALIGNMENT_WALL))
+            continue;
+        if (klabs(a->pos.x - s->x) > 4096 || klabs(a->pos.y - s->y) > 4096)
+            continue;
+        // Its two ends, as clipmove's get_wallspr_points makes them.
+        int32_t xoff = picanm[s->picnum].xofs + s->xoffset;
+        if (s->cstat & CSTAT_SPRITE_XFLIP)
+            xoff = -xoff;
+        int32_t const dax = sintable[s->ang & 2047] * s->xrepeat, day = sintable[(s->ang + 1536) & 2047] * s->xrepeat;
+        int32_t const tl = tilesiz[s->picnum].x, mid = (tl >> 1) + xoff;
+        vec2_t const  p1 = { s->x - mulscale16(dax, mid), s->y - mulscale16(day, mid) };
+        vec2_t const  p2 = { p1.x + mulscale16(dax, tl), p1.y + mulscale16(day, tl) };
+        int64_t const dx = p2.x - p1.x, dy = p2.y - p1.y;
+        int64_t const len = Nav_Dist2D((int32_t)dx, (int32_t)dy);
+        if (len < 1)
+            continue;
+        // Which side each end is on (clipmove's own test: 0 or more is in
+        // front), and where along the sprite the line crosses, times len.
+        int64_t const sideA = dx * (a->pos.y - p1.y) - dy * (a->pos.x - p1.x), sideB = dx * (b->pos.y - p1.y) - dy * (b->pos.x - p1.x);
+        if ((sideA > 0 && sideB > 0) || (sideA < 0 && sideB < 0))
+            continue;
+        if ((s->cstat & CSTAT_SPRITE_ONE_SIDED) && sideA < 0)
+            continue;  // From behind, a one-sided one stops nobody.
+        int64_t const tA = dx * (a->pos.x - p1.x) + dy * (a->pos.y - p1.y), tB = dx * (b->pos.x - p1.x) + dy * (b->pos.y - p1.y);
+        int64_t const absA = sideA < 0 ? -sideA : sideA, absB = sideB < 0 ? -sideB : sideB;
+        int64_t const lo = -58 * len, hi = len * len + 58 * len;
+        if (absA + absB == 0)
+        {
+            if (max(tA, tB) < lo || min(tA, tB) > hi)
+                continue;  // Both on its line, beyond one end.
+        }
+        else
+        {
+            int64_t const at = tA + (tB - tA) * absA / (absA + absB);
+            if (at < lo || at > hi)
+                continue;
+        }
+        int32_t       height;
+        int32_t const bottom = s->z + spriteheightofs((int16_t)i, &height, 1);
+        if (eyeA > bottom - height - flordist && eyeA < bottom + (4 << 8) && eyeB > bottom - height - flordist && eyeB < bottom + (4 << 8))
+            return i;
+    }
+    return -1;
+}
+
+static bool Nav_CrossesBars(NavNode_t const *a, NavNode_t const *b, int32_t eyeA, int32_t eyeB, int32_t flordist)
+{
+    return Nav_BarsCrossed(a, b, eyeA, eyeB, flordist) >= 0;
+}
+
 // Would a player with the eye at eyeZ at (x, y) stand inside a prop's clip box?
 // clipmove (clip.cpp) keeps players out of the square of half-size clipdist*4
 // + walldist around a face sprite whose height band, widened by the step
@@ -2184,6 +2313,16 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
     {
         if (navStoop && !crouch)
             pos.z = max(pos.z, a->ceilz + PMINHEIGHT);
+        // Never straight through bars. (A jump may clear them: say what
+        // was hit, as clipmove would.)
+        int32_t const bars = Nav_BarsCrossed(a, b, pos.z, pos.z - a->pos.z + b->pos.z, (Nav_SectLotag(sect) == ST_1_ABOVE_WATER) ? (4L << 8) : PLAYER_STEP_HEIGHT);
+        if (bars >= 0)
+        {
+            info->fail     = NAVFAIL_BLOCKED;
+            info->blockHit = 49152 + bars;
+            info->blockPos = pos;
+            return false;
+        }
         Nav_SweepStart(&pos, sect, (Nav_SectLotag(sect) == ST_1_ABOVE_WATER) ? (4L << 8) : PLAYER_STEP_HEIGHT);
     }
 
@@ -2482,6 +2621,23 @@ static int32_t Nav_TestJumpInner(NavNode_t const *a, NavNode_t const *b, int32_t
     // the end of a side wall. A bot takes off anywhere near A, and bots got
     // through that door.
     static int32_t const jumpShifts[] = { 0, 16, -16 };
+    // Never through bars. Where the line crosses them the eye is somewhere
+    // between the top of the jump (about 63 units up) and the lower of the
+    // two ends: no jump when bars stop it at every height in between (one
+    // fence, or two stacked: E4L2's cage 68, a fence to its roof and another
+    // from the roof to the ceiling, and a "jump" onto the roof's edge, which
+    // lies on their line).
+    if (!((a->flags | b->flags) & NNF_UNDERWATER))
+    {
+        int32_t const fd = (Nav_SectLotag(a->sect) == ST_1_ABOVE_WATER) ? (4L << 8) : PLAYER_STEP_HEIGHT;
+        int32_t const ea = a->pos.z - Nav_EyeOffset(a->sect, false), eb = b->pos.z - Nav_EyeOffset(b->sect, false);
+        bool          gap = false;
+        for (int32_t eye = ea - (63 << 8), low = max(ea, eb); eye <= low && !gap; eye += (8 << 8)) gap = !Nav_CrossesBars(a, b, eye, eye, fd);
+        if (!gap && !Nav_CrossesBars(a, b, max(ea, eb), max(ea, eb), fd))
+            gap = true;
+        if (!gap)
+            return 0;
+    }
     // Into a crouch-only space (raised vent): jump, then hold crouch.
     bool const    crouchJump = (b->flags & NNF_CROUCH) != 0;
     int32_t const ldx = b->pos.x - a->pos.x, ldy = b->pos.y - a->pos.y, llen = max(Nav_Dist2D(ldx, ldy), 1);
@@ -3062,7 +3218,9 @@ static void Nav_TryPair(int32_t ai, int32_t bi)
     // the walk out was copied back in, and bots walked upright into its mouth
     // until the stuck check gave up).
     if (ab && !navLastStoop && (ab->type == NL_WALK || ab->type == NL_SWIM) && info.maxDrop < (16 << 8) && klabs(a->pos.z - b->pos.z) < (16 << 8)
-        && ((a->flags ^ b->flags) & (NNF_WATER | NNF_UNDERWATER | NNF_CROUCH)) == 0)
+        && ((a->flags ^ b->flags) & (NNF_WATER | NNF_UNDERWATER | NNF_CROUCH)) == 0
+        // Not back through a one-sided sprite the walk passed from behind.
+        && !Nav_CrossesBars(b, a, b->pos.z - Nav_EyeOffset(b->sect, false), a->pos.z - Nav_EyeOffset(a->sect, false), PLAYER_STEP_HEIGHT))
     {
         NavLink_t const copy = *ab;
         // Doors rank by where a link starts (Nav_DoorRank), so the way back
@@ -6146,10 +6304,15 @@ static void Nav_IndexSecrets(void)
 // into the floor; the strip is narrower than a player, who walks over it.
 static bool Nav_FenceBlocks(int16_t s, int32_t dz)
 {
+    // Only the neighbours a player walks on: not the slot a strip sinks into
+    // (E1L5 189, 32 units wide and 64 deep, beside strip 187).
+    int32_t curF, curC, togF, togC;
+    Nav_MoverStates(s, &curF, &curC, &togF, &togC);
+    int32_t const low = max(curF, togF), high = min(curF, togF);
     for (int32_t w = sector[s].wallptr, we = w + sector[s].wallnum; w < we; w++)
     {
         int16_t const ns = wall[w].nextsector;
-        if (ns < 0)
+        if (ns < 0 || (low - high > PLAYER_STEP_HEIGHT && sector[ns].floorz >= low))
             continue;
         int32_t const eye = sector[ns].floorz - NAV_EYE_STAND;
         for (int32_t i = headspritesect[s]; i >= 0; i = nextspritesect[i])
@@ -7181,8 +7344,8 @@ void BotNav_BuildForMap(void)
     navHashHead         = (int32_t *)Xmalloc(NAV_HASH_SIZE * sizeof(int32_t));
     for (int32_t i = 0; i < NAV_HASH_SIZE; i++) navHashHead[i] = -1;
 
+    Nav_MarkSEDoors();  // Before the lifts: a platform strip with a fence is no lift.
     Nav_ComputeLifts();
-    Nav_MarkSEDoors();
     Nav_MarkOneShot();
     Nav_IndexForceFields();
     Nav_MarkBreakables();
@@ -7216,6 +7379,7 @@ void BotNav_BuildForMap(void)
             Nav_SampleSectorLevels(s);
 
     Nav_IndexGlass();
+    Nav_IndexBars();
     Nav_OpenDoors();
 
     for (int16_t s = 0; s < numsectors; s++)

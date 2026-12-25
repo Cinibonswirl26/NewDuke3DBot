@@ -2204,3 +2204,29 @@ Still open, from this batch's survey:
 - E2L6 307, 16, 184: dumb path seconds.
 - E2L2 105 -> 107: gate bridges 101/108 whose switch stands behind the gate (26 failed plans); E2L8 lock 218 with no switch a bot reaches; E2L4 356/357.
 - Dumb "path" seconds by spot: E4L2 129, E2L2 157, E2L8 510, E1L2 84, E4L11 208, E4L1 152, E3L10 64, E2L1 4.
+
+### Links through bars; a fence on a platform strip (2026-12-26, tenth batch)
+
+The worst "following a path, not moving" spot of the ninth batch was E4L2 sector 129 (31 s in two seeds): bots slid to and fro along a grate for the RPG ammo behind it. The alcove behind (70, one of four dog cages 68-71) hung on the main component by one walk link each way through a node that lies exactly on the grate's line: clipmove ignores a line the move starts on or behind.
+
+- **No link across bars.** `Nav_BarsCrossed` tests the straight line between two nodes against every blocking wall-aligned sprite near them (the sprite counts 58 units past each end, half its side blockers' reach), at the eye heights of both ends. A walk that crosses one fails as blocked, naming the sprite as clipmove would (so a jump is still tried); a jump is refused when bars cover every eye height between its top (63 units up) and its lower end; a copied reverse walk is not made through a one-sided sprite. The sixth batch threw out the nodes in the bands and lost real ways along such sprites; here the nodes stay. Vent grates, panels and fans are exempt: the graph runs through them and bots shoot them (the first try cut 3,600 nodes off E2L7's vents).
+- **Fences on platform strips.** With the junk links gone, E1L5 lost 14 items: the old graph ran through bars standing on strip 187 (ST16, 64 wide, the length of a passage, with an ACTIVATOR that access switch 6543 fires). That is a fence door of a second kind: the strip sinks to the next neighbouring floor (64 units, into slot 189) and takes the bars along. `Nav_MoverStates` gives it two states, `Nav_SectLotag` no longer calls it a lift, `Nav_FenceBlocks` leaves the slot it sinks into out of its test. Bots now go to the access switch (one `DETOUR-OPEN` for 187 a match) where they pushed at the bars before (19 stuck seconds at 188/190 in two seeds, now 0).
+
+What left the main component, all behind bars that never move: E4L2's cages 68, 70, 71, the cage roofs and the secret 101-103 behind cage 68 (377 nodes, 2 items); E3L5's fenced crater 111 (125 nodes, 1 item); E2L7 366/368 (28); E3L11 101/102 (30). How a player gets into E4L2's secret behind cage 68 is a question for the user.
+
+All 41 maps, two seeds, against the ninth batch:
+
+| | ninth batch | tenth batch |
+|---|---|---|
+| stuck events / bot-min | 0.39 | 0.39 |
+| stuck s / bot-min | 3.45 | 3.46 |
+| dumb stuck s / bot-min | 0.79 | 0.77 |
+| stranded s / bot-min | 0.33 | 0.37 |
+| rooms visited % | 83.6 | 83.0 |
+| item reach % | 84.2 | 84.1 |
+| items picked | 15,854 | 15,793 |
+| goals failed | 174 | 159 |
+| failed plans, same component | 122 | 114 |
+
+Per map, dumb seconds per bot-minute: E4L2 1.29 -> 0.29, E1L5 1.12 -> 0.88; E3L5 0.51 -> 1.04 (jumps from 121/153 onto the ledges 60/61, links this batch did not touch; the spot was there before with 13 s, now 31: next). E2L4's stranded seconds rose 1.6 with the same number of `STRANDED` events in four seeds (how long a bot spawned in the end area lives).
+

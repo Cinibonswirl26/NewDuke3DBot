@@ -468,6 +468,14 @@ Things that will bite you:
   to the take-off (E4L4's booths: bots walked to and fro at the counter).
 - A patrol spot whose plan found no way is left alone, with its whole sector, for two minutes (`roamFailSect`): a secret
   behind a breakable scored highest every time, and each failed plan is a second or two of standing.
+- No walk or jump link crosses a blocking wall-aligned sprite (`Nav_BarsCrossed`, `Nav_IndexBars`): a node on a fence's
+  line or in its clip band is behind the fence to clipmove, so the replica walked through (E4L2's dog cages 68-71: bots
+  pushed at the bars for the ammo inside). The nodes stay; only links across go. Vent grates, panels and fans are left
+  out (the graph runs through them and a bot shoots them, `Path_IsFan`), A_Spawn makes every MASKWALL1-15 sprite block
+  whatever the map says, and a jump is refused only when bars cover every eye height from its top to its lower end.
+- A platform strip (ST16/ST17) with an ACTIVATOR and a fence standing on it is a fence door too (`Nav_MoverStates`;
+  E1L5 187: bars the length of a passage that an access switch sinks 64 units). `Nav_SectLotag` gives 0 for it, so it
+  is no lift; moving means a floor animation (`BotNav_SEDoorMoving`).
 - `mapinfo.py`'s sector dicts carry `floorstat`, `ceilingstat`, the slopes and `extra`; sprite dicts `pal` and `extra`.
   The game sets every sector's `extra` to 256 at load (an ST30 turns 90 degrees).
 - Windows headers define `near` and `far` as macros: don't use them as names (the Windows
