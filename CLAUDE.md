@@ -510,6 +510,24 @@ Things that will bite you:
   shows one of them.
 - `mapinfo.py`'s sector dicts carry `floorstat`, `ceilingstat`, the slopes and `extra`; sprite dicts `pal` and `extra`.
   The game sets every sector's `extra` to 256 at load (an ST30 turns 90 degrees).
+- A walk that only brushes a shut door's face (inside `PLAYER_WALLDIST + 16` of a wall that faces a door sector, `Nav_IndexDoorFaces`,
+  `Nav_BandDoorsAt`) is tested again with that door shut and carries it when it fails (E2L8 510 beside card door 88). A reverse walk is
+  tested, not copied, when the forward one had no door but brushed or started near one. `bot_nav_why n<a> n<b>` prints
+  `stand: R (door D, near door N, drop U)`.
+- A bot on a blast trip (`blastSect >= 0`) plans through no locked link (`PLANCUT` reason `locked-blast`): the switch detour is off then.
+- Over shallow water the game ends a jump after four ticks while the eye is under 56 units over the water's floor, so a jump begun
+  at the water's edge is cut at about 12 units. A jump up of 24 to 71 units from dry ground across such water takes off 300 (or 200)
+  units behind its node, from a standing start (`shore` in `case NL_JUMP`; E2L9 39/15 -> 161 across pool 16).
+- A bot held up within 256 units of a switch's stand node for 15 ticks presses from where it stands (`heldUp`; E4L2's switch 7,
+  stand node in a wall's clip band).
+- Floors that give way: A_Spawn holds a TOUCHPLATE's sector floor at the sprite's z (map floor in T3) until it is stepped on, for
+  good with hitag 1; an SE2 earthquake sector starts level (map slope in T6) and tilts 16 a tick for 95 ticks after its MASTERSWITCH,
+  so slopes over 1,520 stop there. `Nav_SettleQuakes` builds such sectors in their final state (`nav: sect N gives way` with
+  `bot_debug 1`; E2L8's corridor 538/539 becomes a ramp into the caves, 20 sectors on 10 maps).
+- `Path_LedgeAhead` also jumps a low upright blocking sprite (E1L1's hydrant 215, 19 units high).
+- A shrunk player's `pos.z` is 24 units under the floor's height and its jump rises about 8 units: a shrunk bot fails every jump
+  link (open; E3L2 131, E4L4 229/245). `STUCKW` lines with the eye under the floor are shrunk bots.
+- Offline probes such as `bot_simwalk` need the map loaded: queue them with `bot_at <tick> "<command>"`.
 - Windows headers define `near` and `far` as macros: don't use them as names (the Windows
   CI build catches this).
 

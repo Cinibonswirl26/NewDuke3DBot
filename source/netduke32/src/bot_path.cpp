@@ -863,7 +863,8 @@ static int32_t Path_GlassAhead(int playerNum, vec3_t const *target)
 }
 
 // How far over the bot's feet the floor is behind the wall that a
-// player-sized move from here towards target runs into (z units), or 0.
+// player-sized move from here towards target runs into (z units), or the
+// top of the upright sprite it runs into, or 0.
 static int32_t Path_FeetZ(DukePlayer_t const *p);
 static int32_t Path_LedgeAhead(int playerNum, vec3_t const *target)
 {
@@ -876,6 +877,17 @@ static int32_t Path_LedgeAhead(int playerNum, vec3_t const *target)
     vec3_t        pos  = p->pos;
     int16_t       sect = p->cursectnum;
     int32_t const r    = clipmove(&pos, &sect, (dx * len / d) << 14, (dy * len / d) << 14, PLAYER_WALLDIST, PMINHEIGHT, PLAYER_STEP_HEIGHT, CLIPMASK0);
+    if ((r & 49152) == 49152)
+    {
+        // A blocking sprite with its top that far up: E1L1's hydrant 215
+        // stands 19 units high in the street, the sweep stepped onto it and
+        // bots ran into its clip box (the worst stuck spot of its map).
+        auto const s = &sprite[r & (MAXSPRITES - 1)];
+        if ((s->cstat & (CSTAT_SPRITE_ALIGNMENT_WALL | CSTAT_SPRITE_ALIGNMENT_FLOOR)) || s->statnum == STAT_PLAYER)
+            return 0;
+        int32_t const h = (tilesiz[s->picnum].y * s->yrepeat) << 2;
+        return Path_FeetZ(p) - (s->z - ((s->cstat & CSTAT_SPRITE_YCENTER) ? (h >> 1) : h));
+    }
     if ((r & 49152) != 32768)
         return 0;
     int16_t const ns = wall[r & (MAXWALLS - 1)].nextsector;
@@ -1201,13 +1213,16 @@ static bool Path_LinkUsable(NavLink_t const *l, int32_t from)
     // The same for a second door the link ends within reach of.
     int16_t const d2 = Path_Door2Shut((int32_t)(l - g_nav.links));
     if (d2 >= 0 && !(from == astarStart && d2 == astarStartSect)
-        && (d2 == astarAvoidSect || (astarBot && (astarBot->detourSwitch >= 0 || Path_GaveUpOn(astarBot, d2))) || !Path_HasLiveSwitch(d2)))
+        && (d2 == astarAvoidSect || (astarBot && (astarBot->detourSwitch >= 0 || astarBot->blastSect >= 0 || Path_GaveUpOn(astarBot, d2)))
+            || !Path_HasLiveSwitch(d2)))
         return false;
 
     // Locked doors/lifts are usable if we know which switch unlocks them, but
     // not on the way to that switch (no detours inside detours: the card for
-    // a door must not be fetched through that door), and not where this bot
-    // recently gave up on the switch.
+    // a door must not be fetched through that door), not on the way to shoot
+    // a breakable wall's trigger (that trip starts no switch detour: E3L2,
+    // bots stood pushing at the card doors 87/88 on their way to blast 172),
+    // and not where this bot recently gave up on the switch.
     if (Path_StillLocked(l))
     {
         // A bot standing inside the lock's own sector (a stretch door that
@@ -1216,7 +1231,7 @@ static bool Path_LinkUsable(NavLink_t const *l, int32_t from)
             return true;
         if (l->sect == astarAvoidSect)
             return false;
-        if (astarBot && (astarBot->detourSwitch >= 0 || Path_GaveUpOn(astarBot, l->sect)))
+        if (astarBot && (astarBot->detourSwitch >= 0 || astarBot->blastSect >= 0 || Path_GaveUpOn(astarBot, l->sect)))
             return false;
         if (!Path_HasLiveSwitch(l->sect))
             return false;  // Only spent touchplates opened it: it stays shut.
@@ -1814,6 +1829,8 @@ static void Path_DebugPlanCut(int playerNum, int32_t start)
             {
                 if (astarBot && astarBot->detourSwitch >= 0)
                     why = "locked-detour";
+                else if (astarBot && astarBot->blastSect >= 0)
+                    why = "locked-blast";
                 else if (astarBot && Path_GaveUpOn(astarBot, l->sect))
                     why = "locked-gaveup";
                 else if (!Path_HasLiveSwitch(l->sect))
@@ -3081,7 +3098,19 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
                 return;
             }
 
-            if (d < 96)
+            // Held up short of the stand node: it can lie in a wall's clip band
+            // (pushmove leaves a node 160 to 164 off a wall) with the way in
+            // along the band, across its end (E4L2's switch 7 for the force
+            // field 254: a bot pushed at the band's corner 101 units from the
+            // node for 27 s). Press from there.
+            // Only in the stand node's own sector (no door in between to
+            // shut again), and never for a switch that is shot.
+            if (gameTick - bp->standStallSeen > 1 || klabs(p->pos.x - bp->standStallPos.x) > 16 || klabs(p->pos.y - bp->standStallPos.y) > 16)
+                bp->standStallPos = p->pos.xy, bp->standStallTick = gameTick;
+            bp->standStallSeen = gameTick;
+            bool const heldUp  = d < 256 && p->on_ground && !sw->shoot && !sw->touch && p->cursectnum == stand->sect && gameTick - bp->standStallTick > 15;
+
+            if (d < 96 || heldUp)
             {
                 // At the switch: face it (even in a fight) and press Use
                 // (fresh presses only). A switch low on the wall is under a
@@ -3908,12 +3937,71 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
                 // it, in a straight line from a standing start.
                 bool const dry  = !(from->flags & (NNF_WATER | NNF_UNDERWATER));
                 bool const wide = dry && (wp->linkFlags & NLF_STANDJUMP);
-                bool const tall = wide || (upward && dry && from->pos.z - to->pos.z >= NAV_TALL_JUMP);
+                // A jump up from dry ground whose flight starts out over
+                // shallow water: the game ends a jump after four ticks while
+                // the player is over water with the eye under 56 units over
+                // its floor, and from the water's edge the eye gets there
+                // by a hair or not at all (E2L9: from 39 and 15 onto the
+                // ledge 161, 60 units up, across a corner of the pool 16;
+                // bots jumped at the ledge from the edge and from the water
+                // for ever). From a standing start 300 units back the eye is
+                // well up when the water comes: take off there.
+                bool const wading = p->cursectnum >= 0 && sector[p->cursectnum].lotag == ST_1_ABOVE_WATER;
+                bool       shore  = false;
+                int32_t    offX = from->pos.x, offY = from->pos.y;
+                if (upward && dry && !wide && from->pos.z - to->pos.z >= (24 << 8) && from->pos.z - to->pos.z < NAV_TALL_JUMP)
+                {
+                    int32_t const jd = max(Path_Dist2D(to->pos.x - from->pos.x, to->pos.y - from->pos.y), 1);
+                    int16_t       ws = from->sect;
+                    int32_t const wx = from->pos.x + ((to->pos.x - from->pos.x) * 96) / jd, wy = from->pos.y + ((to->pos.y - from->pos.y) * 96) / jd;
+                    updatesector(wx, wy, &ws);
+                    // Only water whose floor is about level with the take-off
+                    // (16 units: an eye that far up at once is out of the
+                    // cut's reach), and not from a walkway over a pool
+                    // (E3L1 241: bots walked back along the ramp for a run-up).
+                    shore = jd > 96 && ws >= 0 && sector[ws].lotag == ST_1_ABOVE_WATER && sector[from->sect].lotag != ST_1_ABOVE_WATER
+                            && getflorzofslope(ws, wx, wy) - from->pos.z < (16 << 8);
+                    for (int32_t back = 300; shore && back >= 200; back -= 100)
+                    {
+                        int32_t const cx = from->pos.x - ((to->pos.x - from->pos.x) * back) / jd, cy = from->pos.y - ((to->pos.y - from->pos.y) * back) / jd;
+                        int16_t       cs = from->sect;
+                        updatesector(cx, cy, &cs);
+                        if (cs < 0 || sector[cs].lotag == ST_1_ABOVE_WATER || klabs(getflorzofslope(cs, cx, cy) - from->pos.z) > (8 << 8)
+                            || !cansee(cx, cy, from->pos.z - (28 << 8), cs, from->pos.x, from->pos.y, from->pos.z - (28 << 8), from->sect))
+                            continue;
+                        offX = cx, offY = cy;
+                        break;
+                    }
+                }
+                int32_t const offDist = Path_Dist2D(offX - p->pos.x, offY - p->pos.y);
+                bool const    tall    = wide || shore || (upward && dry && from->pos.z - to->pos.z >= NAV_TALL_JUMP);
                 if (tall)
                 {
                     if (p->on_ground && p->jumping_counter == 0 && bp->jumpHold <= 0)
                     {
-                        if (fromDist < (wide ? 20 : 48))
+                        // Wading: out of the water first, to the take-off.
+                        if (wading && shore)
+                        {
+                            int32_t ax = offX, ay = offY;
+                            if (offX == from->pos.x && offY == from->pos.y)
+                            {
+                                // No run-up spot: 40 units from the node inside
+                                // its sector, away from the landing or to a side.
+                                int32_t const jd = max(Path_Dist2D(to->pos.x - from->pos.x, to->pos.y - from->pos.y), 1);
+                                int32_t const ux = ((to->pos.x - from->pos.x) * 40) / jd, uy = ((to->pos.y - from->pos.y) * 40) / jd;
+                                int32_t const cand[3][2] = { { -ux, -uy }, { -uy, ux }, { uy, -ux } };
+                                for (int32_t c = 0; c < 3; c++)
+                                    if (inside(from->pos.x + cand[c][0], from->pos.y + cand[c][1], from->sect) == 1)
+                                    {
+                                        ax = from->pos.x + cand[c][0], ay = from->pos.y + cand[c][1];
+                                        break;
+                                    }
+                            }
+                            int32_t const ad = max(Path_Dist2D(ax - p->pos.x, ay - p->pos.y), 1);
+                            out->fvel        = ((ax - p->pos.x) * BOTPATH_MAXINPUT) / ad;
+                            out->svel        = ((ay - p->pos.y) * BOTPATH_MAXINPUT) / ad;
+                        }
+                        else if (offDist < (wide ? 20 : 48))
                         {
                             if (p->pos.z <= Path_FeetZ(p) - NAV_EYE_STAND + (2 << 8) && (!wide || (klabs(p->vel.x) < (4 << 14) && klabs(p->vel.y) < (4 << 14))))
                             {
@@ -3927,9 +4015,9 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
                         }
                         else if (Path_AtNodeHeight(p, from, 16 << 8) && (!wide || fromDist < dist))
                         {
-                            int32_t const speed = clamp((BOTPATH_MAXINPUT * fromDist) / 512, BOTPATH_MAXINPUT / (wide ? 32 : 8), BOTPATH_MAXINPUT);
-                            out->fvel           = ((from->pos.x - p->pos.x) * speed) / fromDist;
-                            out->svel           = ((from->pos.y - p->pos.y) * speed) / fromDist;
+                            int32_t const speed = clamp((BOTPATH_MAXINPUT * offDist) / 512, BOTPATH_MAXINPUT / (wide ? 32 : 8), BOTPATH_MAXINPUT);
+                            out->fvel           = ((offX - p->pos.x) * speed) / offDist;
+                            out->svel           = ((offY - p->pos.y) * speed) / offDist;
                         }
                         // Down in the gap after a long jump that fell short
                         // (or a slide off the take-off): the way on is from

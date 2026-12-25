@@ -2349,3 +2349,47 @@ The stranded seconds went up on two maps, neither by a bot getting somewhere new
 Open, from this batch: a 64-unit bank out of shallow water. The replica makes it with a second hop and no bot does (E2L9 16 -> 161, capped at 48 units by `NAV_WADE_HOP_MAX` for that reason); the same jump would be the way out of E4L8's pool.
 
 Determinism: E1L1, E2L4, E4L2, E4L8, E4L1, E3L10, E3L8.
+
+### Doors a walk only brushes, shore jumps, floors that give way (2026-12-25, fifteenth batch)
+
+Six fixes from the fourteenth batch's sweep, and one new mechanic the first of them uncovered.
+
+- **A walk that brushes a door** (E2L8 510: the card door 88 at the end of a corridor; bots pushed at the shut door on links that knew no door, 21 dumb seconds in two seeds). A walk records the door it enters, the door nearest its end and the door it starts in; one that runs along a shut door's face inside the player's clip width had none of the three. `Nav_IndexDoorFaces` lists every wall that faces a door sector (`navFaces`; one-shot rooms have no shut face, `Nav_HasDoorFace`), `Nav_BandDoorsAt` collects the doors whose face a sweep's position is within `PLAYER_WALLDIST + 16` of (`info->bandDoor[2]`), and `Nav_TestMove` tests the walk again with each of them shut: a walk that fails then carries that door. A reverse walk is tested, not copied, when the forward one had no door but brushed or started near one (`Nav_TryPair`).
+- **A blast trip through a locked door.** A bot on its way to shoot or bomb a breakable planned through locked links (the detour to the lock's switch is dropped while a blast is on), then stood at the lock. `Path_LinkUsable` refuses locked links while `blastSect >= 0`; `PLANCUT` names them `locked-blast`.
+- **Shore jumps** (E2L9: from 39 and 15 onto ledge 161, 60 units up, across a corner of the pool 16; 18 dumb seconds). The game ends a jump after four ticks while the player is over shallow water with the eye under 56 units over its floor, so a jump begun at the water's edge is cut at about 12 units; the build's replica took off from further back. For a jump up of 24 to 71 units from dry ground whose first 96 units lie over ST1 water with a floor about level with the take-off, the follower takes off from a spot 300 (or 200) units behind the node on the jump's line, standing still, and a wading bot walks out of the water to that spot first. Not from a take-off that is itself in water, nor over water more than 16 units under the take-off (E3L1 241's walkway: bots walked back along the ramp for a run-up).
+- **Held up short of a switch** (E4L2: switch 7 for force field 254; its stand node lies in a wall's clip band and a bot stood 101 units from it for 27 s). A bot within 256 units of the stand node, in its sector, on the ground, that has not moved 16 units for 15 ticks presses from where it is (`heldUp`, `standStallPos/Tick/Seen`). Not for shot or touch switches.
+- **Floors that give way** (E2L8 538/539, the corridor behind door 88). A TOUCHPLATE's sector floor is held at the sprite's height by A_Spawn (the map floor is kept in T3) and sinks to the map floor when stepped on; with hitag 1 it stays down. An SE2 earthquake sector starts level (the map slope is kept in T6) and tilts 16 a tick for 95 ticks once its MASTERSWITCH fires, so a slope over 1,520 stops at 1,520. Together they turn a level corridor into a ramp down to the caves 540/541 for good, the first time anyone walks in. The graph was built level: once door 88's links were right, bots got in for the first time and stood on a ramp the graph knew as a floor 64 units higher (33 stuck events in four seeds). `Nav_SettleQuakes` puts such sectors in their final state for the build (`nav: sect N gives way`; 20 sectors on 10 maps) and `Nav_RestoreWorld` puts them back. A sector that is also an SE31/SE32 door keeps the mover's heights.
+- **A low prop in the way** (E1L1's hydrant 215 in street 180, 19 units high; 4 to 20 stuck events on a walk link 1,573 units long). `Path_LedgeAhead` (a bot stalled for 8 ticks on a walk link jumps a ledge 16 to 72 units high) now also takes an upright blocking sprite's top for the ledge.
+
+All 41 maps, two seeds, against the fourteenth batch:
+
+| | fourteenth batch | fifteenth batch |
+|---|---|---|
+| stuck events / bot-min | 0.32 | 0.32 |
+| stuck s / bot-min | 3.34 | 3.22 |
+| of which door | 0.21 | 0.17 |
+| dumb stuck s / bot-min | 0.62 | 0.64 |
+| repaths / bot-min | 0.93 | 0.86 |
+| stranded s / bot-min | 0.41 | 0.31 |
+| rooms visited % | 82.9 | 83.3 |
+| goals failed | 174 | 142 |
+| failed plans, same component | 125 | 102 |
+| pushing-wall and final-approach stuck events | 56 | 41 |
+| door stuck events | 24 | 36 |
+| dumb seconds in E2L8 510 | 21 | 1 |
+| dumb seconds at E2L9's pool 16 | 18 | 3 |
+| stuck events in E1L1's street 180 | 4 | 0 |
+| stuck events at E1L3's swing door 306 | 20 | 3 |
+
+Eight maps, four seeds (E2L8, E1L5, E1L1, E3L5, E4L10, E4L5, E4L2, E2L9): stuck events 0.27 -> 0.22, dumb 0.57 -> 0.50.
+
+The dumb figure did not move because two old faults became countable, neither made by this batch:
+
+- **Shrunk bots** (E3L2 131: 2 -> 25 dumb seconds; E4L4 229/245). A player hit by the shrinker has its eye 24 units under the floor's height and jumps about 8 units; the bot plans as if it were full size and jumps at a ledge on the spot until it grows back. Which matches see a shrink at a ledge is chance.
+- **An item behind a blocking wall** (E2L7 54: chaingun 160 on a shelf in niche 369, behind blocking portal walls). Bots walk to the wall, cannot take it and try again for several seconds. In the fourteenth batch they slid to and fro along the wall, which counted as movement; now they jump on the spot (0 -> 11 dumb seconds).
+
+Door stuck events went up because more links know their door: stops that were "pushing at a wall" or "final approach blocked" are door events now.
+
+Open, from this batch: shrunk bots (no jumps while shrunk, and keep away from enemies); items a bot cannot take (give the item up after an arrival that did not take it); the 68 tall jumps from E2L8's collapsed ramp 539 back up to corridor 536 (16 dumb seconds in two seeds); E3L1 241's jumps from the water onto the ramp's rim (26 dumb seconds in four seeds, as before); E1L5's falls in 227, 245 and 163; and `Nav_SettleQuakes` should save a touchplate floor with `Nav_SaveSector` (in a breakable sector or an ST25 doorway, which `Nav_OpenDoors` also saves, the two restores would run in the wrong order; no Atomic map has one, and the build would log it).
+
+Determinism: E1L1, E2L4, E4L2, E2L8, E2L9, E3L2, E1L5.

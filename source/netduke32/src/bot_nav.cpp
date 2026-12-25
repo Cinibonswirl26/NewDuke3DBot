@@ -619,6 +619,10 @@ static bool        navFieldsOpen;
 
 // ---- Graph storage --------------------------------------------------------
 
+// The door faces near each sector (Nav_IndexDoorFaces).
+static int32_t *navFaceFirst;  // [numsectors + 1]
+static int32_t *navFaces;      // Wall numbers.
+
 void BotNav_Free(void)
 {
     DO_FREE_AND_NULL(g_nav.switches);
@@ -632,6 +636,8 @@ void BotNav_Free(void)
     DO_FREE_AND_NULL(navFields);
     navNumFields = 0;
     DO_FREE_AND_NULL(g_nav.sectSEDoor);
+    DO_FREE_AND_NULL(navFaceFirst);
+    DO_FREE_AND_NULL(navFaces);
     DO_FREE_AND_NULL(g_nav.sectFenceZ);
     DO_FREE_AND_NULL(g_nav.sectGate);
     DO_FREE_AND_NULL(g_nav.sectOneShot);
@@ -797,6 +803,16 @@ typedef struct
 } NavCarried_t;
 static NavCarried_t *navCarried;
 static int32_t       navNumCarried;
+
+// Floors that give way for good (Nav_SettleQuakes): what the build changed.
+struct NavQuake_t
+{
+    int16_t sect;
+    int16_t heinum;
+    int32_t floorz;
+};
+static NavQuake_t *navQuakes;
+static int32_t     navNumQuakes;
 
 static void Nav_CarrySprites(int sect, int32_t dz)
 {
@@ -1387,6 +1403,17 @@ static void Nav_RestoreWorld(void)
     for (int32_t i = navNumCarried - 1; i >= 0; i--) sprite[navCarried[i].sprite].z = navCarried[i].z;
     DO_FREE_AND_NULL(navCarried);
     navNumCarried = 0;
+
+    for (int32_t i = navNumQuakes - 1; i >= 0; i--)
+    {
+        // Only the height this pass moved: a one-shot room's is put back below.
+        auto const sec   = &sector[navQuakes[i].sect];
+        sec->floorheinum = navQuakes[i].heinum;
+        if (navQuakes[i].floorz != INT32_MAX)
+            sec->floorz = navQuakes[i].floorz;
+    }
+    DO_FREE_AND_NULL(navQuakes);
+    navNumQuakes = 0;
 
     for (int i = navNumSavedSectors - 1; i >= 0; i--)
     {
@@ -2051,6 +2078,9 @@ typedef struct
     int16_t blockSect;  // The sector the sweep stood in when it stopped.
     uint8_t hazard;
     int16_t nearDoor;   // A door sector the sweep brushed past without entering.
+    int16_t startDoor;  // A door sector within a player's radius of where the sweep began.
+    int16_t bandDoor[2];  // Further door sectors whose face the player's box came up to (Nav_BandDoorsAt).
+    int8_t  numBand;
     int16_t breakSect;  // A breakable-wall sector (SE13) on the way.
     uint8_t fail;       // Why the sweep failed (NAVFAIL_*), for reports.
 } NavMoveInfo_t;
@@ -2123,18 +2153,24 @@ static bool Nav_TestMove(NavNode_t const *a, NavNode_t const *b, bool crouch, Na
     // radius overlaps the door sector there, so a shut door may still block
     // the way: test again with it shut and, if that fails, the link needs
     // the door after all.
-    if (r && info->nearDoor >= 0 && info->nearDoor != info->doorSect && Nav_DoorRank(info->nearDoor, a) > Nav_DoorRank(info->doorSect, a))
+    // The same for the doors whose band the sweep's box reached into
+    // (Nav_BandDoorsAt), in turn until one of them blocks.
+    int16_t const brushed[3] = { info->nearDoor, info->numBand > 0 ? info->bandDoor[0] : (int16_t)-1, info->numBand > 1 ? info->bandDoor[1] : (int16_t)-1 };
+    for (int32_t k = 0; r && k < 3; k++)
     {
+        int16_t const nd = brushed[k];
+        if (nd < 0 || nd == info->doorSect || Nav_DoorRank(nd, a) <= Nav_DoorRank(info->doorSect, a))
+            continue;
         // Shut state: as saved when the build opened the door or, for doors
         // that start open (and may be closed by a switch later), modelled as
         // ceiling down on the floor. Wall-moving doors have no height state.
-        int32_t const si     = Nav_SavedIndex(info->nearDoor);
-        int32_t const dlotag = Nav_SectLotag(info->nearDoor);
-        bool const    height = dlotag == ST_20_CEILING_DOOR || dlotag == ST_21_FLOOR_DOOR || dlotag == ST_22_SPLITTING_DOOR || dlotag == ST_29_TEETH_DOOR
-                          || BotNav_IsSEDoor(info->nearDoor);
+        int32_t const si     = Nav_SavedIndex(nd);
+        int32_t const dlotag = Nav_SectLotag(nd);
+        bool const    height
+        = dlotag == ST_20_CEILING_DOOR || dlotag == ST_21_FLOOR_DOOR || dlotag == ST_22_SPLITTING_DOOR || dlotag == ST_29_TEETH_DOOR || BotNav_IsSEDoor(nd);
         if (si >= 0 || height)
         {
-            auto const    sec = &sector[info->nearDoor];
+            auto const    sec = &sector[nd];
             int32_t const of = sec->floorz, oc = sec->ceilingz;
             if (si >= 0)
                 sec->floorz = navSavedSectors[si].floorz, sec->ceilingz = navSavedSectors[si].ceilingz;
@@ -2144,7 +2180,10 @@ static bool Nav_TestMove(NavNode_t const *a, NavNode_t const *b, bool crouch, Na
             bool const    shutOk = Nav_TestMoveInner(a, b, crouch, &shutInfo);
             sec->floorz = of, sec->ceilingz = oc;
             if (!shutOk)
-                info->doorSect = info->nearDoor;
+            {
+                info->doorSect = nd;
+                break;
+            }
         }
     }
 
@@ -2287,6 +2326,108 @@ static void Nav_SweepStart(vec3_t *pos, int16_t sect, int32_t flordist)
         *pos = orig;
 }
 
+// A door sector whose wall in sect lies within a player's radius of pos
+// (not entered), or -1.
+static int16_t Nav_NearDoorAt(int16_t sect, vec3_t const *pos, int32_t skip)
+{
+    for (int32_t w = sector[sect].wallptr, we = w + sector[sect].wallnum; w < we; w++)
+    {
+        int16_t const ns = wall[w].nextsector;
+        if (ns < 0 || ns == skip || !Nav_IsDoorSector(ns))
+            continue;
+        auto const    w1 = &wall[w], w2 = &wall[w1->point2];
+        int64_t const wx = w2->x - w1->x, wy = w2->y - w1->y, px = pos->x - w1->x, py = pos->y - w1->y;
+        int64_t const len2 = wx * wx + wy * wy;
+        int64_t       t    = len2 ? ((px * wx + py * wy) << 10) / len2 : 0;
+        t                  = clamp<int64_t>(t, 0, 1024);
+        int64_t const dx = px - ((wx * t) >> 10), dy = py - ((wy * t) >> 10);
+        if (dx * dx + dy * dy < (int64_t)(PLAYER_WALLDIST + 16) * (PLAYER_WALLDIST + 16))
+            return ns;
+    }
+    return -1;
+}
+
+// Door faces near each sector: the walls with a door sector behind them, of
+// the sector itself and of the sectors beside it. A shut door holds a
+// player's box (a square of walldist, so 232 units off a face that runs at 45
+// degrees) off its face, and that band reaches on through a thin sector
+// before the door: E2L8's recess 87 is 90 units deep before the split door
+// 88, so nodes of the room 510 before it lie in the band too. Bots stood at
+// the band's edge 145 units from a waypoint in the recess.
+// Not a one-shot room: until it arrives it is a floor at another height, no
+// shut face (E2L8 539: the walks along its edge in 536 and 538 took it for
+// their door, and bots that stepped in could not plan across to its
+// touchplate).
+static bool Nav_HasDoorFace(int16_t sect)
+{
+    return Nav_IsDoorSector(sect) && !BotNav_IsOneShot(sect);
+}
+
+static void Nav_IndexDoorFaces(void)
+{
+    DO_FREE_AND_NULL(navFaceFirst);
+    DO_FREE_AND_NULL(navFaces);
+    navFaceFirst = (int32_t *)Xcalloc(numsectors + 1, sizeof(int32_t));
+    for (int32_t pass = 0; pass < 2; pass++)
+    {
+        int32_t n = 0;
+        for (int32_t s = 0; s < numsectors; s++)
+        {
+            if (pass == 0)
+                navFaceFirst[s] = n;
+            int32_t const w0 = sector[s].wallptr, we = w0 + sector[s].wallnum;
+            for (int32_t w = w0; w < we; w++)
+            {
+                int16_t const ns = wall[w].nextsector;
+                if (ns < 0)
+                    continue;
+                if (Nav_HasDoorFace(ns))
+                {
+                    if (pass)
+                        navFaces[n] = w;
+                    n++;
+                    continue;
+                }
+                // The faces in a sector beside this one, once per neighbour.
+                bool seen = false;
+                for (int32_t v = w0; v < w && !seen; v++) seen = wall[v].nextsector == ns;
+                if (seen)
+                    continue;
+                for (int32_t v = sector[ns].wallptr, ve = v + sector[ns].wallnum; v < ve; v++)
+                {
+                    int16_t const d = wall[v].nextsector;
+                    if (d < 0 || d == s || !Nav_HasDoorFace(d))
+                        continue;
+                    if (pass)
+                        navFaces[n] = v;
+                    n++;
+                }
+            }
+        }
+        if (pass == 0)
+        {
+            navFaceFirst[numsectors] = n;
+            navFaces                 = (int32_t *)Xcalloc(max(n, 1), sizeof(int32_t));
+        }
+    }
+}
+
+// The doors whose face a player's box at pos comes up to (from the front),
+// beyond the sweep's own door and the one Nav_NearDoorAt found: up to two.
+static void Nav_BandDoorsAt(int16_t sect, vec3_t const *pos, NavMoveInfo_t *info)
+{
+    if (!navFaceFirst || info->numBand >= 2)
+        return;
+    for (int32_t i = navFaceFirst[sect], ie = navFaceFirst[sect + 1]; i < ie && info->numBand < 2; i++)
+    {
+        int16_t const d = wall[navFaces[i]].nextsector;
+        if (d == info->doorSect || d == info->nearDoor || (info->numBand && d == info->bandDoor[0]))
+            continue;
+        if (clipinsidebox(pos->xy, navFaces[i], PLAYER_WALLDIST + 16) == 1)
+            info->bandDoor[info->numBand++] = d;
+    }
+}
+
 static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouch, NavMoveInfo_t *info)
 {
     info->maxDrop  = 0;
@@ -2296,6 +2437,8 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
     info->blockHit  = 0;
     info->blockSect = -1;
     info->nearDoor  = -1;
+    info->startDoor = -1;
+    info->numBand   = 0;
     info->breakSect = -1;
     info->fail      = NAVFAIL_NONE;
 
@@ -2349,6 +2492,12 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
         getzrange(&pos, sect, &cz, &ch, &fz, &fh, 163L, CLIPMASK0);
         bridge = (fh & 49152) == 49152 && (sprite[fh & (MAXSPRITES - 1)].cstat & 33) == 33;
     }
+
+    // A door at the start, for Nav_TryPair: a walk away from a door's face
+    // never comes nearer to it, and the sectors it goes on through may not
+    // have the door for a neighbour.
+    info->startDoor = Nav_NearDoorAt(sect, &pos, -1);
+    Nav_BandDoorsAt(sect, &pos, info);
 
     for (int32_t i = 1; i <= steps; i++)
     {
@@ -2447,23 +2596,8 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
 
         // Door sectors within a player's radius (not entered).
         if (info->nearDoor < 0)
-            for (int32_t w = sector[sect].wallptr, we = w + sector[sect].wallnum; w < we; w++)
-            {
-                int16_t const ns = wall[w].nextsector;
-                if (ns < 0 || ns == info->doorSect || !Nav_IsDoorSector(ns))
-                    continue;
-                auto const    w1 = &wall[w], w2 = &wall[w1->point2];
-                int64_t const wx = w2->x - w1->x, wy = w2->y - w1->y, px = pos.x - w1->x, py = pos.y - w1->y;
-                int64_t const len2 = wx * wx + wy * wy;
-                int64_t       t    = len2 ? ((px * wx + py * wy) << 10) / len2 : 0;
-                t                  = clamp<int64_t>(t, 0, 1024);
-                int64_t const dx = px - ((wx * t) >> 10), dy = py - ((wy * t) >> 10);
-                if (dx * dx + dy * dy < (int64_t)(PLAYER_WALLDIST + 16) * (PLAYER_WALLDIST + 16))
-                {
-                    info->nearDoor = ns;
-                    break;
-                }
-            }
+            info->nearDoor = Nav_NearDoorAt(sect, &pos, info->doorSect);
+        Nav_BandDoorsAt(sect, &pos, info);
         if (Nav_IsLiftLotag(lotag))
             info->liftSect = sect;
         // Over a hurting floor with only the edge of the box on the rim, too:
@@ -3228,6 +3362,16 @@ static void Nav_TryPair(int32_t ai, int32_t bi)
     // until the stuck check gave up).
     if (ab && !navLastStoop && (ab->type == NL_WALK || ab->type == NL_SWIM) && info.maxDrop < (16 << 8) && klabs(a->pos.z - b->pos.z) < (16 << 8)
         && ((a->flags ^ b->flags) & (NNF_WATER | NNF_UNDERWATER | NNF_CROUCH)) == 0
+        // Not a walk that brushed a door it does not need: away from a shut
+        // door's face is free, toward it clipmove stops a player's box at
+        // the door (164 units off, 232 off a diagonal one), so the way back
+        // can need the door (E2L8: the recess 87 before the locked door 88
+        // is 90 units deep, its nodes were sampled with the door open, and
+        // the walks out of it were copied back in; bots stood at the edge of
+        // the door's clip band, 170 units from their waypoint).
+        // (Only a walk with no door at all: one that has a door keeps the
+        // choice among doors in a row that the copy makes below, E3L2 40-42.)
+        && !(info.doorSect < 0 && (info.nearDoor >= 0 || info.startDoor >= 0 || info.numBand > 0))
         // Not back through a one-sided sprite the walk passed from behind.
         && !Nav_CrossesBars(b, a, b->pos.z - Nav_EyeOffset(b->sect, false), a->pos.z - Nav_EyeOffset(a->sect, false), PLAYER_STEP_HEIGHT))
     {
@@ -6406,6 +6550,56 @@ static bool Nav_LotagHasTrigger(int32_t lotag)
     return false;
 }
 
+// Before sampling: floors that give way for good. A touchplate holds its
+// sector's floor at its own height and lets it sink to the map's height when
+// pressed; one that fires once (hitag 1) leaves it there. An SE2 earthquake
+// holds its sector's floor flat until a MASTERSWITCH in the sector starts it,
+// then tilts it toward the map's slope, 16 a tick for 95 ticks, and deletes
+// itself. E2L8's corridor 538/539 is both: a level floor that becomes a ramp
+// down into the caves 540/541 once a player steps on it. The graph is built
+// with such floors where they end up. No lock: the plate's own sector is
+// walked into to set it off, and it sinks under the player.
+static void Nav_SettleQuakes(void)
+{
+    if (navNumQuakes)
+        return;
+    for (int16_t s = 0; s < numsectors; s++)
+    {
+        auto const sec    = &sector[s];
+        int32_t    fz     = sec->floorz;
+        int32_t    hei    = sec->floorheinum;
+        bool       master = false;
+        // A room with movers of its own is a door or a one-shot room: its
+        // heights are theirs (E3L5 35, E3L6 143: SE31, plate and switch in one).
+        bool const door = Nav_IsDoorSector(s);
+        for (int32_t i = headspritesect[s]; i >= 0; i = nextspritesect[i]) master |= sprite[i].picnum == MASTERSWITCH && Nav_LotagHasTrigger(sprite[i].lotag);
+        for (int32_t i = headspritesect[s]; i >= 0; i = nextspritesect[i])
+        {
+            auto const spr = &sprite[i];
+            if (spr->picnum == TOUCHPLATE && spr->statnum == STAT_STANDABLE && spr->hitag == 1 && sec->lotag != ST_1_ABOVE_WATER && sec->lotag != ST_2_UNDERWATER
+                && actor[i].t_data[2] > fz && !door)
+                fz = actor[i].t_data[2];
+            else if (master && spr->picnum == SECTOREFFECTOR && spr->statnum == STAT_EFFECTOR && spr->lotag == SE_2_EARTHQUAKE && (sec->floorstat & 2))
+            {
+                int32_t const goal = actor[i].t_data[5];
+                for (int32_t k = 0; k < 95 && hei != goal; k++) hei = (klabs(hei - goal) < 8) ? goal : hei + (ksgn(goal - hei) << 4);
+            }
+        }
+        if (fz == sec->floorz && hei == sec->floorheinum)
+            continue;
+        navQuakes                      = (NavQuake_t *)Xrealloc(navQuakes, (navNumQuakes + 1) * sizeof(NavQuake_t));
+        navQuakes[navNumQuakes].sect   = s;
+        navQuakes[navNumQuakes].heinum = sec->floorheinum;
+        navQuakes[navNumQuakes].floorz = (fz != sec->floorz) ? sec->floorz : INT32_MAX;
+        navNumQuakes++;
+        if (bot_debug)
+            OSD_Printf("nav: sect %d gives way: floor %d -> %d, slope %d -> %d\n", s, (int)sec->floorz, fz, (int)(int16_t)sec->floorheinum, hei);
+        Nav_CarrySprites(s, fz - sec->floorz);
+        sec->floorz      = fz;
+        sec->floorheinum = (int16_t)hei;
+    }
+}
+
 // Before sampling: rooms an SE31/SE32 moves once, for good. A MASTERSWITCH
 // starts its sector's movers and deletes itself (actors.cpp), so the room
 // stays where they take it: E2L2's room 138 drops 128 units when a player
@@ -6614,13 +6808,15 @@ static void Nav_WhyPair(int32_t ai, int32_t bi)
     Nav_HidePlayers();
     Nav_HideFans();
     Nav_TurnGatesOut();
+    Nav_SettleQuakes();
     Nav_OpenDoors();
     int32_t *savedLifts = Nav_SaveLifts();
     if (savedLifts)
         Nav_SetAllLifts(navWhyLevel ? 1 : 0);
     NavMoveInfo_t info;
     navVerbose = 1;
-    OSD_Printf(" stand: %d\n", Nav_TestMove(a, b, false, &info));
+    bool const stand = Nav_TestMove(a, b, false, &info);
+    OSD_Printf(" stand: %d (door %d, near door %d, drop %d)\n", stand, info.doorSect, info.nearDoor, info.maxDrop >> 8);
     OSD_Printf(" crouch: %d\n", Nav_TestMove(a, b, true, &info));
     OSD_Printf(" jump: %d ticks\n", Nav_TestJump(a, b));
     OSD_Printf(" walk sim: %d\n", Nav_TestWalkSim(a, b));
@@ -6796,6 +6992,7 @@ static void Nav_SplitReport(char const *fileName)
     Nav_HidePlayers();
     Nav_HideFans();
     Nav_TurnGatesOut();
+    Nav_SettleQuakes();
     Nav_OpenDoors();
     int32_t *savedLifts = Nav_SaveLifts();
     if (savedLifts)
@@ -6930,6 +7127,7 @@ void BotNav_WhyReason(int32_t sa, int32_t sb, char *out, int32_t outSize)
     Nav_HidePlayers();
     Nav_HideFans();
     Nav_TurnGatesOut();
+    Nav_SettleQuakes();
     Nav_OpenDoors();
     int32_t *savedLifts = Nav_SaveLifts();
     if (savedLifts)
@@ -7373,6 +7571,7 @@ void BotNav_BuildForMap(void)
     Nav_HidePlayers();
     Nav_HideFans();
     Nav_TurnGatesOut();
+    Nav_SettleQuakes();
     Nav_ListProps();
 
     // Ordinary sectors are sampled with doors as they really are (shut), so
@@ -7400,6 +7599,7 @@ void BotNav_BuildForMap(void)
     Nav_IndexGlass();
     Nav_IndexBars();
     Nav_OpenDoors();
+    Nav_IndexDoorFaces();
 
     for (int16_t s = 0; s < numsectors; s++)
         if (late[s] == 1)

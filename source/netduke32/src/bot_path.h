@@ -126,6 +126,9 @@ typedef struct
     int32_t liftWaitLast;   // ...and the last tick we were still at it.
     int32_t        swingWaitStart, swingWaitLast;  // The same for keeping clear of a turning swing door.
     int32_t        switchWaitLast;                 // The last tick we stood at a detour's switch (the stuck split only).
+    vec2_t         standStallPos;                  // On a switch detour: where the bot last stood, and since when
+    int32_t        standStallTick;                 // (held up short of the stand node, it presses from there).
+    int32_t        standStallSeen;                 // The last tick that looked.
 
     int32_t lastCallTick;  // Last tick MoveTo ran (combat skips it).
     uint32_t routeSeed;    // This life's route bias (BotPath_NewLife; 0: none).
