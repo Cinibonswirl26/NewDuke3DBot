@@ -2283,3 +2283,31 @@ Left for the next batch, found on the way: E4L8's teleporter booths (104 <-> 277
 
 Determinism: E1L1, E2L4, E4L2, E2L2, E3L3, E4L8.
 
+### Past an open door at a run (2026-12-26, thirteenth batch)
+
+E4L8's teleporter booths (104 <-> 277) each stand behind a ceiling door. A trace of one bot: it lands in 277, runs out through the open door 278 and is inside the door's sector for one tick, 51 units from the door's node (a waypoint before a door link counts as reached only within 48). Outside, its waypoint is still the door's node behind it: it turns back, overshoots into the booth and is teleported to 104. Four round trips in a row, twice in one match. The eleventh batch's skip left door links out.
+
+`Path_SkipAhead` now takes walk, swim and crouch links through a door that stands open as passable too (`Path_IsOpenDoorWalk`: not locked shut, the bot not inside the door's sector). The bot is past the door when the standing walk to a waypoint beyond crosses no door sector (`BotNav_CanWalkTo` gives the door its sweep enters) and the walk back to the node before the door's link crosses that door. From review: sliding panels, flat stretch walls and force fields are left out, since the walk sweep names only door sectors it enters; so is a swing door while it turns (the follower keeps clear of the swing); a skip through a lock that a detour opened clears the count of repeated detours, as arriving does; and the test runs only within 512 units of the door's node.
+
+All 41 maps, two seeds, against the twelfth batch:
+
+| | twelfth batch | thirteenth batch |
+|---|---|---|
+| stuck events / bot-min | 0.36 | 0.36 |
+| stuck s / bot-min | 3.37 | 3.47 |
+| dumb stuck s / bot-min | 0.72 | 0.76 |
+| door stuck events | 42 | 29 |
+| stuck events at E4L8's door 278 | 11 | 0 |
+| stranded s / bot-min | 0.35 | 0.31 |
+| rooms visited % | 83.3 | 82.7 |
+
+Six maps, four seeds (E4L8, E1L1, E2L8, E3L2, E1L2, E4L1): stuck events 0.36 -> 0.24 (E4L8 -0.47, E2L8 -0.31), door stuck events 20 -> 6, dumb 0.91 -> 0.89. The rise in dumb seconds over all maps is three spots that have nothing to do with doors and come and go with the seed: E2L4's item on the rim over the reactor pit (26 s; below), E1L2 155/185/84 (43 s; 44 in the eleventh batch's sweep, 13 in the twelfth's).
+
+Found on the way, for the next batch:
+
+- E4L1's armor closet 23: its swing door 24 is a block 68 units high with 32 units of room over it. A bot opens it, and the link in now crosses the open panel, so it jumps in over where the block stood; inside, the one link out (1418 -> 22677) is marked as blocked by the open panel (both nodes are 15 to 20 units inside the panel's clip band) and the bot is shut in until it dies (49 s in one match). The replica walks out along the panel.
+- E3L8 86: a "jump" from shallow water onto a rim node 80 units up that belongs to the water's own sector. The jump test takes a landing back in the water as arrival, because it skips the height check for a water take-off in the target's sector.
+- E4L8 318: door 138 has only electrified rail (HURTRAIL, sector 317) in front of it. A* plans the walk at its damage cost and the ledge guard's momentum check brakes it at the rail's edge every time.
+- E2L4: an item on the rim of ledge 238 over the reactor pit 253. The bot that takes it stands with its centre over the pit and the guard brakes every move off the rim.
+
+Determinism: E1L1, E2L4, E4L2, E4L8, E2L8, E3L2.

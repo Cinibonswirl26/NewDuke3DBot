@@ -376,8 +376,9 @@ bool BotNav_LiftAt(int16_t sect, int32_t level);
 // blockedByPlayer (optional): the walk failed only because a player stands in the way.
 // feetZ (optional): the floor the player stands on, if known.
 // crouched: set when only a crouched walk gets there.
+// doorSect: a door sector the walk enters or passes, else -1.
 bool BotNav_CanWalkTo(vec3_t const *eyePos, int16_t sect, int32_t to, int32_t *maxDrop, bool *blockedByPlayer = NULL, int32_t feetZ = INT32_MIN,
-                      bool *crouched = NULL);
+                      bool *crouched = NULL, int16_t *doorSect = NULL);
 
 // Random node in the main component (for roaming), using the caller's seed.
 int32_t BotNav_RandomNode(int32_t *seed);

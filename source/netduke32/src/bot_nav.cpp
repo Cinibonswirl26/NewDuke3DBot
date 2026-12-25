@@ -7485,11 +7485,13 @@ void BotNav_BuildForMap(void)
     }
 }
 
-bool BotNav_CanWalkTo(vec3_t const *eyePos, int16_t sect, int32_t to, int32_t *maxDrop, bool *blockedByPlayer, int32_t feetZ, bool *crouched)
+bool BotNav_CanWalkTo(vec3_t const *eyePos, int16_t sect, int32_t to, int32_t *maxDrop, bool *blockedByPlayer, int32_t feetZ, bool *crouched, int16_t *doorSect)
 {
     *maxDrop = 0;
     if (crouched)
         *crouched = false;
+    if (doorSect)
+        *doorSect = -1;
     if (blockedByPlayer)
         *blockedByPlayer = false;
     if (!g_nav.built || (unsigned)sect >= (unsigned)numsectors || (unsigned)to >= (unsigned)g_nav.numNodes)
@@ -7525,6 +7527,8 @@ bool BotNav_CanWalkTo(vec3_t const *eyePos, int16_t sect, int32_t to, int32_t *m
         int32_t const hit = info.blockHit;
         *blockedByPlayer  = !ok && (hit & 49152) == 49152 && sprite[hit & (MAXSPRITES - 1)].picnum == APLAYER;
     }
+    if (doorSect)
+        *doorSect = (int16_t)info.doorSect;
     return ok;
 }
 

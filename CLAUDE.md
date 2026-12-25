@@ -484,6 +484,11 @@ Things that will bite you:
   (no door or lift) when the bot stands on the ground at the height of a waypoint beyond them and a standing walk with no
   drop gets there; `SKIPPAST` log line. The walk test alone is not enough: at the foot of a ledge getzrange's box
   reports the ledge's floor.
+- The same skip takes a bot past a door that stands open (`Path_IsOpenDoorWalk`): out of E4L8's teleporter booth 277
+  a bot was inside door 278 for one tick, 51 units from the door's node, turned back for it outside, overshot into the
+  booth and was teleported again, up to four times. Past means: the walk to a waypoint beyond crosses no door, and the
+  walk back to the node before the door's link crosses that door. Not for sliding panels, flat stretch walls, force
+  fields or a swing door while it turns (the walk test does not see those as a sector on the way).
 - E4L4's booth counters (167, 32 units of room): the 155 -> 167 portal lets a player in only with the eye 20 units over
   the counter and 4 under its ceiling, a band of 8 units. A crouched eye (18) is too low, a standing one pressed under
   the ceiling too high at the moment clipmove runs; the build's "jump" 9431 -> 14882 passes with the eye on its way down.

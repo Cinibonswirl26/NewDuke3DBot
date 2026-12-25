@@ -2086,6 +2086,23 @@ static bool Path_IsPassable(BotWaypoint_t const *wp)
            || ((wp->linkType == NL_CROUCH || wp->linkType == NL_DROP || wp->linkType == NL_JUMP) && (wp->linkFlags & (NLF_DOOR | NLF_LIFT)) == 0);
 }
 
+static bool Path_DoorClosed(int16_t sect);
+
+// A walk through a door that stands open, the bot not inside the door's
+// sector: behind the bot when the walk to a waypoint beyond crosses no door
+// and the walk back to the node before it crosses this one. Only doors the
+// walk test sees as a sector on the way: not sliding panels, flat stretch
+// walls or force fields, and no swing door while it turns.
+static bool Path_IsOpenDoorWalk(DukePlayer_t const *p, BotWaypoint_t const *wp)
+{
+    if ((wp->linkType != NL_WALK && wp->linkType != NL_SWIM && wp->linkType != NL_CROUCH) || (wp->linkFlags & (NLF_DOOR | NLF_LIFT)) != NLF_DOOR)
+        return false;
+    int16_t const ds = wp->linkSect;
+    if ((unsigned)ds >= (unsigned)numsectors || ds == p->cursectnum || Path_DoorClosed(ds) || Path_SectorLockedShut(ds))
+        return false;
+    return BotNav_SlideSE(ds) < 0 && !BotNav_IsFlatStretch(ds) && BotNav_FieldWall(ds) < 0 && !BotNav_SwingMoving(ds);
+}
+
 // Skip ahead to the farthest waypoint we can walk to in a straight line.
 // Returns true if the current waypoint changed.
 // Past jumps, drops and crawls too, when they are behind us: from the ground,
@@ -2094,6 +2111,10 @@ static bool Path_IsPassable(BotWaypoint_t const *wp)
 // so a bot went through a crawl window 181 units deep (E3L5 60/61, between an
 // upper and a lower room) with the landing in it still its waypoint, turned
 // round on the far side and pushed at the ledge under it.
+// Past an open door likewise: through E4L8's door 278 (out of teleporter
+// booth 277) a bot was 51 units from the door's node on its one tick inside,
+// turned round in the room beyond to reach it, ran on into the booth and was
+// teleported away; it went to and fro four times in eight seconds.
 static bool Path_SkipAhead(int playerNum, BotPath_t *bp)
 {
     auto const    p    = g_player[playerNum].ps;
@@ -2101,12 +2122,19 @@ static bool Path_SkipAhead(int playerNum, BotPath_t *bp)
 
     for (int32_t j = last; j > bp->cur; j--)
     {
-        bool plain = Path_IsPlainWalk(&bp->wp[bp->cur]), pass = Path_IsPassable(&bp->wp[bp->cur]);
-        for (int32_t k = bp->cur + 1; k <= j && pass; k++)
+        bool    plain = true, pass = true;
+        int32_t door = -1;  // The first open-door walk of the chain.
+        for (int32_t k = bp->cur; k <= j && pass; k++)
         {
-            plain = plain && Path_IsPlainWalk(&bp->wp[k]);
-            pass  = Path_IsPassable(&bp->wp[k]);
+            bool const open = Path_IsOpenDoorWalk(p, &bp->wp[k]);
+            plain           = plain && Path_IsPlainWalk(&bp->wp[k]);
+            pass            = open || Path_IsPassable(&bp->wp[k]);
+            if (open && door < 0)
+                door = k;
         }
+        // A door is behind us only with a node before it to look back at.
+        if (door == 0)
+            continue;
         // The walk test alone will not do for those: at the foot of a ledge
         // getzrange's box reports the ledge's floor, and a bot 32 units under
         // a crawl node "walked" to it (E2L5 202). Standing at its height too:
@@ -2119,9 +2147,24 @@ static bool Path_SkipAhead(int playerNum, BotPath_t *bp)
 
         int32_t maxDrop;
         bool    crouched;
-        if (BotNav_CanWalkTo(&p->pos, p->cursectnum, bp->wp[j].node, &maxDrop, NULL, p->on_ground ? Path_FeetZ(p) : INT32_MIN, &crouched)
-            && maxDrop < PLAYER_STEP_HEIGHT && (plain || !crouched))
+        int16_t walkDoor;
+        if (BotNav_CanWalkTo(&p->pos, p->cursectnum, bp->wp[j].node, &maxDrop, NULL, p->on_ground ? Path_FeetZ(p) : INT32_MIN, &crouched, &walkDoor)
+            && maxDrop < PLAYER_STEP_HEIGHT && (plain || !crouched) && (door < 0 || walkDoor < 0))
         {
+            if (door > 0)
+            {
+                // Past the door: it lies between the bot and the node the
+                // door's link starts from.
+                int32_t backDrop;
+                int16_t backDoor;
+                if (!BotNav_CanWalkTo(&p->pos, p->cursectnum, bp->wp[door - 1].node, &backDrop, NULL, Path_FeetZ(p), NULL, &backDoor)
+                    || backDoor != bp->wp[door].linkSect)
+                    continue;
+                // Through a lock a detour opened: got through.
+                for (int32_t k = bp->cur; k <= j; k++)
+                    if ((bp->wp[k].linkFlags & NLF_LOCKED) && bp->wp[k].linkSect == bp->detourRepeatSect)
+                        bp->detourRepeats = 0;
+            }
             if (bot_debug && !plain)
                 OSD_Printf("SKIPPAST p%d wp %d (node %d type %d) -> %d (node %d type %d) of %d at %d %d sect %d feet %d\n", playerNum, bp->cur, bp->wp[bp->cur].node,
                            bp->wp[bp->cur].linkType, j, bp->wp[j].node, bp->wp[j].linkType, bp->len, p->pos.x, p->pos.y, p->cursectnum, Path_FeetZ(p));
@@ -3415,7 +3458,8 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
     // On a jump, drop or crawl, look every other tick: the far side of one is
     // a few ticks' run away.
     if (advanced || (gameTick & 7) == (playerNum & 7)
-        || (p->on_ground && ((gameTick ^ playerNum) & 1) == 0 && !Path_IsPlainWalk(&bp->wp[bp->cur]) && Path_IsPassable(&bp->wp[bp->cur])))
+        || (p->on_ground && ((gameTick ^ playerNum) & 1) == 0 && !Path_IsPlainWalk(&bp->wp[bp->cur])
+            && (Path_IsPassable(&bp->wp[bp->cur]) || (dist < 512 && Path_IsOpenDoorWalk(p, &bp->wp[bp->cur])))))
     {
         // A skip moves the waypoint (usually further away): the best distance
         // so far was measured to the old one, so the next distance is only a
