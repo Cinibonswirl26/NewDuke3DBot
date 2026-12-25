@@ -2985,14 +2985,29 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
         break;
     }
 
+    // Under water the height to an underwater waypoint counts as distance
+    // too: after a dive a bot sinks 200 to 480 units to the pool's floor node
+    // at 6 units a tick, on the spot (E1L4 74 and 525: the stuck check fired
+    // half way down, and its hop took the bot up again).
+    bool const underwater = p->cursectnum >= 0 && sector[p->cursectnum].lotag == ST_2_UNDERWATER;
+    auto const swimGap    = [&](void) -> int32_t
+    {
+        auto const n = &g_nav.nodes[bp->wp[bp->cur].node];
+        return (underwater && (n->flags & NNF_UNDERWATER)) ? klabs(p->pos.z - (n->pos.z - (24 << 8))) >> 8 : 0;
+    };
+
     // Advance through waypoints we have reached.
     for (;;)
     {
         bool const    precise = (bp->cur + 1 < bp->len) && !Path_IsPlainWalk(&bp->wp[bp->cur + 1]);
         int32_t const radius  = precise ? 48 : 112;
         auto const    n       = &g_nav.nodes[bp->wp[bp->cur].node];
+        // Over an underwater node with a swim next: on from this height, as
+        // a player swims down on the way instead of sinking first.
+        bool const swimOn = underwater && p->cursectnum == n->sect && (n->flags & NNF_UNDERWATER) && bp->cur + 1 < bp->len && bp->wp[bp->cur + 1].linkType == NL_SWIM
+                            && p->pos.z < n->pos.z;
 
-        if (!(dist < radius && Path_AtNodeHeight(p, n, 28 << 8)))
+        if (!(dist < radius && (swimOn || Path_AtNodeHeight(p, n, 28 << 8))))
             break;
 
         // A flight is over with ground under us at the ledge's height: level
@@ -3050,7 +3065,7 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
 
     if (advanced)
     {
-        bp->progressDist = dist;
+        bp->progressDist = dist + swimGap();
         bp->progressTick = gameTick;
         bp->progressSoft = 0;
     }
@@ -3069,7 +3084,7 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
     // where it never surfaced. Rising or sinking towards the warp line counts
     // as progress: surfacing from a pool floor takes longer than the stuck
     // timer allows.
-    int32_t steerNode = wp->node, warpGap = 0;
+    int32_t steerNode = wp->node, warpGap = swimGap();
     if (bp->cur > 0 && (wp->linkType == NL_DIVE || wp->linkType == NL_SURFACE || wp->linkType == NL_TELEPORT))
     {
         int32_t const from     = bp->wp[bp->cur - 1].node;
@@ -3081,6 +3096,7 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
             steerNode = from;
             target    = fn->pos;
             dist      = fromDist;
+            warpGap   = 0;
             // A warp that fires as we fall into its sector (E1L1's roof vent):
             // the start node is at the edge, so from there walk on into it.
             // The same when we are in the warp sector well above the start

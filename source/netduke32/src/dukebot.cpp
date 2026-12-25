@@ -954,7 +954,19 @@ void DukeBot_GetInput(int snum, input_t *syn)
     if (!bot->active || ud.limit_hit || ud.pause_on)
         return;
 
-    if (p->dead_flag)
+    // A freezer kill leaves a statue: no health, palette 1 and dead_flag
+    // unset (P_HandleDeath). It thaws with 1 health (GAME.CON's THAWTIME)
+    // unless someone shatters it; then the sprite is invisible and Use
+    // respawns, as after any death. Frozen, there is nothing to do: a plan
+    // only trips the stuck check and marks good links as failed.
+    bool const frozen = !p->dead_flag && pSpr->extra <= 0 && pSpr->pal == 1;
+    if (frozen && !(pSpr->cstat & CSTAT_SPRITE_INVISIBLE))
+    {
+        botPaths[snum].valid = 0;
+        return;
+    }
+
+    if (p->dead_flag || frozen)
     {
         if (bot->respawnTime++ == 0)
             DukeBot_NewRoute(snum);

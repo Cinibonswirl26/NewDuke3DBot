@@ -322,6 +322,15 @@ Things that will bite you:
   actors with 1 to 10 health) are hidden for the build like fans, since a node on a prop's top floats once it breaks,
   and a bot shoots one in its way (`FAN` log line). The game moves barrels and cans from STAT_ZOMBIEACTOR to
   STAT_STANDABLE once a player sees them, so both lists count. Nothing but aiming sets a bot's pitch, so a bot with nobody in sight levels it.
+- A freezer kill leaves a statue: sprite extra <= 0, palette 1 and `dead_flag` unset (`P_HandleDeath`). It thaws with
+  1 health (GAME.CON's THAWTIME) unless shattered; shattered, the sprite is invisible and Use respawns. `dead_flag`
+  alone is not "dead": a frozen bot holds still (`DukeBot_GetInput`), and the reports count a freeze as a death.
+- Under water the height to an underwater waypoint counts in the progress measure (`swimGap` in `BotPath_MoveTo`):
+  sinking to a pool's floor after a dive takes up to 80 ticks. Over an underwater node with a swim link next, the
+  follower goes on from any height above it.
+- A node in a hurting-floor sector that stands over the floor on no sprite is on the pit's rim (the player's box
+  rests on the floor beside it): it is marked NNF_HAZARD, since the ledge guard reads lava ahead and brakes, and a
+  planned walk into a hurting floor never gets past the guard's momentum check.
 - A jetpack link onto a ledge that is a door's own sector carries that door (E3L5 148, a ceiling
   door up a wall that a touchplate opens), and a flight counts as progress only while the bot
   moves: hovering under a door that shut is a stuck event like any other.

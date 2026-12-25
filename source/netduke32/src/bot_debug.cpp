@@ -914,7 +914,10 @@ static void BotDebug_UpdateMetrics(void)
         if (p == NULL)
             continue;
 
-        bool const dead = (p->dead_flag != 0);
+        // Frozen by the freezer counts as dead: no health, palette 1, and
+        // dead_flag stays unset until the respawn (or a thaw with 1 health,
+        // which then counts as a new life).
+        bool const dead = (p->dead_flag != 0) || (p->i >= 0 && sprite[p->i].extra <= 0 && sprite[p->i].pal == 1);
 
         if (dead)
         {

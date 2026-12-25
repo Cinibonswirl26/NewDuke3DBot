@@ -1801,3 +1801,40 @@ Seen on the way, not done yet:
 - A player killed by the freezer stands frozen with no health, palette 1 and `dead_flag` unset, and thaws with 1 health unless shattered. The bot code tests `dead_flag` only, so a frozen bot keeps planning and trips the stuck check (about 250 "path" seconds per two sweeps, and failure marks on links that were fine); once shattered it respawns only when its path code happens to press Use.
 - After a dive a bot sinks 200 to 480 units to the floor node at 6 units a tick; progress counts distance on the map only, so it trips the stuck check and hops upward (E1L4 74 and 525).
 - A node on the rim of a lava sector (the player's box rests on the floor beside it) is safe, but the ledge guard's narrow probe reads lava ahead and brakes (E3L10 86 -> 125).
+
+### Frozen bots, sinking after a dive, the rim of a lava pit (2026-12-25)
+
+- **A frozen bot holds still.** A kill by the freezer leaves a statue: the sprite has no health and palette 1, and `P_HandleDeath` leaves `dead_flag` unset. It thaws with 1 health (GAME.CON's THAWTIME) unless someone shatters it; shattered, the sprite is invisible and Use respawns the player. The bot code took `dead_flag` for "dead", so a frozen bot went on planning: it could not move, tripped the stuck check every second and a half, and each time charged a failure to a link that was fine. Most "pushing a wall" stuck events were these (304 → 134 in two sweeps). A shattered bot respawned only when its path code happened to press Use. Now a frozen bot sends no input and drops its path; shattered, it takes the same branch as a dead one (the respawn timer, then Use). The reports count a freeze as a death (it was counted as no death at all, so deaths rise by about 2.5 %), and a thaw as a new life.
+- **Sinking counts as getting on.** After a dive warp the bot is at the top of the water and its waypoint is the floor node under it, 200 to 480 units down at 6 units a tick. Progress was distance on the map only: the stuck check fired half way down and its hop took the bot up again (E1L4 74 and 525). Under water the height to an underwater waypoint is now part of the progress measure (`swimGap`), and over an underwater node with a swim link next the follower goes on from where it is, swimming down on the way as a player does. Stuck events on dive links: 22 → 2 on the eight test maps; swim links 34 → 17 on all maps.
+- **The rim of a lava pit.** A node whose centre is in a lava sector but which stands 20 or 25 units over the lava rests on the floor beside the pit by the edge of the player's box. It does not hurt, and A* took it as a corner to cut (E3L10: 86 to 79 over 125's rim). The ledge guard's narrow probe reads lava there and brakes a planned walk for good. Making the guard agree with the graph (a wide probe, the game's own 16-unit rule) was tried first: the stalls went (34 → 0 in 4 seeds) but lava deaths on the map rose from 18 to 27, since a step past such a node is in the lava. Instead the node is marked a hazard like the lava itself, so A* uses it only as a last resort: stalls 34 → 0, the map's stuck events 75 → 21, lava deaths 18 → 10.
+
+The eight maps where it matters most (E1L4, E3L10, E3L2, E2L2, E4L8, E4L4, E2L6, E4L2; 4 seeds, `mapab.sh`): stuck events 1.49 → 0.92 per bot-minute, "pushing a wall" 118 → 18, dive links 22 → 2.
+
+All 41 maps, 2 seeds, against a70b9ac:
+
+| metric | before | after |
+|---|---|---|
+| stuck events /bot-min | 1.03 | 0.81 |
+| stuck s /bot-min | 4.83 | 4.52 |
+| of which fight | 1.57 | 1.33 |
+| of which path | 1.89 | 1.83 |
+| dumb (noplan + noway + path) | 2.02 | 1.94 |
+| repaths /bot-min | 1.93 | 1.98 |
+| stranded s /bot-min | 1.78 | 1.74 |
+| stuck events: pushing a wall | 304 | 134 |
+| stuck events: jump links | 254 | 236 |
+| stuck events: swim links | 34 | 17 |
+| rooms visited % | 82.3 | 83.4 |
+| items picked | 15,564 | 15,490 |
+| goals failed | 242 | 244 |
+| deaths (freezes now counted) | 6,276 | 6,433 |
+| kills | 6,113 | 6,183 |
+| self dmg /bot-min | 8.48 | 7.60 |
+
+Node, link, component and reach counts are the same on every map (the hazard mark changes prices only). `determinism.sh` identical on E1L1, E2L4, E4L2, E1L4, E3L10 and E3L2; the determinism-reviewer found no hazards.
+
+Seen on the way, not done yet:
+- The combat code's `Combat_IsEnemy` wants health over 0, so a frozen enemy stops being one, although weapon choice has a case for it (`TGT_FROZEN`): how many freezes thaw without a frag is not measured yet.
+- E1L3 459 -> 434: the pool's rim is exactly a curb (8 units) over its floor, and the water hop asks for more than a curb. One bot spent 45 seconds at it in one match.
+- Of 491 stuck events on jump links in two sweeps, a quarter are bots on the ground more than 72 units under the jump's target (knocked off, or fallen short), pushing at the wall until the stuck check replans, and two fifths are bots in the air under a ledge, jumping at it.
+- E4L1 23: a bot under the grate counts itself shut in while vent cover 24 stands open, and jump links from the room's floor up to the grate's nodes are taken from under the grate.

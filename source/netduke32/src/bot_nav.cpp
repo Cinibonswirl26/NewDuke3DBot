@@ -1432,7 +1432,13 @@ static void Nav_TryAddNode(int32_t x, int32_t y, int16_t sect, uint16_t flags, i
         n->flags |= NNF_WATER;
     if (lotag == ST_2_UNDERWATER)
         n->flags |= NNF_UNDERWATER;
-    if (Nav_HazardAt(sect, pos.x, pos.y, floorZ))
+    // The rim of a lava pit too: a node in a hurting sector that stands over
+    // its floor, on no sprite, rests on the floor beside it by the edge of
+    // the player's box. It does not hurt, but the ledge guard reads lava
+    // ahead and brakes for good (E3L10 125's rim, 25 units over the lava, on
+    // the way from 86 to 79), and a step further is in the lava. Marked, A*
+    // goes there only as a last resort.
+    if (Nav_HazardAt(sect, pos.x, pos.y, floorZ) || (!onSprite && (floorHit & 49152) != 49152 && Nav_IsHazardFloor(sect)))
         n->flags |= NNF_HAZARD;
     if (Nav_IsDoorSector(sect))
         n->flags |= NNF_DOOR;
