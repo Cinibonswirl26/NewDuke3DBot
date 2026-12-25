@@ -438,7 +438,9 @@ static void Strand_Visit(int playerNum)
     int32_t    node = botPaths[playerNum].startNode;
     if ((unsigned)node >= (unsigned)strandNodes)
         node = BotNav_NearestNode(&p->pos, p->cursectnum, 512);
-    if (node < 0 || !BotNav_IsTrap(node))
+    // On a trap node, or shut in behind a lock that opens only from its other
+    // side and is shut.
+    if (node < 0 || (!BotNav_IsTrap(node) && !(BotNav_ShutBy(node) >= 0 && BotPath_SectorLockedShut(BotNav_ShutBy(node)))))
         return;
     auto const m = &botMetrics[playerNum];
     // How it got there (a spawn, a fall in a fight, a guard that let go).

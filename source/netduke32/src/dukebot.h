@@ -40,6 +40,7 @@ typedef struct
     int32_t roamUntil;  // gameTick until which we roam instead of hunting (target unreachable).
     int32_t patrolUntil;               // gameTick at which we pick a new patrol spot.
     int32_t confinedUntil;             // gameTick until which we patrol only what we can reach (shut in, DukeBot_ChoosePatrol).
+    uint8_t shutIn;                    // Behind a shut lock that opens only from its other side (set by the patrol choice): look again soon.
     int32_t phaseUntil, exploreUntil;  // Collect/explore phase switching.
     int32_t lastSeenTick[MAXPLAYERS];  // When we last saw each player (we only hunt players we have seen).
     int16_t lastSeenSect[MAXPLAYERS];

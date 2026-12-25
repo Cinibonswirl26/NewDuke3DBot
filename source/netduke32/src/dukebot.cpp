@@ -305,6 +305,7 @@ static void DukeBot_Init(int32_t playerNum)
     bot->goalPos     = g_player[playerNum].ps->pos;
     bot->patrolUntil   = 0;
     bot->confinedUntil = 0;
+    bot->shutIn        = 0;
     // Stagger the phases so bots don't all explore at once.
     bot->exploreUntil = 0;
     bot->phaseUntil   = gameTick + 10 * REALGAMETICSPERSEC + (playerNum * 4 * REALGAMETICSPERSEC) % BOT_COLLECT_TIME;
@@ -320,6 +321,12 @@ static void DukeBot_Init(int32_t playerNum)
     DukeBot_NewRoute(playerNum);
     BotCombat_Reset(playerNum);
 }
+
+// Per player: when and where they stood when a bot last set out to open a
+// lock that shut them in (DukeBot_ChoosePatrol). 0: never. The same on every
+// peer: written only in the bots' tick, reset at map load.
+static int32_t botFetchTick[MAXPLAYERS];
+static vec2_t  botFetchPos[MAXPLAYERS];
 
 void DukeBot_Activate(int32_t playerNum)
 {
@@ -338,6 +345,7 @@ void DukeBot_ResetAll()
 {
     BotPath_ResetAll();
     BotCombat_ResetAll();
+    Bmemset(botFetchTick, 0, sizeof(botFetchTick));
 
     for (int32_t ALL_PLAYERS(playerNum))
     {
@@ -484,7 +492,7 @@ static void DukeBot_ChooseItem(int snum)
         if (gameTick >= bot->patrolUntil)
         {
             bot->roamNode    = DukeBot_ChoosePatrol(snum);
-            bot->patrolUntil = gameTick + BOT_PATROL_TIME;
+            bot->patrolUntil = gameTick + (bot->shutIn ? 5 * REALGAMETICSPERSEC : BOT_PATROL_TIME);
         }
         if (bot->roamNode >= 0)
         {
@@ -584,6 +592,24 @@ static int32_t DukeBot_ChoosePatrol(int snum)
 
     int32_t const numSecret = (DukeBot_Exploring(bot) && trapRegion < 0) ? g_nav.numSecretNodes : 0;
 
+    // Shut in behind a lock that opens only from its other side: patrol what
+    // there is (the confined patrol below), looking again every few seconds,
+    // and once a bot outside is on its way to the lock's switch wait just
+    // inside the lock, to be there when it opens (E4L3's door 20 shuts again
+    // after four seconds).
+    bot->shutIn = 0;
+    if (trapRegion < 0)
+    {
+        int16_t const lock = BotNav_ShutBy(here);
+        int32_t const gate = BotNav_ShutGate(here);
+        if (lock >= 0 && gate >= 0 && BotPath_SectorLockedShut(lock))
+        {
+            bot->shutIn = 1;
+            if (BotPath_LockBeingOpened(lock))
+                return gate;
+        }
+    }
+
     // Shut in for now, though not in a trap: the last plan searched the graph
     // and found no way to its goal, and everything we can reach fits in one
     // cost field (E2L6 sector 324, a spawn behind two locked doors whose
@@ -618,6 +644,34 @@ static int32_t DukeBot_ChoosePatrol(int snum)
                        best >= 0 ? g_nav.nodes[best].sect : -1);
         return best;
     }
+
+    // Someone is shut in behind a lock that opens only from out here (E2L1: a
+    // spawn drops players into a pool behind force fields whose switches are
+    // in the base; E4L3: a ceiling door that shuts by itself, its touchplate
+    // outside): one bot sets out for the lock's switch at once
+    // (BotPath_OpenLock), then patrols as usual. It does not go in: the door
+    // may shut behind it.
+    if (trapRegion < 0 && BotNav_ShutBy(here) < 0)
+        for (int32_t ALL_PLAYERS(other))
+        {
+            auto const po = g_player[other].ps;
+            if (other == snum || po->dead_flag || sprite[po->i].extra <= 0)
+                continue;
+            // Not for someone who has not stirred since a bot last set out
+            // for them (away from the keyboard, or happy where they are).
+            if (botFetchTick[other] && klabs(sprite[po->i].x - botFetchPos[other].x) + klabs(sprite[po->i].y - botFetchPos[other].y) < 512)
+                continue;
+            int32_t const node = BotNav_NearestNode(&sprite[po->i].xyz, sprite[po->i].sectnum, 512);
+            int16_t const lock = BotNav_ShutBy(node);
+            if (lock >= 0 && BotPath_SectorLockedShut(lock) && BotPath_OpenLock(snum, lock))
+            {
+                botFetchTick[other] = max(gameTick, 1);
+                botFetchPos[other]  = sprite[po->i].xy;
+                if (bot_debug)
+                    OSD_Printf("FETCH p%d: player %d is shut in at node %d sect %d behind lock %d\n", snum, other, node, g_nav.nodes[node].sect, lock);
+                break;
+            }
+        }
 
     for (int32_t k = 0; k < 16 + numSecret; k++)
     {
@@ -1114,7 +1168,7 @@ void DukeBot_GetInput(int snum, input_t *syn)
             if (gameTick >= bot->patrolUntil)
             {
                 bot->roamNode    = DukeBot_ChoosePatrol(snum);
-                bot->patrolUntil = gameTick + BOT_PATROL_TIME;
+                bot->patrolUntil = gameTick + (bot->shutIn ? 5 * REALGAMETICSPERSEC : BOT_PATROL_TIME);
             }
             if (bot->roamNode >= 0)
             {

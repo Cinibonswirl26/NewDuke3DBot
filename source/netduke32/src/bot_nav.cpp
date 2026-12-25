@@ -68,6 +68,48 @@ bool BotNav_IsSEDoor(int16_t sect)
     return g_nav.sectSEDoor && (unsigned)sect < (unsigned)numsectors && g_nav.sectSEDoor[sect];
 }
 
+bool BotNav_IsFenceDoor(int16_t sect)
+{
+    return g_nav.sectSEDoor && (unsigned)sect < (unsigned)numsectors && g_nav.sectSEDoor[sect] == 2;
+}
+
+// Not where its fence is out of the way (movers stop within two steps of
+// their target).
+bool BotNav_FenceShut(int16_t sect)
+{
+    if (!BotNav_IsFenceDoor(sect))
+        return false;
+    int32_t tol = 0;
+    for (int32_t i = headspritesect[sect]; i >= 0; i = nextspritesect[i])
+        if (sprite[i].statnum == STAT_EFFECTOR && sprite[i].lotag == SE_31_FLOOR_RISE_FALL)
+            tol = max<int32_t>(tol, sprite[i].yvel * 2);
+    return klabs(sector[sect].floorz - g_nav.sectFenceZ[sect]) > tol;
+}
+
+// Any SE31/SE32 mover of the sector on its way.
+bool BotNav_MoversMoving(int16_t sect)
+{
+    if ((unsigned)sect >= (unsigned)numsectors)
+        return false;
+    for (int32_t i = headspritesect[sect]; i >= 0; i = nextspritesect[i])
+        if (sprite[i].statnum == STAT_EFFECTOR && (sprite[i].lotag == SE_31_FLOOR_RISE_FALL || sprite[i].lotag == SE_32_CEILING_RISE_FALL)
+            && actor[i].t_data[0] == 1)
+            return true;
+    return false;
+}
+
+// A switch on a riser: is its floor where the switch can be pressed?
+bool BotNav_RiserUp(NavSwitch_t const *sw)
+{
+    if (sw->riser < 0)
+        return true;
+    int32_t tol = 0;
+    for (int32_t i = headspritesect[sw->riser]; i >= 0; i = nextspritesect[i])
+        if (sprite[i].statnum == STAT_EFFECTOR && sprite[i].lotag == SE_31_FLOOR_RISE_FALL)
+            tol = max<int32_t>(tol, sprite[i].yvel * 2);
+    return klabs(sector[sw->riser].floorz - sw->riserZ) <= tol;
+}
+
 bool BotNav_SEDoorMoving(int16_t sect)
 {
     if (!BotNav_IsSEDoor(sect))
@@ -518,6 +560,7 @@ void BotNav_Free(void)
     DO_FREE_AND_NULL(navFields);
     navNumFields = 0;
     DO_FREE_AND_NULL(g_nav.sectSEDoor);
+    DO_FREE_AND_NULL(g_nav.sectFenceZ);
     DO_FREE_AND_NULL(g_nav.sectGate);
     DO_FREE_AND_NULL(g_nav.sectOneShot);
     DO_FREE_AND_NULL(g_nav.sectOneShotZ);
@@ -530,6 +573,8 @@ void BotNav_Free(void)
     DO_FREE_AND_NULL(g_nav.secretNodes);
     DO_FREE_AND_NULL(g_nav.secretNeedsJet);
     DO_FREE_AND_NULL(g_nav.nodeTrap);
+    DO_FREE_AND_NULL(g_nav.nodeShutBy);
+    DO_FREE_AND_NULL(g_nav.nodeShutGate);
     DO_FREE_AND_NULL(g_nav.nodeFoot);
     DO_FREE_AND_NULL(g_nav.linkLockFar);
     DO_FREE_AND_NULL(g_nav.linkSwing);
@@ -1043,6 +1088,20 @@ static void Nav_OpenDoors(void)
             continue;
         }
 
+        if (BotNav_IsFenceDoor(s))
+        {
+            // Open = its fence out of the way.
+            int32_t curF, curC, togF, togC;
+            Nav_MoverStates((int16_t)s, &curF, &curC, &togF, &togC);
+            if (curF != g_nav.sectFenceZ[s])
+            {
+                Nav_SaveSector(s);
+                Nav_CarrySprites(s, togF - sec->floorz);
+                sec->floorz = togF, sec->ceilingz = togC;
+            }
+            continue;
+        }
+
         // A swing door's panel is a raised block whatever its height says
         // (E1L6's double door south of sector 323).
         if (sec->floorz - sec->ceilingz >= NAV_HEADROOM_STAND + (8 << 8) && lotag != ST_23_SWINGING_DOOR)
@@ -1409,6 +1468,9 @@ static bool Nav_OverlapsNode(int16_t s, NavNode_t const *b)
 // sprites, listed once the players and fans are hidden for the build.
 static int16_t navPropSprite[MAXSPRITES];
 static int32_t navNumProps;
+// The fences of fence doors (blocking wall sprites on a floor that moves), listed with them.
+static int16_t navFenceSprite[MAXSPRITES];
+static int32_t navNumFences;
 
 static void Nav_ListProps(void)
 {
@@ -1421,6 +1483,57 @@ static void Nav_ListProps(void)
             continue;
         navPropSprite[navNumProps++] = (int16_t)i;
     }
+    navNumFences = 0;
+    for (int32_t i = 0; i < MAXSPRITES; i++)
+    {
+        auto const s = &sprite[i];
+        if (s->statnum != MAXSTATUS && (s->cstat & (CSTAT_SPRITE_BLOCK | CSTAT_SPRITE_ALIGNMENT_MASK)) == (CSTAT_SPRITE_BLOCK | CSTAT_SPRITE_ALIGNMENT_WALL)
+            && BotNav_IsFenceDoor(s->sectnum))
+            navFenceSprite[navNumFences++] = (int16_t)i;
+    }
+}
+
+// Would a player with the eye at eyeZ at (x, y) stand inside the clip band
+// of a fence door's fence while it is in the way? (Its own sector and those
+// beside it are sampled with it out of the way; this is for nodes further
+// off. Fences that never move are not looked at: see the design doc.)
+// clipmove holds a player
+// walldist * sin 45 (116) off its face and half that off its back, between
+// its ends, and like a prop's box the band stops only crossings: a node in
+// it walks out both ways, and a jump that "lands" on it from one side has a
+// walk on through the sprite (E2L2 232: a fence on a riser down the middle
+// of a strip 128 wide, every node of the strip within the band; bots pushed
+// at the fence for a way to the room behind it).
+static bool Nav_InsideFence(int32_t x, int32_t y, int32_t eyeZ, int32_t flordist)
+{
+    for (int32_t k = 0; k < navNumFences; k++)
+    {
+        auto const s = &sprite[navFenceSprite[k]];
+        if (klabs(x - s->x) > 2048 || klabs(y - s->y) > 2048)
+            continue;
+        // Its two ends, as clipmove's get_wallspr_points makes them.
+        int32_t xoff = picanm[s->picnum].xofs + s->xoffset;
+        if (s->cstat & CSTAT_SPRITE_XFLIP)
+            xoff = -xoff;
+        int32_t const dax = sintable[s->ang & 2047] * s->xrepeat, day = sintable[(s->ang + 1536) & 2047] * s->xrepeat;
+        int32_t const len = tilesiz[s->picnum].x, mid = (len >> 1) + xoff;
+        vec2_t const  p1 = { s->x - mulscale16(dax, mid), s->y - mulscale16(day, mid) };
+        vec2_t const  p2 = { p1.x + mulscale16(dax, len), p1.y + mulscale16(day, len) };
+        // Along it, and out from its face (the way it looks).
+        int32_t const nx = sintable[(s->ang + 512) & 2047], ny = sintable[s->ang & 2047];
+        int32_t const out   = mulscale14(x - s->x, nx) + mulscale14(y - s->y, ny);
+        int32_t const reach = mulscale14(sintable[768], PLAYER_WALLDIST);
+        if (out >= reach || out <= -(reach >> 1) || (out < 0 && (s->cstat & CSTAT_SPRITE_ONE_SIDED)))
+            continue;
+        if ((int64_t)(p2.x - p1.x) * (x - p1.x) + (int64_t)(p2.y - p1.y) * (y - p1.y) < 0
+            || (int64_t)(p1.x - p2.x) * (x - p2.x) + (int64_t)(p1.y - p2.y) * (y - p2.y) < 0)
+            continue;
+        int32_t       height;
+        int32_t const bottom = s->z + spriteheightofs(navFenceSprite[k], &height, 1);
+        if (eyeZ > bottom - height - flordist && eyeZ < bottom + (4 << 8))
+            return true;
+    }
+    return false;
 }
 
 // Would a player with the eye at eyeZ at (x, y) stand inside a prop's clip box?
@@ -1494,6 +1607,8 @@ static void Nav_TryAddNode(int32_t x, int32_t y, int16_t sect, uint16_t flags, i
 
     bool const crouch = headroom < NAV_HEADROOM_STAND && lotag != ST_2_UNDERWATER;
     if (Nav_InsideProp(pos.x, pos.y, floorZ - Nav_EyeOffset(sect, crouch), lotag == ST_1_ABOVE_WATER ? (4 << 8) : PLAYER_STEP_HEIGHT))
+        return;
+    if (Nav_InsideFence(pos.x, pos.y, floorZ - Nav_EyeOffset(sect, crouch), lotag == ST_1_ABOVE_WATER ? (4 << 8) : PLAYER_STEP_HEIGHT))
         return;
 
     // Dedupe against nodes already placed nearby on the same floor, in this
@@ -2530,6 +2645,24 @@ static bool Nav_WarpFallOk(int32_t preDrop, int32_t arriveFeetZ, int32_t to, int
     return *damage < BOTSIM_DEATH_DAMAGE;
 }
 
+// The room-over-room warp (an SE7 off the floor) that an eye falling from
+// eyeTop to eyeBottom in this sector comes to first, or -1. A sector can hold
+// two: one that falls from above come out of, near its ceiling, and one
+// further down that takes them on (E2L1 169 and 9).
+static int32_t Nav_RorCrossed(int16_t sect, int32_t eyeTop, int32_t eyeBottom)
+{
+    int32_t best = -1;
+    for (int32_t i = headspritesect[sect]; i >= 0; i = nextspritesect[i])
+    {
+        if (sprite[i].statnum != STAT_TRANSPORT || actor[i].t_data[4] || sprite[i].owner == i || (unsigned)sprite[i].owner >= MAXSPRITES)
+            continue;
+        if (sprite[i].z + 6144 > eyeTop && sprite[i].z - 6144 < eyeBottom
+            && (best < 0 || sprite[i].z < sprite[best].z || (sprite[i].z == sprite[best].z && i < best)))
+            best = i;
+    }
+    return best;
+}
+
 static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
 {
     navCurFrom   = ai;
@@ -2581,25 +2714,50 @@ static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
         int32_t type   = ((a->flags & b->flags) & NNF_UNDERWATER) ? NL_SWIM : NL_WALK;
         int32_t cost   = baseCost + hazardCost + doorCost;
         int32_t damage = 0;
+        // The SE7 a fall into B's sector passes, if any.
+        int32_t const rorSE = (info.maxDrop > NAV_DROP_MIN && navSectRorSE) ? Nav_RorCrossed(b->sect, a->pos.z - NAV_EYE_STAND, b->pos.z - NAV_EYE_STAND) : -1;
 
         if (type == NL_SWIM)
             cost = cost * 3 / 2;
-        else if (info.maxDrop > NAV_DROP_MIN && navSectRorSE && navSectRorSE[b->sect] >= 0 && sprite[navSectRorSE[b->sect]].z + 6144 > a->pos.z - NAV_EYE_STAND
-                 && sprite[navSectRorSE[b->sect]].z - 6144 < b->pos.z - NAV_EYE_STAND)
+        else if (rorSE >= 0)
         {
             // Falling into this sector passes an SE7: we get warped mid-fall.
             // (A fall that stays under the effector, or over it, is a drop
             // like any other: E1L5 326, a platform 108 units over the floor
             // of 328, whose effector is 370 units up where falls arrive.)
-            int32_t const se = navSectRorSE[b->sect], other = sprite[se].owner;
-            int32_t const eyeTop = a->pos.z - NAV_EYE_STAND;
-
+            int32_t const se = rorSE, eyeTop = a->pos.z - NAV_EYE_STAND;
+            int32_t       other = sprite[se].owner;
+            int32_t       offX = sprite[other].x - sprite[se].x, offY = sprite[other].y - sprite[se].y;
+            // The warp fires when the eye gets within 6144 of the effector.
+            int32_t preDrop = (sprite[se].z - 6144) - eyeTop;
+            // The fall can go on through the sector it comes out in, into a
+            // further warp (E2L1: off the end of the start corridor into the
+            // pit 169, out of 9's ceiling, through 9 into the pool 20: one
+            // fall through three sectors that ends in water).
+            for (int32_t hop = 0; hop < 4; hop++)
             {
-                int32_t const to = Nav_NearestInSector(b->pos.x + sprite[other].x - sprite[se].x, b->pos.y + sprite[other].y - sprite[se].y, sprite[other].z + 6144,
-                                                       sprite[other].sectnum, 512);
+                int16_t const arriveSect = sprite[other].sectnum;
+                int32_t const arriveEye  = sprite[other].z + 6144;
+                // Only a warp wholly below where the fall comes out: the
+                // player has to fall into it. (Warps that come out side by
+                // side at nearly one height are not each other's way on:
+                // E3L10 31, three of them 1 unit apart.)
+                int32_t const nextSE = Nav_RorCrossed(arriveSect, arriveEye + 12288, sector[arriveSect].floorz - NAV_EYE_STAND);
+                if (nextSE < 0)
+                    break;
+                preDrop += (sprite[nextSE].z - 6144) - arriveEye;
+                other = sprite[nextSE].owner;
+                offX += sprite[other].x - sprite[nextSE].x, offY += sprite[other].y - sprite[nextSE].y;
+            }
+
+            // (A teleport link's sector is the warp's, so it cannot name a
+            // door as well. Through a force field into a warp is no link:
+            // E2L1's shaft from its sides, 291 and 167/168. Other doors and
+            // breakables on the way are dropped from the link, as before.)
+            if (info.doorSect < 0 || BotNav_FieldWall(info.doorSect) < 0)
+            {
+                int32_t const to = Nav_NearestInSector(b->pos.x + offX, b->pos.y + offY, sprite[other].z + 6144, sprite[other].sectnum, 512);
                 int32_t       warpDamage, warpTicks;
-                // The warp fires when the eye gets within 6144 of the effector.
-                int32_t const preDrop = (sprite[se].z - 6144) - eyeTop;
                 if (to >= 0 && !(g_nav.nodes[to].flags & NNF_DEADLY) && Nav_WarpFallOk(preDrop, sprite[other].z + 6144 + NAV_EYE_STAND, to, &warpDamage, &warpTicks))
                 {
                     *outInfo = info;
@@ -2755,6 +2913,32 @@ static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
             if (jumpNear >= 0 && jumpNear != info.doorSect && Nav_DoorRank(jumpNear, a) > Nav_DoorRank(info.doorSect, a) && Nav_JumpNeedsDoor(a, b, jumpNear))
                 info.doorSect = jumpNear;
             info.breakSect = BotNav_IsBreakable(b->sect) ? b->sect : BotNav_IsBreakable(a->sect) ? a->sect : walkInfo.breakSect;
+            // Force fields, as for a walk: near one, jump again with it on;
+            // if that fails, the link needs it off (E2L1: the jump out of
+            // the pool 20 went through the field on walls 154/155, and a bot
+            // in the pool pushed at the field).
+            if (navFieldsOpen && Nav_DoorRank(info.doorSect, a) < 3 && info.breakSect < 0)
+            {
+                int32_t const pad = 256;
+                int32_t const x0 = min(a->pos.x, b->pos.x) - pad, x1 = max(a->pos.x, b->pos.x) + pad;
+                int32_t const y0 = min(a->pos.y, b->pos.y) - pad, y1 = max(a->pos.y, b->pos.y) + pad;
+                for (int32_t f = 0, weak = info.doorSect; f < navNumFields && info.doorSect == weak; f++)
+                {
+                    auto const    fd = &navFields[f];
+                    auto const    w1 = &wall[fd->wall], w2 = &wall[w1->point2];
+                    int32_t const wx0 = min(w1->x, w2->x), wx1 = max(w1->x, w2->x), wy0 = min(w1->y, w2->y), wy1 = max(w1->y, w2->y);
+                    if (wx1 < x0 || wx0 > x1 || wy1 < y0 || wy0 > y1 || Nav_DoorRank(fd->sect, a) <= Nav_DoorRank(weak, a))
+                        continue;
+                    int32_t const nw     = w1->nextwall;
+                    wall[fd->wall].cstat = fd->cstat, wall[nw].cstat = fd->cstatNext;
+                    int32_t    shutDamage;
+                    int16_t    shutDoor, shutNear;
+                    bool const shutOk    = Nav_TestJump(a, b, &shutDamage, &shutDoor, &shutNear) > 0;
+                    wall[fd->wall].cstat = wall[nw].cstat = 0;
+                    if (!shutOk)
+                        info.doorSect = fd->sect;
+                }
+            }
             info.liftSect = -1;
             info.hazard   = 0;
             *outInfo      = info;
@@ -3407,7 +3591,12 @@ static void Nav_JoinComponents(void)
                 int32_t targets[16], nt = 0;
                 if (g_nav.sectNumNodes[m])
                     targets[nt++] = m;
-                else
+                // Also across a sector with hardly a node in it: a ledge too
+                // narrow to stand on but at its tip (E2L1's start corridor
+                // 18/19 ends at a warp pit, 169, behind the slivers 166 and
+                // 170 with one node each, 500 units along the pit's rim; the
+                // way out is to step off the corridor's end).
+                if (g_nav.sectNumNodes[m] <= 2)
                     for (int32_t v = sector[m].wallptr, ve = v + sector[m].wallnum; v < ve && nt < 16; v++)
                         if (wall[v].nextsector >= 0 && wall[v].nextsector != s && g_nav.sectNumNodes[wall[v].nextsector])
                             targets[nt++] = wall[v].nextsector;
@@ -4218,6 +4407,66 @@ static int32_t Nav_SwitchStandFar(NavSwitch_t const *sw, int16_t sect, bool *sho
 // stand node, and a bot that teleported in stayed shut in).
 static uint8_t *navLinkedTo;
 
+// The lotag of the activator that moves sect's floor between two heights
+// (an SE31 with an ACTIVATOR), other than OWN; 0: none.
+static int32_t Nav_RiserLotag(int16_t sect, int32_t own)
+{
+    bool    floor = false;
+    int32_t lotag = 0;
+    for (int32_t i = headspritesect[sect]; i >= 0; i = nextspritesect[i])
+    {
+        floor |= sprite[i].statnum == STAT_EFFECTOR && sprite[i].lotag == SE_31_FLOOR_RISE_FALL;
+        if (sprite[i].picnum == ACTIVATOR && sprite[i].lotag != 0 && sprite[i].lotag != own && !lotag)
+            lotag = sprite[i].lotag;
+    }
+    int32_t curF, curC, togF, togC;
+    return (floor && lotag && Nav_MoverStates(sect, &curF, &curC, &togF, &togC) && togF != curF) ? lotag : 0;
+}
+
+// Every sector whose SE31/SE32 movers an activator with LOTAG runs, put in
+// its other state (on) with what stands on its floor (HandleSE31 carries
+// every sprite at rest but effectors and shots), or back as it was.
+typedef struct
+{
+    int16_t sect;
+    int32_t floorz, ceilingz;
+} NavToggled_t;
+static NavToggled_t navToggled[32];
+static int32_t      navNumToggled;
+
+static void Nav_CarryAll(int16_t sect, int32_t dz)
+{
+    for (int32_t i = headspritesect[sect]; i >= 0; i = nextspritesect[i])
+        if (sprite[i].zvel == 0 && sprite[i].statnum != STAT_EFFECTOR && sprite[i].statnum != STAT_PROJECTILE && sprite[i].statnum != STAT_PLAYER)
+            sprite[i].z += dz;
+}
+
+static void Nav_ToggleMovers(int32_t lotag, bool on)
+{
+    if (!on)
+    {
+        while (navNumToggled > 0)
+        {
+            auto const t = &navToggled[--navNumToggled];
+            Nav_CarryAll(t->sect, t->floorz - sector[t->sect].floorz);
+            sector[t->sect].floorz = t->floorz, sector[t->sect].ceilingz = t->ceilingz;
+        }
+        return;
+    }
+    navNumToggled = 0;
+    for (int16_t s = 0; s < numsectors && navNumToggled < (int32_t)ARRAY_SIZE(navToggled); s++)
+    {
+        bool run = false;
+        for (int32_t i = headspritesect[s]; i >= 0; i = nextspritesect[i]) run |= sprite[i].picnum == ACTIVATOR && sprite[i].lotag == lotag;
+        int32_t curF, curC, togF, togC;
+        if (!run || !Nav_MoverStates(s, &curF, &curC, &togF, &togC))
+            continue;
+        navToggled[navNumToggled++] = { s, sector[s].floorz, sector[s].ceilingz };
+        Nav_CarryAll(s, togF - curF);
+        sector[s].floorz = togF, sector[s].ceilingz = togC;
+    }
+}
+
 static void Nav_AddSwitch(int16_t wallNum, int16_t spriteNum)
 {
     NavSwitch_t sw;
@@ -4225,6 +4474,7 @@ static void Nav_AddSwitch(int16_t wallNum, int16_t spriteNum)
     sw.wallNum   = wallNum;
     sw.spriteNum = spriteNum;
     sw.standNode = -1;
+    sw.riser     = -1;
 
     int     picnum, pal;
     int16_t sect;
@@ -4268,90 +4518,124 @@ static void Nav_AddSwitch(int16_t wallNum, int16_t spriteNum)
     int const mapped = tileGetMapping(picnum);
     sw.dial          = mapped >= MULTISWITCH__ && mapped <= MULTISWITCH__ + 3;
 
-    // Never stand inside a door: it may be the very door this switch opens.
-    vec3_t standPos = { standXY.x, standXY.y, getflorzofslope(sect, standXY.x, standXY.y) };
-    sw.standNode    = BotNav_NearestNodeEx(&standPos, sect, 384, false, sw.touch ? 0 : NNF_DOOR);
-    if (wallNum >= 0 && sw.standNode >= 0 && navLinkedTo && !navLinkedTo[sw.standNode])
+    // A switch on a riser (pass 1): with no place to press it from as the
+    // map stands, look again with the floor it stands on at its other height
+    // and everything else its activator runs moved too (E2L1: four tech
+    // switches at the bottom of a slot in a control room's wall, on a floor
+    // that a light switch elsewhere raises 64 units as it opens the panel in
+    // front of them).
+    vec3_t  standPos = { 0, 0, 0 };
+    int32_t noReach  = -1;  // The nearest node, when Use reaches the switch from none of the nodes near it.
+    int32_t noReach0 = -1, riserLotag = 0;
+    for (int pass = 0; pass < 2; pass++)
     {
-        int32_t       near16[16];
-        int32_t const count = BotNav_NearestNodesEx(&standPos, sect, 384, false, NNF_DOOR, near16, 16);
-        for (int32_t i = 0; i < count; i++)
-            if (navLinkedTo[near16[i]])
-            {
-                sw.standNode = near16[i];
+        if (pass == 1)
+        {
+            riserLotag = (spriteNum >= 0 && !sw.touch) ? Nav_RiserLotag(sect, sw.lotag) : 0;
+            if (!riserLotag)
                 break;
-            }
-    }
-    int32_t noReach = -1;  // The nearest node, when Use reaches the switch from none of the nodes near it.
-    if (spriteNum >= 0 && !sw.touch)
-    {
-        // A sprite switch: Use finds it only within its height
-        // (Path_SwitchUseReach), so stand on a floor from which it does,
-        // upright if one will do. Its sector's floor may be raised for now
-        // (E4L11's switch 514, in a crater a pipebomb blows open: the
-        // nearest node by height was on the crater's rim, 52 units over it).
-        int32_t       near16[16];
-        int32_t const count = BotNav_NearestNodesEx(&standPos, sect, 384, false, NNF_DOOR, near16, 16);
-        int32_t       best = -1, bestReach = 0;
-        // First among the nodes a bot can get to; then any.
-        for (int pass = 0; pass < 2 && best < 0; pass++)
-            for (int32_t i = 0; i < count && bestReach != 1; i++)
-            {
-                if (pass == 0 && navLinkedTo && !navLinkedTo[near16[i]])
-                    continue;
-                int32_t const reach = Nav_SpriteUseReach(spriteNum, g_nav.nodes[near16[i]].pos.z);
-                if (reach && (!bestReach || reach < bestReach))
-                    best = near16[i], bestReach = reach;
-            }
-        // None: look further off, as for a switch in a niche (E3L2's dip
-        // switches 187, 188 and 293 are on the face of a platform 24 units
-        // high, and the 16 nodes nearest them stand on top of it).
-        // Under water a swimmer goes to the switch's height: the nearest
-        // of them from which a level Use at that height finds it (E1L4's
-        // hatch switches 936 and 937, 40 and 72 units up the submarine's
-        // wall; a shot from the floor would need a pitch no player has).
-        if (best < 0)
+            Nav_ToggleMovers(riserLotag, true);
+            noReach0 = noReach, noReach = -1;
+            sw.pos   = sprite[spriteNum].xyz;
+            sw.shoot = sw.swim = 0;
+        }
+        // Never stand inside a door: it may be the very door this switch opens.
+        standPos     = { standXY.x, standXY.y, getflorzofslope(sect, standXY.x, standXY.y) };
+        sw.standNode = BotNav_NearestNodeEx(&standPos, sect, 384, false, sw.touch ? 0 : NNF_DOOR);
+        if (wallNum >= 0 && sw.standNode >= 0 && navLinkedTo && !navLinkedTo[sw.standNode])
         {
-            int32_t       height = 0;
-            int32_t const bottom = sprite[spriteNum].z + spriteheightofs(spriteNum, &height, 1), midZ = bottom - (height >> 1);
-            for (int32_t i = 0; i < count && best < 0; i++)
+            int32_t       near16[16];
+            int32_t const count = BotNav_NearestNodesEx(&standPos, sect, 384, false, NNF_DOOR, near16, 16);
+            for (int32_t i = 0; i < count; i++)
+                if (navLinkedTo[near16[i]])
+                {
+                    sw.standNode = near16[i];
+                    break;
+                }
+        }
+        if (spriteNum >= 0 && !sw.touch)
+        {
+            // A sprite switch: Use finds it only within its height
+            // (Path_SwitchUseReach), so stand on a floor from which it does,
+            // upright if one will do. Its sector's floor may be raised for now
+            // (E4L11's switch 514, in a crater a pipebomb blows open: the
+            // nearest node by height was on the crater's rim, 52 units over it).
+            int32_t       near16[16];
+            int32_t const count = BotNav_NearestNodesEx(&standPos, sect, 384, false, NNF_DOOR, near16, 16);
+            int32_t       best = -1, bestReach = 0;
+            // First among the nodes a bot can get to; then any.
+            for (int pass = 0; pass < 2 && best < 0; pass++)
+                for (int32_t i = 0; i < count && bestReach != 1; i++)
+                {
+                    if (pass == 0 && navLinkedTo && !navLinkedTo[near16[i]])
+                        continue;
+                    int32_t const reach = Nav_SpriteUseReach(spriteNum, g_nav.nodes[near16[i]].pos.z);
+                    if (reach && (!bestReach || reach < bestReach))
+                        best = near16[i], bestReach = reach;
+                }
+            // None: look further off, as for a switch in a niche (E3L2's dip
+            // switches 187, 188 and 293 are on the face of a platform 24 units
+            // high, and the 16 nodes nearest them stand on top of it).
+            // Under water a swimmer goes to the switch's height: the nearest
+            // of them from which a level Use at that height finds it (E1L4's
+            // hatch switches 936 and 937, 40 and 72 units up the submarine's
+            // wall; a shot from the floor would need a pitch no player has).
+            if (best < 0)
             {
-                auto const nn = &g_nav.nodes[near16[i]];
-                if ((nn->flags & NNF_UNDERWATER) && midZ >= nn->ceilz + (8 << 8) && midZ <= nn->pos.z - (4 << 8)
-                    && Nav_UseFinds(&sw, nn->pos.x, nn->pos.y, midZ, nn->sect, getangle(sw.pos.x - nn->pos.x, sw.pos.y - nn->pos.y)))
-                    best = near16[i], sw.swim = 1;
+                int32_t       height = 0;
+                int32_t const bottom = sprite[spriteNum].z + spriteheightofs(spriteNum, &height, 1), midZ = bottom - (height >> 1);
+                for (int32_t i = 0; i < count && best < 0; i++)
+                {
+                    auto const nn = &g_nav.nodes[near16[i]];
+                    if ((nn->flags & NNF_UNDERWATER) && midZ >= nn->ceilz + (8 << 8) && midZ <= nn->pos.z - (4 << 8)
+                        && Nav_UseFinds(&sw, nn->pos.x, nn->pos.y, midZ, nn->sect, getangle(sw.pos.x - nn->pos.x, sw.pos.y - nn->pos.y)))
+                        best = near16[i], sw.swim = 1;
+                }
+            }
+            if (best >= 0)
+                sw.standNode = best;
+            else if (count > 0)
+                noReach = sw.standNode, sw.standNode = -1;
+        }
+        if (sw.standNode < 0 && !sw.touch)
+        {
+            // Switch in a niche too small to stand in: Use reaches 1280 units,
+            // so any node in sight a bit further away will do, if Use's probe
+            // finds the switch from there and nothing in front of it.
+            // A switch that a bullet flips is shot from there: bullets pass the
+            // hidden tagged sprites (activators) that can stand in Use's way.
+            int32_t const n = BotNav_NearestNodeEx(&standPos, sect, 768, false, NNF_DOOR);
+            if (n >= 0)
+            {
+                auto const nn = &g_nav.nodes[n];
+                if (Nav_ShootableSwitch(&sw) && Nav_ShotHits(&sw, nn->pos.x, nn->pos.y, nn->pos.z - NAV_EYE_STAND, nn->sect))
+                    sw.standNode = n, sw.shoot = 1;
+                else if (cansee(nn->pos.x, nn->pos.y, nn->pos.z - NAV_EYE_STAND, nn->sect, sw.pos.x, sw.pos.y, sw.pos.z - (4 << 8), sect)
+                         && Nav_UseFindsAround(&sw, nn, NAV_EYE_STAND))
+                    sw.standNode = n;
             }
         }
-        if (best >= 0)
-            sw.standNode = best;
-        else if (count > 0)
-            noReach = sw.standNode, sw.standNode = -1;
-    }
-    if (sw.standNode < 0 && !sw.touch)
-    {
-        // Switch in a niche too small to stand in: Use reaches 1280 units,
-        // so any node in sight a bit further away will do, if Use's probe
-        // finds the switch from there and nothing in front of it.
-        // A switch that a bullet flips is shot from there: bullets pass the
-        // hidden tagged sprites (activators) that can stand in Use's way.
-        int32_t const n = BotNav_NearestNodeEx(&standPos, sect, 768, false, NNF_DOOR);
-        if (n >= 0)
+        if (sw.standNode < 0 && !sw.touch)
         {
-            auto const nn = &g_nav.nodes[n];
-            if (Nav_ShootableSwitch(&sw) && Nav_ShotHits(&sw, nn->pos.x, nn->pos.y, nn->pos.z - NAV_EYE_STAND, nn->sect))
-                sw.standNode = n, sw.shoot = 1;
-            else if (cansee(nn->pos.x, nn->pos.y, nn->pos.z - NAV_EYE_STAND, nn->sect, sw.pos.x, sw.pos.y, sw.pos.z - (4 << 8), sect)
-                     && Nav_UseFindsAround(&sw, nn, NAV_EYE_STAND))
-                sw.standNode = n;
+            bool shoot   = false;
+            sw.standNode = Nav_SwitchStandFar(&sw, sect, &shoot);
+            sw.shoot     = shoot;
+            if (shoot && bot_debug)
+                OSD_Printf("nav: switch sprite %d (lotag %d) in sect %d: Use cannot reach it, shoot it from node %d\n", spriteNum, sw.lotag, sect, sw.standNode);
         }
+        if (sw.standNode >= 0)
+            break;
     }
-    if (sw.standNode < 0 && !sw.touch)
+    if (riserLotag)
     {
-        bool shoot   = false;
-        sw.standNode = Nav_SwitchStandFar(&sw, sect, &shoot);
-        sw.shoot     = shoot;
-        if (shoot && bot_debug)
-            OSD_Printf("nav: switch sprite %d (lotag %d) in sect %d: Use cannot reach it, shoot it from node %d\n", spriteNum, sw.lotag, sect, sw.standNode);
+        if (sw.standNode >= 0)
+            sw.riser = sect, sw.riserLotag = (int16_t)riserLotag, sw.riserZ = sector[sect].floorz;
+        Nav_ToggleMovers(riserLotag, false);
+        if (sw.standNode < 0)
+            sw.pos = sprite[spriteNum].xyz, noReach = noReach0;
+        else if (bot_debug)
+            OSD_Printf("nav: switch sprite %d (lotag %d) in sect %d is on a riser that lotag %d moves: pressed from node %d once its floor is at %d\n", spriteNum,
+                       sw.lotag, sect, riserLotag, sw.standNode, sw.riserZ);
     }
     // Still none: the nearest node after all (a switch buried for now under a
     // raised floor, E4L11's 514, comes into reach when the floor is blown open).
@@ -4676,7 +4960,10 @@ static void Nav_IndexLockReach(void)
         int16_t const as = g_nav.nodes[a].sect;
         if (BotNav_IsOneShot(as) && BotNav_IsOneShot(l->sect) && BotNav_RemoteLotag(as) == BotNav_RemoteLotag(l->sect))
             return true;
-        return as == l->sect || (okPrev[li >> 3] & (1 << (li & 7)));
+        // (A force field's sector is the room on one side of it, not a door
+        // to stand in: E2L1's pool 20, shut in by fields whose switches are
+        // all outside.)
+        return (as == l->sect && BotNav_FieldWall(l->sect) < 0) || (okPrev[li >> 3] & (1 << (li & 7)));
     };
 
     for (int32_t round = 0; round < 4; round++)
@@ -4726,8 +5013,8 @@ static void Nav_IndexLockReach(void)
                     // the touchplate's took the door as passable on the way to
                     // switch 3 itself.
                     auto const l = &g_nav.links[via[k]];
-                    if ((l->flags & NLF_LOCKED) && (unsigned)l->sect < (unsigned)numsectors && shutNow[l->sect] && g_nav.nodes[u].sect != l->sect
-                        && opens(i, l->sect))
+                    if ((l->flags & NLF_LOCKED) && (unsigned)l->sect < (unsigned)numsectors && shutNow[l->sect]
+                        && (g_nav.nodes[u].sect != l->sect || BotNav_FieldWall(l->sect) >= 0) && opens(i, l->sect))
                         continue;
                     reach[u] = 1, queue[tail++] = u;
                 }
@@ -4760,7 +5047,7 @@ static void Nav_IndexLockReach(void)
         for (int32_t l = nd->firstLink, le = l + nd->numLinks; l < le; l++)
         {
             auto const link = &g_nav.links[l];
-            if (!(link->flags & NLF_LOCKED) || BotNav_UnlockSwitch(link->sect) < 0 || nd->sect == link->sect)
+            if (!(link->flags & NLF_LOCKED) || BotNav_UnlockSwitch(link->sect) < 0 || (nd->sect == link->sect && BotNav_FieldWall(link->sect) < 0))
                 continue;
             locked++;
             if (!(okLink[l >> 3] & (1 << (l & 7))))
@@ -5343,13 +5630,20 @@ static void Nav_ComputeTraps(void)
     int32_t const maxEdges = g_nav.numLinks + numExtra;
     int32_t      *eFrom = (int32_t *)Xmalloc(max(maxEdges, 1) * sizeof(int32_t));
     int32_t      *eTo   = (int32_t *)Xmalloc(max(maxEdges, 1) * sizeof(int32_t));
-    int32_t       ne    = 0;
+    // Per edge: 1 + the sector of a lock that opens only from its other
+    // side (linkLockFar), else 0.
+    int16_t *eLock = (int16_t *)Xcalloc(max(maxEdges, 1), sizeof(int16_t));
+    int32_t  ne    = 0;
     for (int32_t i = 0; i < n; i++)
     {
         auto const nd = &g_nav.nodes[i];
         for (int32_t l = nd->firstLink, le = l + nd->numLinks; l < le; l++)
             if (walkable(&g_nav.links[l]))
+            {
+                if ((g_nav.links[l].flags & NLF_LOCKED) && g_nav.linkLockFar && (g_nav.linkLockFar[l >> 3] & (1 << (l & 7))))
+                    eLock[ne] = g_nav.links[l].sect + 1;
                 eFrom[ne] = i, eTo[ne] = g_nav.links[l].to, ne++;
+            }
     }
     for (int32_t fi = 0; fi < g_nav.numFrames; fi++)
     {
@@ -5382,8 +5676,9 @@ static void Nav_ComputeTraps(void)
     int32_t *ffill = (int32_t *)Xmalloc((n + 1) * sizeof(int32_t)), *fill = (int32_t *)Xmalloc((n + 1) * sizeof(int32_t));
     Bmemcpy(ffill, fstart, (n + 1) * sizeof(int32_t));
     Bmemcpy(fill, start, (n + 1) * sizeof(int32_t));
-    for (int32_t e = 0; e < ne; e++) fto[ffill[eFrom[e]]++] = eTo[e], from[fill[eTo[e]]++] = eFrom[e];
-    Xfree(eFrom), Xfree(eTo), Xfree(ffill), Xfree(fill);
+    int16_t *fromLock = (int16_t *)Xmalloc(max(ne, 1) * sizeof(int16_t));
+    for (int32_t e = 0; e < ne; e++) fto[ffill[eFrom[e]]++] = eTo[e], fromLock[fill[eTo[e]]] = eLock[e], from[fill[eTo[e]]++] = eFrom[e];
+    Xfree(eFrom), Xfree(eTo), Xfree(eLock), Xfree(ffill), Xfree(fill);
 
     uint8_t *reach = g_nav.nodeTrap;  // Filled with "reaches main", inverted below.
     Bmemset(reach, 0, n);
@@ -5404,7 +5699,8 @@ static void Nav_ComputeTraps(void)
         if (node >= 0 && !reach[node] && g_nav.nodes[node].component == g_nav.mainComponent)
             reach[node] = 1, queue[tail++] = node;
     }
-    bool const noSpawn = (tail == 0);
+    bool const    noSpawn       = (tail == 0);
+    int32_t const numSpawnSeeds = tail;
     for (int32_t i = 0; i < n; i++)
     {
         int32_t const fi    = BotNav_NodeFrame(i);
@@ -5413,6 +5709,7 @@ static void Nav_ComputeTraps(void)
         if (((noSpawn && g_nav.nodes[i].component == g_nav.mainComponent) || train) && !reach[i])
             reach[i] = 1, queue[tail++] = i;
     }
+    int32_t const numSeeds = tail;
     while (head < tail)
     {
         int32_t const v = queue[head++];
@@ -5420,6 +5717,85 @@ static void Nav_ComputeTraps(void)
             if (!reach[from[k]])
                 reach[from[k]] = 1, queue[tail++] = from[k];
     }
+
+    // Shut in: nodes that are no trap, but whose every way back passes a
+    // lock that opens only from its other side (E2L1: a spawn drops players
+    // into a pool behind force fields, and the fields' switches are out in
+    // the base). Each gets one such lock: the same flood without those links,
+    // then back from each link that crosses out of what it left over. That
+    // flood starts from one spawn only, the one most of the map can get back
+    // to: a spawn room behind doors that open only from outside is shut in
+    // too, for all it holds a spawn (E2L6's room 324).
+    g_nav.nodeShutBy   = (int16_t *)Xmalloc(n * sizeof(int16_t));
+    g_nav.nodeShutGate = (int32_t *)Xmalloc(n * sizeof(int32_t));
+    {
+        uint8_t *open   = (uint8_t *)Xcalloc(n, 1);
+        int32_t *queue2 = (int32_t *)Xmalloc(n * sizeof(int32_t));
+        int32_t  h2 = 0, t2 = 0, shutIn = 0;
+        for (int32_t i = 0; i < n; i++) g_nav.nodeShutBy[i] = -1, g_nav.nodeShutGate[i] = -1;
+        // only < 0: from every seed (a map with no spawn in its main part).
+        auto flood = [&](int32_t only)
+        {
+            Bmemset(open, 0, n);
+            h2 = t2 = 0;
+            for (int32_t k = 0; k < numSeeds; k++)
+                if (only < 0 || k == only || k >= numSpawnSeeds)
+                    open[queue[k]] = 1, queue2[t2++] = queue[k];
+            while (h2 < t2)
+            {
+                int32_t const v = queue2[h2++];
+                for (int32_t k = start[v]; k < start[v + 1]; k++)
+                    if (!fromLock[k] && !open[from[k]])
+                        open[from[k]] = 1, queue2[t2++] = from[k];
+            }
+            return t2;
+        };
+        int32_t core = -1, coreCount = -1;
+        for (int32_t k = 0; k < numSpawnSeeds; k++)
+        {
+            int32_t const count = flood(k);
+            if (count > coreCount)
+                coreCount = count, core = k;
+        }
+        flood(core);
+        h2 = t2 = 0;
+        for (int32_t v = 0; v < n; v++)
+        {
+            if (!open[v])
+                continue;
+            for (int32_t k = start[v]; k < start[v + 1]; k++)
+            {
+                int32_t const u = from[k];
+                if (fromLock[k] && reach[u] && !open[u] && g_nav.nodeShutBy[u] < 0)
+                    g_nav.nodeShutBy[u] = fromLock[k] - 1, g_nav.nodeShutGate[u] = u, queue2[t2++] = u, shutIn++;
+            }
+        }
+        while (h2 < t2)
+        {
+            int32_t const v = queue2[h2++];
+            for (int32_t k = start[v]; k < start[v + 1]; k++)
+            {
+                int32_t const u = from[k];
+                if (!fromLock[k] && reach[u] && !open[u] && g_nav.nodeShutBy[u] < 0)
+                    g_nav.nodeShutBy[u] = g_nav.nodeShutBy[v], g_nav.nodeShutGate[u] = g_nav.nodeShutGate[v], queue2[t2++] = u, shutIn++;
+            }
+        }
+        Xfree(open), Xfree(queue2);
+        if (shutIn)
+            LOG_F(INFO, "BotNav: %d nodes are shut in behind locks that open only from outside", shutIn);
+        if (shutIn && bot_debug)
+            for (int16_t s = 0; s < numsectors; s++)
+            {
+                int32_t count = 0, gate = -1;
+                for (int32_t i = 0; i < n; i++)
+                    if (g_nav.nodeShutBy[i] == s)
+                        count++, gate = g_nav.nodeShutGate[i];
+                if (count)
+                    OSD_Printf("nav: %d nodes shut in behind sect %d (lotag %d), a gate node %d in sect %d\n", count, s, sector[s].lotag, gate,
+                               gate >= 0 ? g_nav.nodes[gate].sect : -1);
+            }
+    }
+    Xfree(fromLock);
     int32_t traps = 0;
     for (int32_t i = 0; i < n; i++) reach[i] = !reach[i], traps += reach[i];
 
@@ -5525,6 +5901,19 @@ static void Nav_ComputeTraps(void)
     LOG_F(INFO, "BotNav: %d trap nodes in %d regions (no way back to the main component on foot)", traps, regions);
 }
 
+// The sector of a lock that shuts this node in and opens only from its other
+// side, else -1 (the lock may be open now).
+int16_t BotNav_ShutBy(int32_t node)
+{
+    return (g_nav.nodeShutBy && (unsigned)node < (unsigned)g_nav.numNodes) ? g_nav.nodeShutBy[node] : -1;
+}
+
+// The node just inside that lock: where someone from outside comes in.
+int32_t BotNav_ShutGate(int32_t node)
+{
+    return (g_nav.nodeShutGate && (unsigned)node < (unsigned)g_nav.numNodes) ? g_nav.nodeShutGate[node] : -1;
+}
+
 bool BotNav_IsTrap(int32_t node)
 {
     return g_nav.nodeTrap && (unsigned)node < (unsigned)g_nav.numNodes && g_nav.nodeTrap[node];
@@ -5607,12 +5996,51 @@ static void Nav_IndexSecrets(void)
     LOG_F(INFO, "BotNav: %d secret targets, %d only by flying", g_nav.numSecretNodes, jet);
 }
 
+// A fence on a floor that moves: bars or a pane (a blocking wall sprite)
+// standing on an SE31 floor go down or up with it (HandleSE31 carries what
+// stands in its sector). With its sprites moved by dz, is a fence across the
+// height band of a player standing on a neighbour's floor (clipmove's
+// test)? E2L2 232: a strip 128 wide down
+// the middle of a passage, a fence 76 units high on it, which a switch sinks
+// into the floor; the strip is narrower than a player, who walks over it.
+static bool Nav_FenceBlocks(int16_t s, int32_t dz)
+{
+    for (int32_t w = sector[s].wallptr, we = w + sector[s].wallnum; w < we; w++)
+    {
+        int16_t const ns = wall[w].nextsector;
+        if (ns < 0)
+            continue;
+        int32_t const eye = sector[ns].floorz - NAV_EYE_STAND;
+        for (int32_t i = headspritesect[s]; i >= 0; i = nextspritesect[i])
+        {
+            auto const spr = &sprite[i];
+            if ((spr->cstat & (CSTAT_SPRITE_BLOCK | CSTAT_SPRITE_ALIGNMENT_MASK)) != (CSTAT_SPRITE_BLOCK | CSTAT_SPRITE_ALIGNMENT_WALL) || spr->zvel != 0)
+                continue;
+            int32_t       height;
+            int32_t const bottom = spr->z + dz + spriteheightofs(i, &height, 1);
+            if (eye > bottom - height - PLAYER_STEP_HEIGHT && eye < bottom + (4 << 8))
+                return true;
+        }
+    }
+    return false;
+}
+
+// Is the sector's floor at floorZ more than a step over a neighbour's?
+static bool Nav_FloorBlocks(int16_t s, int32_t floorZ)
+{
+    for (int32_t w = sector[s].wallptr, we = w + sector[s].wallnum; w < we; w++)
+        if (wall[w].nextsector >= 0 && floorZ < sector[wall[w].nextsector].floorz - PLAYER_STEP_HEIGHT)
+            return true;
+    return false;
+}
+
 // Before sampling: SE31/SE32 movers whose sector is shut in one of its two
 // states. A floor mover and a ceiling mover often open one sector together
 // (E2L2's doors 73-77 meet at mid-height and part both ways).
 static void Nav_MarkSEDoors(void)
 {
     g_nav.sectSEDoor = (uint8_t *)Xcalloc(numsectors, sizeof(uint8_t));
+    g_nav.sectFenceZ = (int32_t *)Xcalloc(numsectors, sizeof(int32_t));
     for (int16_t s = 0; s < numsectors; s++)
     {
         int32_t curF, curC, togF, togC;
@@ -5621,6 +6049,22 @@ static void Nav_MarkSEDoors(void)
         int32_t const shut = min(curF - curC, togF - togC), open = max(curF - curC, togF - togC);
         if (shut < NAV_HEADROOM_STAND && open >= NAV_HEADROOM_STAND + (8 << 8))
             g_nav.sectSEDoor[s] = 1;
+        else if (shut >= NAV_HEADROOM_STAND)
+        {
+            // A fence door: in the way in one state only. Its switch can
+            // send it back, so it needs an activator.
+            bool activator = false;
+            for (int32_t i = headspritesect[s]; i >= 0; i = nextspritesect[i]) activator |= sprite[i].picnum == ACTIVATOR;
+            // In the way in one state, and nothing in the way in the other.
+            bool const curBlocks = Nav_FenceBlocks(s, 0), togBlocks = Nav_FenceBlocks(s, togF - curF);
+            if (activator && curBlocks != togBlocks && !Nav_FloorBlocks(s, curBlocks ? togF : curF))
+            {
+                g_nav.sectSEDoor[s] = 2;
+                g_nav.sectFenceZ[s] = curBlocks ? togF : curF;
+                if (bot_debug)
+                    OSD_Printf("nav: fence door sect %d: floor %d now, out of the way at %d\n", s, curF, g_nav.sectFenceZ[s]);
+            }
+        }
     }
 }
 
@@ -6059,7 +6503,7 @@ static void Nav_SplitReport(char const *fileName)
                 int32_t targets[16], nt = 0;
                 if (g_nav.sectNumNodes[m])
                     targets[nt++] = m;
-                else
+                if (g_nav.sectNumNodes[m] <= 2)  // As the joining pass does.
                     for (int32_t v = sector[m].wallptr, ve = v + sector[m].wallnum; v < ve && nt < 16; v++)
                         if (wall[v].nextsector >= 0 && wall[v].nextsector != s && g_nav.sectNumNodes[wall[v].nextsector])
                             targets[nt++] = wall[v].nextsector;
@@ -6619,7 +7063,8 @@ void BotNav_BuildForMap(void)
         late[s] = Nav_IsDoorSector(s) || BotNav_IsBreakable(s);
         for (int32_t w = sector[s].wallptr, we = w + sector[s].wallnum; w < we && !late[s]; w++)
             late[s] = wall[w].nextsector >= 0
-                      && ((BotNav_IsFlatStretch(wall[w].nextsector) && BotNav_StretchSE(wall[w].nextsector) >= 0) || Nav_IsTurnstile(wall[w].nextsector));
+                      && ((BotNav_IsFlatStretch(wall[w].nextsector) && BotNav_StretchSE(wall[w].nextsector) >= 0) || Nav_IsTurnstile(wall[w].nextsector)
+                          || BotNav_IsFenceDoor(wall[w].nextsector));
         // A turnstile's own arms take no nodes: they would turn with it.
         if (Nav_IsTurnstile(s))
             late[s] = 2;

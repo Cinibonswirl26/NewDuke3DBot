@@ -2051,3 +2051,48 @@ Seen on the way, not done yet:
 - E2L9: old jump links to ledge 161 from nodes 5577, 2011 and 2020 still give 14 to 17 stuck events over two seeds.
 - E3L6: plans still fail from the subway cars (sectors 35, 36, 41).
 - E1L5's pit 227 and E2L4's end area are still traps.
+
+### Fence doors, switches on hidden floors, players shut in (2026-12-26, sixth batch)
+
+This batch started from E2L1's start corridor (18/4/5/19, one spawn), the worst stranded map (10.95 s per bot-minute), and ended as three general things.
+
+**Getting off the corridor's end.** The corridor ends at the rim of the warp pit 169; the ledge slivers 166/170 between them hold one node each. The joining pass now tries pairs two sectors apart when the sector between holds at most 2 nodes. The fall from there goes through three warps (shaft 214 -> 169 -> 9 -> pool 20), so a walk that falls through one warp follows up to 4 more, each wholly below where the fall comes out (E3L10 31 has three warps a unit apart sideways; without that rule 21 -> 31 became 21 -> 6). A fall through a force field into a warp is no link, and a jump across a force field is tested again with the field on (E2L1's pool jump through walls 154/155 was a free link). After that the graph says what the map does: the corridor drops players into pool 20, and the pool is shut in by force fields (lotag 47).
+
+**Tried and shelved: ending it.** A bot stranded for 20 s walked to a deadly drop or a hurting floor in its region to respawn elsewhere (kept as a patch outside the repo). On E2L1 the gain was nil: the corridor spawn is drawn about 18 times a match and a suicide costs a frag. On E2L4's end area the trapped bots mostly died in fights first.
+
+**Fence doors.** The two-hop borders made E2L2 worse at first (+0.18 stuck events per bot-minute): jumps "landed" on junk nodes inside the clip band of fence sprite 75, which stands on strip 232 between sectors 133 and 230. clipmove holds a player 116 units off a blocking wall sprite in front and 58 behind (its line is offset by walldist turned 45 degrees, and halved for a player already past the front line), and a walk that starts inside that band passes. Rejecting every node inside any blocking wall sprite's band changed 25 maps and cut main components (E2L2 -4,479, E2L6 -2,033, E4L3 -1,270, E4L2 -359, E3L8 -199): much of that connectivity runs through such nodes, some of it real (one-sided sprites, strips beside swing doors). Not kept; the census is future work.
+What strip 232 really is: an SE31 floor with an ACTIVATOR (lotag 3113, switch 290, shot from a niche) that sinks 74 units and takes the fence with it, since HandleSE31 carries every sprite at rest on its floor. A two-state SE31 sector with standing headroom in both states, an activator, and a blocking wall sprite that is in a standing player's way in one state only is now a door (`sectSEDoor` 2, open height `sectFenceZ`): 17 on 9 maps (E1L2 114/117/211/229, E1L6 264/297, E2L2 232, E3L1 147, E3L11 98, E4L11 613/617, E4L3 136/140/142/145/146, E4L4 199). The build sinks the fence, samples the sectors beside it after that, and the links across carry the strip as their door. E2L2: 51 `walk[door|locked]` links each way between 133 and 230, the west region (4,463 nodes) leaves through the gate again, honestly this time. E4L3, with five such gates: stuck events 1.63 -> 0.59 per bot-minute.
+
+**Switches on a floor another switch moves.** E2L1's force fields go off at four TECHSWITCH sprites (73-76, a combination needing two presses) that the build could not stand anywhere to press: they sit at the bottom of a slot in the control room's wall, on riser 278 behind panel 280, and both move when LIGHTSWITCH 17 fires activator 55. That switch is behind the C-9 crack 234/235. A sprite switch with no stand node now gets a second look with its sector's SE31, and every sector that activator runs, in the other state (sprites carried, all put back). Found that way it records the riser, its lotag and the floor height it is pressed at; it is live while the riser's own switch is, and the detour presses that one first, stands by while the floor moves, then presses its own switch. On E2L1 the whole chain runs from the map data: blast the crack, light switch, two tech switches, fields off (15 s with `bot_goto 20`). One more on E1L6 (sprite 140 on sector 297).
+A force field's "door sector" is the room on one side of it (pool 20 itself), so the lock index's rule that links out of a lock's own sector are free made every link out of the pool "near a switch": bots in the pool planned through the field and pushed at it (36 stuck seconds a match). The rule no longer holds for fields.
+
+**Players shut in.** With the switches known the pool is no trap, but nobody inside can open it. `Nav_ComputeTraps` now also marks shut-in nodes: no trap, but every way back to the spawn most of the map drains to passes a lock that opens only from its other side, with that lock and the node just inside it (429 on E2L1, 2,038 behind E4L3's ceiling door 20, which shuts by itself and has its touchplate outside; some on 37 maps, most of them rooms behind doors that stay open once opened). When a live player stands on one and its lock is shut, one bot outside sets out for the lock's switch at once (`BotPath_OpenLock`, `FETCH`), without waiting to walk up to the lock first, and does not go in. A player who has not moved since a bot last set out for them is not fetched again (the idle local player of the test matches spawned in E4L3's region and drew a fetch every 20 s). A bot shut in patrols what it can reach, looks again every 5 s, and waits at the node just inside the lock while a bot is on its way. Waiting there all the time was tried: it got bots out of E4L3's region sooner but they stood by a door for half a minute, which reads worse than patrolling.
+The reports now count a bot shut in behind a shut lock as stranded. That makes E4L3 (+3.99 s per bot-minute), E2L3 (+1.00) and E1L2 (+0.40) look worse than before; those bots were "confined" and uncounted.
+
+Graph, all maps: main components 999,573 -> 999,535 nodes (E2L1 -37: the pool's rim drops that were field-blocked; E2L2 -8 and E1L2 -6: junk nodes on fence strips; E3L11 +11).
+
+All 41 maps, 2 seeds, against 5feb357:
+
+| metric | before | after |
+|---|---|---|
+| stuck events /bot-min | 0.55 | 0.55 |
+| stuck s /bot-min | 3.78 | 3.77 |
+| dumb (noplan + noway + path) | 1.05 | 1.02 |
+| repaths /bot-min | 1.62 | 1.58 |
+| feeler avoids /bot-min | 2.29 | 2.28 |
+| stranded s /bot-min (after: shut-in bots counted too) | 0.64 | 0.53 |
+| rooms visited % | 83.4 | 83.8 |
+| items picked | 15,742 | 15,726 |
+| secrets found | 98 | 98 |
+| goals failed | 211 | 204 |
+| failed plans, same component | 173 | 158 |
+
+Per map: E2L1 stranded 10.95 -> 0.45 s per bot-minute (the fields go off within the first minute in both seeds), E4L3 stuck events -1.04. Worse: E2L3 +0.35 and E3L1 +0.23 stuck events per bot-minute (E3L1: jumps 12 -> 270 and in 241, links this batch did not touch; one match's noise or not, next batch looks).
+
+`determinism.sh` identical on E1L1, E2L4, E4L2, E2L1, E2L2, E4L3, E1L2, E3L1 and E1L6; the determinism-reviewer found no hazards in two passes (the riser toggle and the fence sink are put back exactly on every path; `botPaths[]` and the fetch memory are written only in the bots' tick and reset at map load).
+
+Seen on the way, not done yet:
+- Junk nodes inside the bands of static blocking wall sprites (E2L6 324/200/208, E4L3 135/17, E4L2 68-71/378, E3L8, E3L5 202, E1L5 187).
+- E1L2 155: a bot with a valid plan stands about 10 s at the wall 81/82 after opening it (10 to 17 stuck seconds a match, classed as path; there before this batch).
+- E2L1: bots at the pool's rim (325) start detours for door 301 whose switch they cannot reach and give up at once (4 in one seed).
+- E2L4's end area and E1L5's pit 227 are still traps; E2L9 jumps to ledge 161; E3L6 subway cars.

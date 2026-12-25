@@ -126,6 +126,10 @@ typedef struct
     int16_t comboFirst;
     uint8_t dial;  // A four-position switch (MULTISWITCH): a press fires lotag + its position (0-3), then moves on one.
     uint8_t swim;  // Under water, over or under a floor-bound eye: swim to its height at standNode, then Use.
+    // A switch on a floor that another switch moves (an SE31 with an activator): it can be pressed only with that
+    // sector's floor at riserZ, where riserLotag takes it. riser: the sector, else -1.
+    int16_t riser, riserLotag;
+    int32_t riserZ;
 } NavSwitch_t;
 
 // Can a press of this switch fire LOTAG (a dial: at one of its positions)?
@@ -191,7 +195,8 @@ typedef struct
     int16_t     *sectRemoteLotag;   // ...and the lotag of the switches / touchplates that operate it.
     int16_t           *sectLockLotag;     // Per locked sector: the lotag of its ACTIVATOR(LOCKED); every switch with it works (0: none).
     int16_t     *sectField;         // Per sector: its force-field wall (a remote door with the wall's lotag), or -1.
-    uint8_t     *sectSEDoor;        // Per sector: SE31/SE32 floor/ceiling mover that is shut in one of its two states.
+    uint8_t           *sectSEDoor;        // Per sector: SE31/SE32 floor/ceiling mover that is shut in one of its two states (2: a fence door).
+    int32_t           *sectFenceZ;        // Per sector, for a fence door: the floor height at which its fence is out of the way.
     uint8_t           *sectGate;          // Per sector: an ST30 bridge with no headroom at rest, in a group of such (built turned out).
     uint8_t           *sectOneShot;       // Per sector: room its SE31/SE32 movers take elsewhere once, for good (a MASTERSWITCH starts them).
     int32_t           *sectOneShotZ;      // ...its floor and ceiling once they have (2 per sector; the graph is built there).
@@ -205,6 +210,8 @@ typedef struct
     uint8_t     *secretNeedsJet;    // Per secret target: only reachable by flying (jetpack links).
     uint8_t     *nodeFoot;          // Per node: reachable from a spawn without flying.
     uint8_t     *nodeTrap;          // Per node: cannot get back to the main component without flying.
+    int16_t           *nodeShutBy;        // Per node: the sector of a lock that shuts it in and opens only from its other side, else -1.
+    int32_t           *nodeShutGate;      // ...and the node just inside that lock.
     uint8_t     *linkLockFar;       // Bitmap per link: locked, and no switch that opens it is reachable from its start.
     int16_t           *linkSwing;         // Per link: the swing-door panel or ST30 bridge sector that stands across it when moved (-1: none); NULL without either.
     int16_t           *linkDoor2;         // Per door link, two each: further switch-operated doors that must be open too (the link crosses their face or ends within a player's width of it; -1: none); NULL without any.
@@ -297,6 +304,10 @@ vec2_t BotNav_FramePredict(int32_t f, vec2_t p, int32_t ticks);
 vec2_t BotNav_FrameUnpredict(int32_t f, vec2_t q, int32_t ticks);
 bool   BotNav_FrameMoving(int32_t f);
 bool BotNav_SEDoorMoving(int16_t sect);
+bool   BotNav_IsFenceDoor(int16_t sect);
+bool   BotNav_FenceShut(int16_t sect);
+bool   BotNav_RiserUp(NavSwitch_t const *sw);
+bool   BotNav_MoversMoving(int16_t sect);
 // One-shot rooms: whether a sector is one, whether it has reached its final
 // heights, and whether it is on its way there (movers running, or its
 // MASTERSWITCH counting down).
@@ -360,6 +371,8 @@ int32_t BotNav_RandomTrapNode(int32_t *seed, int32_t region);  // A node of trap
 int32_t BotNav_TrapRegion(int32_t node);                          // A trap node's region, else -1.
 int32_t BotNav_TrapExitFuel(int32_t region);                      // Cheapest flight out of it (INT32_MAX: none).
 bool    BotNav_IsTrap(int32_t node);
+int16_t BotNav_ShutBy(int32_t node);
+int32_t BotNav_ShutGate(int32_t node);
 
 int32_t BotNav_FrameHashKey(int32_t x, int32_t y);
 

@@ -404,6 +404,34 @@ Things that will bite you:
   sampled after that, and its own sector gets no nodes (they would turn with it). A bot walks at the arms and is carried
   round; replans and feeler avoids inside a turnstile are normal. A split report's `blockwall:P/O` is the blocking wall's
   picture and overpicture, not a wall number, and `bot_nav_why n<a> n<b>` tests one pair of nodes.
+- A wall-aligned blocking sprite (bars, a fence) holds a player 116 units off in front and 58 behind (clipmove offsets
+  its line by walldist turned 45 degrees, and halves that for a player already past the front line); a one-sided one
+  (cstat 64) blocks only from the front. Nodes sampled inside that band walk out both ways and are junk: links "through"
+  the fence start or end on them. Rejecting every such node cut real-looking connectivity on E2L6 324, E4L2 68-71,
+  E3L8, E1L5 187 (design doc, sixth batch), so only fence doors are handled.
+- Fence doors (`g_nav.sectSEDoor == 2`, `sectFenceZ`, `BotNav_FenceShut`): an SE31 floor with an ACTIVATOR carries
+  everything standing on it (sprites with zvel 0), so bars on a strip of floor that a switch sinks are a gate (E2L2 232
+  between 133 and 230, opened by shooting switch 290; E4L3 136-146; E3L1 147; 17 on 9 maps). The build sinks the fence,
+  samples the sectors beside it after that, and the links across carry the strip as their door; shut means the floor is
+  not at `sectFenceZ`. The build log prints `nav: fence door sect ...` with `bot_debug 1`.
+- The joining pass tries pairs two sectors apart when the sector between holds at most 2 nodes (ledge slivers), a walk
+  that falls through one warp follows up to 4 more below where it comes out (E2L1's shaft 214 -> 169 -> 9 -> pool 20), a
+  fall through a force field into a warp is no link, and a jump across a force field is tested again with the field on.
+- A switch on a floor that another switch moves (`NavSwitch_t.riser`, `riserLotag`, `riserZ`): a sprite switch with no
+  place to press it from gets a second look with its sector's SE31 and everything else that activator runs in the other
+  state (E2L1's tech switches 73-76 for the force fields: in a slot of the control room 297's wall, on riser 278 behind
+  panel 280, both moved by light switch 17 behind the C-9 crack 234/235). It is live while its riser's own switch is; the
+  detour presses that first (`RISER` log line), stands by while the floor moves, then presses.
+- A force field's "door sector" is the room on one side of it, so the rules for a bot standing inside a door (links out
+  of a lock's own sector are free) do not hold for fields (`Nav_IndexLockReach`).
+- Shut-in nodes (`g_nav.nodeShutBy`, `nodeShutGate`, at the end of `Nav_ComputeTraps`; `nav: N nodes shut in behind
+  sect S` with `bot_debug 1`): no trap, but every way back to the spawn most of the map drains to passes a lock that
+  opens only from its other side (E2L1's pool behind its force fields; E4L3's region behind ceiling door 20, which shuts
+  by itself and has its touchplate outside). When a live player stands on one and the lock is shut, one bot outside sets
+  out for the lock's switch at once (`BotPath_OpenLock`, `FETCH` log line) and does not go in. A bot shut in patrols
+  what it can reach, looks again every 5 s, and waits at the node just inside the lock while a bot is on its way to
+  the switch. Reports since 2026-12-26 count a bot shut in behind a shut lock as stranded, so stranded seconds from
+  older reports are lower by that much (E4L3, E1L2: bots that were "confined" were not counted).
 - Windows headers define `near` and `far` as macros: don't use them as names (the Windows
   CI build catches this).
 

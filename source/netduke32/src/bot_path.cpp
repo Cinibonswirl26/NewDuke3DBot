@@ -295,6 +295,9 @@ static inline bool Path_IsSwingDoor(int16_t sect)
 // shut when open, it drew Use after Use, each one turning it back.
 static bool Path_HeightDoorLow(int16_t sect)
 {
+    // A fence door keeps its headroom: shut means its fence is in the way.
+    if (BotNav_IsFenceDoor(sect))
+        return BotNav_FenceShut(sect);
     int32_t need = 44 << 8;
     if ((sector[sect].lotag & 0x3fff) == ST_20_CEILING_DOOR)
     {
@@ -435,10 +438,31 @@ static int32_t Path_SwitchUseReach(NavSwitch_t const *sw, int32_t fz)
 // wall stands on its blown-open floor: the detour to the switch blows the wall
 // open on the way, if the bot can (E4L11's switch 514, buried in a crater
 // that a pipebomb opens).
+static bool Path_SwitchLive(NavSwitch_t const *sw);
+
+// The switch that moves the riser SW stands on to where SW can be pressed: the
+// first plain one a bot can press that fires its activator. -1: none.
+static int32_t Path_RiserSwitch(NavSwitch_t const *sw)
+{
+    for (int32_t i = 0; i < g_nav.numSwitches; i++)
+    {
+        auto const r = &g_nav.switches[i];
+        if (r->riser < 0 && !r->touch && !r->comboCount && !r->dial && BotNav_SwitchFires(r, sw->riserLotag) && (!r->keyBit || (ud.got_access & r->keyBit))
+            && Path_SwitchLive(r))
+            return i;
+    }
+    return -1;
+}
+
 static bool Path_SwitchLive(NavSwitch_t const *sw)
 {
     if (sw->standNode < 0 || Path_SwitchSpent(sw))
         return false;
+    // On a riser that is not where the build pressed it from: live if the
+    // riser is on its way, or its own switch is (the detour presses that
+    // first).
+    if (sw->riser >= 0 && !BotNav_RiserUp(sw))
+        return (sw->spriteNum < 0 || sprite[sw->spriteNum].statnum != MAXSTATUS) && (BotNav_MoversMoving(sw->riser) || Path_RiserSwitch(sw) >= 0);
     // One to shoot from its stand node: live at any height the build found
     // a shot from.
     if (sw->shoot)
@@ -2297,6 +2321,7 @@ static bool Path_DetourToInnerLock(int playerNum, int16_t sect)
         bp->detourUntil  = gameTick + 30 * REALGAMETICSPERSEC;
         bp->valid        = 0;
         bp->detourRescue = 1;
+        bp->detourRiser  = 0;
         if (bot_debug)
             OSD_Printf("bot %d: sector %d is locked, going to switch %d (lotag %d) found by a full search\n", playerNum, sect, direct, g_nav.switches[direct].lotag);
         return true;
@@ -2309,6 +2334,7 @@ static bool Path_DetourToInnerLock(int playerNum, int16_t sect)
     bp->detourUntil  = gameTick + 30 * REALGAMETICSPERSEC;
     bp->valid        = 0;
     bp->detourRescue = 1;
+    bp->detourRiser  = 0;
     if (bot_debug)
         OSD_Printf("bot %d: sector %d is locked, its switches are behind locked sector %d: going to switch %d (lotag %d) first\n", playerNum, sect, inner, innerSw,
                    g_nav.switches[innerSw].lotag);
@@ -2737,6 +2763,50 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
                 return;
             }
 
+            // A switch on a riser that is not in place (E2L1's tech switches
+            // for the force fields, in a slot that light switch 17 opens):
+            // press the riser's own switch first, then stand by this one
+            // while the floor moves.
+            if (sw->riser >= 0 && !BotNav_RiserUp(sw))
+            {
+                if (!bp->detourRiser)
+                {
+                    bp->detourRiser = 1;
+                    bp->detourUntil = max(bp->detourUntil, gameTick + 45 * REALGAMETICSPERSEC);
+                }
+                if (BotNav_MoversMoving(sw->riser))
+                {
+                    auto const    wait = &g_nav.nodes[sw->standNode];
+                    int32_t const wd   = Path_Dist2D(wait->pos.x - p->pos.x, wait->pos.y - p->pos.y);
+                    if (wd < 96)
+                    {
+                        Path_ClearMove(out);
+                        bp->progressTick   = gameTick;
+                        bp->switchWaitLast = gameTick;
+                    }
+                    else
+                        BotPath_MoveToInner(playerNum, &wait->pos, wait->sect, out);
+                    return;
+                }
+                int32_t const pre = Path_RiserSwitch(sw);
+                if (pre < 0)
+                {
+                    Path_DetourGiveUp(playerNum, "riser");
+                    BotPath_MoveToInner(playerNum, goal, goalSect, out);
+                    return;
+                }
+                if (bot_debug && (gameTick & 63) == 0)
+                    OSD_Printf("RISER p%d switch %d (lotag %d) for sect %d is on riser %d: to switch %d (lotag %d) first\n", playerNum, bp->detourSwitch, sw->lotag,
+                               bp->detourSect, sw->riser, pre, sw->riserLotag);
+                sw = &g_nav.switches[pre];
+            }
+            else if (bp->detourRiser)
+            {
+                // In place: time for the walk back and the presses.
+                bp->detourRiser = 0;
+                bp->detourUntil = max(bp->detourUntil, gameTick + 30 * REALGAMETICSPERSEC);
+            }
+
             auto const    stand = &g_nav.nodes[sw->standNode];
             int32_t const d     = Path_Dist2D(stand->pos.x - p->pos.x, stand->pos.y - p->pos.y);
 
@@ -2951,6 +3021,7 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
                 bp->detourUntil  = gameTick + 30 * REALGAMETICSPERSEC;
                 bp->valid        = 0;
                 bp->detourRescue = 0;
+                bp->detourRiser  = 0;
                 if (bot_debug)
                     OSD_Printf("bot %d: sector %d is locked, going to switch %d (lotag %d, key %d)\n", playerNum, lockSect, sw, g_nav.switches[sw].lotag,
                                g_nav.switches[sw].keyBit);
@@ -2959,6 +3030,42 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
         else
             Path_StartBlast(playerNum);
     }
+}
+
+// Is some bot on a detour to open lock SECT?
+bool BotPath_LockBeingOpened(int16_t sect)
+{
+    for (int32_t ALL_PLAYERS(other))
+        if (botPaths[other].detourSwitch >= 0 && botPaths[other].detourSect == sect)
+            return true;
+    return false;
+}
+
+// Set out for a switch of lock SECT from wherever the bot is, not from the
+// lock's doorstep (the brain's call: someone is shut in behind it). One bot
+// at a time. False: someone is on it, no switch is in reach, or this bot gave
+// up on it a moment ago.
+bool BotPath_OpenLock(int playerNum, int16_t sect)
+{
+    auto const bp = &botPaths[playerNum];
+    if (!g_nav.built || bp->detourSwitch >= 0 || bp->blastSect >= 0 || Path_GaveUpOn(bp, sect) || !Path_SectorLockedShut(sect) || !Path_HasLiveSwitch(sect))
+        return false;
+    if (BotPath_LockBeingOpened(sect))
+        return false;
+    int32_t const sw = Path_PickUnlockSwitch(playerNum, sect);
+    if (sw == -2)
+        return Path_DetourToInnerLock(playerNum, sect);
+    if (sw < 0)
+        return false;
+    bp->detourSwitch = sw;
+    bp->detourSect   = sect;
+    bp->detourUntil  = gameTick + 60 * REALGAMETICSPERSEC;
+    bp->valid        = 0;
+    bp->detourRescue = 0;
+    bp->detourRiser  = 0;
+    if (bot_debug)
+        OSD_Printf("bot %d: off to open sector %d at switch %d (lotag %d)\n", playerNum, sect, sw, g_nav.switches[sw].lotag);
+    return true;
 }
 
 static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalSect, BotMove_t *out)

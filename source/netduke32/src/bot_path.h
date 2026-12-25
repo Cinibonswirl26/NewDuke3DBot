@@ -69,6 +69,7 @@ typedef struct
     int32_t detourSwitch;  // Switch we are going to press (-1 = none)...
     int16_t detourSect;    // ...to unlock this sector...
     int32_t detourUntil;   // ...giving up at this tick.
+    uint8_t detourRiser;   // The detour's switch stands on a riser not in place: on the way to the riser's own switch.
     uint8_t detourRescue;  // The detour was found by Path_InnerLock: if it finds no way either, give up (two doors whose switches are each behind the other, E3L6 7 and 10).
     int16_t detourRepeatSect;  // Locked sector we opened with a switch but have not got through yet...
     int16_t detourRepeats;     // ...how many times in a row.
@@ -205,6 +206,8 @@ bool BotPath_CostFieldComplete(void);
 // Is locked or remote door SECT shut now (a lock a bot must open first)? The
 // nav build asks it once at load, for the locks that stand open at the start.
 bool BotPath_SectorLockedShut(int16_t sect);
+bool BotPath_OpenLock(int playerNum, int16_t sect);
+bool BotPath_LockBeingOpened(int16_t sect);
 
 // Safety net for any movement not planned by the follower (combat strafing,
 // dodging): cancels velocity that would carry the bot off a deadly ledge or
