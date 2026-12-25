@@ -2130,6 +2130,40 @@ All 41 maps, 2 seeds, against 17f8600:
 The middle column's rise in dumb seconds is the E3L7 bot alone (path 1.24 -> 5.21 on that map; 0.90 after). Per map, stuck events per bot-minute: E2L3 -0.92 (its three spots 37 -> 0 events), E2L4 -0.65, E1L5 -0.53, E4L11 -0.46, E2L5 -0.44. Stranded time rose by chance, not by the graph (trap and shut-in node counts are the same): E1L5 +2.77 (who falls into pit 227), E1L2 +0.71, E4L8 +0.68; four seeds on E1L2, E4L8, E2L4 and E4L3 gave +0.39, +0.33, -1.11 and +0.17. Items differ by less than the spread between seeds (about 200). Goals failed are failed plans, and the rise is bots in places with no plan out: E1L5's pit (+14), E3L3 91 (+11), E4L3 (+12).
 
 Seen on the way, not done yet:
-- **E1L5's pit 227.** Its exits: a teleporter (477) to a secret room (440) whose doorway 228 ends at a sill (229, 68 units high with 40 of headroom) and whose door 360 leads only to a monitor booth; and a low tunnel (82, 56 units high) to a cave system of 1,731 nodes that is itself cut off. The tunnel's mouth is shut by platform 34, an ST30 bridge 64 units high that switch 3133 turns by 90 degrees; turned, it leaves a lane 352 units wide. The graph is built with bridges at rest, so neither the lane nor the turned platform exists in it: a bridge that connects different things in each state needs nodes and links for its turned state.
+- **E1L5's pit 227.** Done in the eighth batch (the way out is a long jump from its platform); the cave behind it is described there.
 - E3L3 91, E3L2 91, E4L3 57/255/199/283: bots that fail every plan from where they are.
 - LIFTWAIT timeouts: 10 in two seeds (E1L2, E2L4, E1L6).
+
+### Stepping stones: the long jump out of E1L5's pit (2026-12-26, eighth batch)
+
+E1L5's pit 227 was the largest source of stranded time (8.8 s per bot-minute on that map, a third of all stranded time): bots dropped in from the rim in fights and had no way out in the graph. The way out is a running jump from the platform in the middle of the pit (34, an ST30 bridge 64 units over the pit floor) onto a ledge on the rim (38, 96 units over it), 800 units away, and from there a tall jump up to the street. No pass tried the pair: 34 and 38 are not neighbours, and the walk between them drops to the pit floor and stops at a wall that says nothing about a jump.
+
+- **Joining pass (`Nav_JoinComponents`).** A third kind of candidate, after neighbours and pairs across a sliver: from a sector across a neighbour whose floor is more than a step lower to another raised sector around that one ("stepping stones", `navJumpStone`). They have their own count of 8 per pair of parts, and only the jump test decides.
+- **Proof.** Where a long flight meets the far ledge hangs on where it began. Proven from the node alone, 162 such links were made on 24 maps and bots fell short on most of them (jump stuck events 112 -> 166 in two seeds; E3L7 30 -> 55, 768 units and 64 up: 18 events). So a stepping-stone jump is made from a standing start (delay 0, no sideways shift), with the tall-jump handicap, and must also land from 24 units behind the node and from 24 units ahead of it (`NAV_STONE_SLACK`). A sector the take-off sector already borders, or already reaches across a sliver, is no stepping stone: that pair is a candidate of its own, and the same two nodes would be linked twice (found by the determinism review). 36 links on 14 maps are left.
+- **Following (`NLF_STANDJUMP`, the bit that means "press jump" on surface and teleport links).** The bot slows down toward the take-off node (the node is on the edge of a drop, and a bot arriving at a run slid off the end of the platform), takes off within 20 units of it at under 4 units a tick with the eye at rest, walks back to the node only while it is nearer than the target, and replans at once when it finds itself on the ground at neither node's height (down in the gap), instead of pushing at the foot of the far ledge.
+
+All 41 maps, 2 seeds, against 7f4f964. The graphs of 17 maps differ (14 with stepping-stone jumps, 3 with a walk, drop or crouch link that the new pairs found); the other 24 graphs are identical to before.
+
+| metric | before | after |
+|---|---|---|
+| stranded s /bot-min | 0.66 | 0.45 |
+| stranded s /bot-min, E1L5 | 8.83 | 0.00 |
+| trap nodes: E1L5 / E1L3 / E4L1 | 5,341 / 1,406 / 7,006 | 4,002 / 918 / 6,919 |
+| nodes outside the main part, E3L11 | 4,788 | 3,812 |
+| stuck events /bot-min | 0.42 | 0.42 |
+| of which jump links (count) | 112 | 106 |
+| stuck s /bot-min | 3.45 | 3.48 |
+| dumb (noplan + noway + path) | 0.88 | 0.87 |
+| rooms visited % | 83.9 | 83.9 |
+| items picked | 15,592 | 15,670 |
+| goals failed | 245 | 237 |
+
+Stepping-stone jumps in the two seeds: 37 take-offs (`LONGJUMP` log lines), 1 stuck event on such a link. On E1L5 over four seeds, stuck seconds inside the pit went from 96 to 7 and failed plans from 14 to 0.
+
+Determinism: `determinism.sh` with `SEED=1`, 4000 ticks, 8 players on E1L1, E2L4, E4L2, E1L5, E1L3, E2L9 and E3L2; the determinism-reviewer on the diff.
+
+What E1L5's pit and cave really are (map data), for whoever takes on the rest:
+- The teleporter 477 in the pit leads to secret room 440, a dead end (its doorway 228 ends at a sill no player passes; door 360 leads to a monitor booth).
+- The tunnel 82 from the pit to the cave system (1,731 nodes, entered in the graph only by jetpack) is blocked by the platform 34 as it stands at rest: hand switch 382 (lotag 3133) turns the platform 90 degrees and opens a lane 352 units wide to the tunnel's mouth. The graph is built with bridges at rest, so it has no link there. With the platform turned, the jump to ledge 38 is gone (its end is 924 units away).
+- In the cave, hand switch 397 (lotag 4770) raises eleven SE31 floors (88-98) into a spiral staircase up to 280, 407 and 408; the build puts two-state movers in the state with more headroom, so the steps are down. 408's "window" 223 is 192 wide between two 12-unit slits: no player's box fits, and its one node is junk. Touchplate 7777 in 408 sets off the canyon's earthquake (77-80). Switch 142 in 410 raises 411 to the niche 412. The way out of the cave is back through the tunnel.
+- So the cave needs links that exist only with a bridge turned (and a detour to turn it back for the jump out). Not done: no bot reaches the cave on foot today, so it costs exploration, not stranded time.

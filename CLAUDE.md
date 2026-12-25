@@ -437,6 +437,13 @@ Things that will bite you:
   takes its falling branch on the third tick) or with the eye dipped from a landing loses a unit or two. Jumps of
   `NAV_TALL_JUMP` (72) or more are proven at the build with `BotSimState.jumpHandicap` (`NAV_JUMP_HANDICAP`) and taken only
   from within 48 units of the take-off node, standing still, the eye at rest (`tall` in `case NL_JUMP`).
+- Stepping stones (`navJumpStone` in `Nav_JoinComponents`): the joining pass also tries jumps from a raised floor across a
+  lower neighbour to another raised floor around it (E1L5: off the platform 34 in pit 227 onto the ledge 38 on its rim, 800
+  units, the pit's one way out). Such a jump is proven from a standing start, with the tall-jump handicap, and again from 24
+  units behind and ahead of the node (`NAV_STONE_SLACK`); proven from the node alone, bots fell short on most of them. Its
+  link carries `NLF_STANDJUMP` (the "press jump" bit, which means nothing else on a jump link; `navquery.py` prints it as
+  `jump[pressjump]`): the follower slows down toward the take-off node, takes off within 20 units of it nearly standing
+  still, and replans when it is down in the gap. `LONGJUMP` (`bot_debug 1`) logs each take-off.
 - A bot on a walk link that has made no progress for 8 ticks jumps when what stops it is a wall with a floor 16 to 72
   units over its feet behind it (`Path_LedgeAhead`): an exact 20-unit step the sweep climbed by a tick's luck (E2L3
   503 -> 288), or a rim around a place its path never meant it to be (E3L7's pen 62/63).

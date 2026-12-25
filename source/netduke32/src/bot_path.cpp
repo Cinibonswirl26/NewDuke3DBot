@@ -3540,8 +3540,15 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
     // Steering: full speed towards the target, world space.
     if (dist > 0)
     {
-        int32_t const speed = (lastWaypoint && dist < 128) ? (BOTPATH_MAXINPUT * max(dist, 32)) / 128 : BOTPATH_MAXINPUT;
-        out->fvel           = ((target.x - p->pos.x) * speed) / dist;
+        // Slowing down for the take-off node of a stepping-stone jump: it is
+        // made from a standing start, and the node is on the edge of a drop
+        // (E1L5's platform 34: bots ran onto the node, slid on off the
+        // platform's end into the pit and pushed at the rim under the ledge).
+        bool const    standNext = bp->cur + 1 < bp->len && bp->wp[bp->cur + 1].linkType == NL_JUMP && (bp->wp[bp->cur + 1].linkFlags & NLF_STANDJUMP);
+        int32_t const speed     = (lastWaypoint && dist < 128) ? (BOTPATH_MAXINPUT * max(dist, 32)) / 128
+                                  : (standNext && dist < 512)  ? max((BOTPATH_MAXINPUT * dist) / 512, BOTPATH_MAXINPUT / 8)
+                                                               : BOTPATH_MAXINPUT;
+        out->fvel               = ((target.x - p->pos.x) * speed) / dist;
         out->svel           = ((target.y - p->pos.y) * speed) / dist;
         out->faceAngle      = getangle(target.x - p->pos.x, target.y - p->pos.y);
 
@@ -3678,24 +3685,41 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
                 // stalled at the wall, a unit under the node's floor, and
                 // again the moment they came down). Back to the node, slowing
                 // to stop on it, and wait there for the eye.
-                bool const tall = upward && !(from->flags & (NNF_WATER | NNF_UNDERWATER)) && from->pos.z - to->pos.z >= NAV_TALL_JUMP;
+                // The same for a long jump, from one raised floor across a
+                // lower one to another (E1L5: off the platform in pit 227 onto
+                // the ledge 38 on its rim, 800 units; the joining pass's
+                // stepping stones): it lands only with the run the build gave
+                // it, in a straight line from a standing start.
+                bool const dry  = !(from->flags & (NNF_WATER | NNF_UNDERWATER));
+                bool const wide = dry && (wp->linkFlags & NLF_STANDJUMP);
+                bool const tall = wide || (upward && dry && from->pos.z - to->pos.z >= NAV_TALL_JUMP);
                 if (tall)
                 {
                     if (p->on_ground && p->jumping_counter == 0 && bp->jumpHold <= 0)
                     {
-                        if (fromDist < 48)
+                        if (fromDist < (wide ? 20 : 48))
                         {
-                            if (p->pos.z <= Path_FeetZ(p) - NAV_EYE_STAND + (2 << 8))
+                            if (p->pos.z <= Path_FeetZ(p) - NAV_EYE_STAND + (2 << 8) && (!wide || (klabs(p->vel.x) < (4 << 14) && klabs(p->vel.y) < (4 << 14))))
+                            {
                                 bp->jumpHold = 10;
+                                if (bot_debug && wide)
+                                    OSD_Printf("LONGJUMP p%d node %d -> %d from %d units off, speed %d %d\n", playerNum, bp->wp[max(bp->cur - 1, 0)].node, wp->node,
+                                               fromDist, p->vel.x >> 14, p->vel.y >> 14);
+                            }
                             else
                                 out->fvel = out->svel = 0;
                         }
-                        else if (Path_AtNodeHeight(p, from, 16 << 8))
+                        else if (Path_AtNodeHeight(p, from, 16 << 8) && (!wide || fromDist < dist))
                         {
-                            int32_t const speed = clamp((BOTPATH_MAXINPUT * fromDist) / 512, BOTPATH_MAXINPUT / 8, BOTPATH_MAXINPUT);
+                            int32_t const speed = clamp((BOTPATH_MAXINPUT * fromDist) / 512, BOTPATH_MAXINPUT / (wide ? 32 : 8), BOTPATH_MAXINPUT);
                             out->fvel           = ((from->pos.x - p->pos.x) * speed) / fromDist;
                             out->svel           = ((from->pos.y - p->pos.y) * speed) / fromDist;
                         }
+                        // Down in the gap after a long jump that fell short
+                        // (or a slide off the take-off): the way on is from
+                        // here, not at the foot of the far ledge.
+                        else if (wide && !Path_AtNodeHeight(p, to, 16 << 8) && gameTick - bp->planTick > REALGAMETICSPERSEC)
+                            bp->valid = 0;
                     }
                 }
                 else if (p->on_ground && (fromDist < 128 || (stalled && !lowRoof)) && p->jumping_counter == 0 && bp->jumpHold <= 0)

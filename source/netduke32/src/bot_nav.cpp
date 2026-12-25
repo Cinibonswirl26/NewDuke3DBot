@@ -1849,6 +1849,12 @@ static int32_t  Nav_NearestInSector(int32_t x, int32_t y, int32_t z, int16_t sec
 static int16_t *navSectRorSE;
 // Nav_TryLink also tries level and downward jumps (Nav_JoinComponents only).
 static bool navJumpAnyHeight;
+// A pair the joining pass picked as stepping stones: the walk between them
+// drops to the floor in between and stops at whatever wall is there, which
+// says nothing about a jump across.
+static bool navJumpStone;
+// How far before or past its take-off node such a jump must still land.
+#define NAV_STONE_SLACK 24
 
 typedef struct
 {
@@ -2353,7 +2359,30 @@ static int32_t Nav_TestJump(NavNode_t const *a, NavNode_t const *b, int32_t *dam
     uint64_t const t0 = timerGetPerformanceCounter();
     int32_t        dmg = 0;
     int16_t        d = -1, nd = -1;
-    int32_t const  r = Nav_TestJumpInner(a, b, &dmg, &d, &nd);
+    int32_t        r = Nav_TestJumpInner(a, b, &dmg, &d, &nd);
+    // A stepping-stone jump is long, and where its flight meets the far
+    // ledge hangs on where it began: a bot takes off within some units of
+    // the node, so the jump must also land from a little behind the node and
+    // from a little ahead of it (E3L7 30 -> 55, 768 units and 64 up: proven
+    // from the node alone, bots fell short of it two times in three).
+    if (r > 0 && navJumpStone)
+    {
+        int32_t const dx = b->pos.x - a->pos.x, dy = b->pos.y - a->pos.y, len = max(Nav_Dist2D(dx, dy), 1);
+        for (int32_t const along : { -NAV_STONE_SLACK, NAV_STONE_SLACK })
+        {
+            NavNode_t from = *a;
+            from.pos.x += dx * along / len, from.pos.y += dy * along / len;
+            int32_t dmg2;
+            int16_t d2, nd2;
+            if (inside(from.pos.x, from.pos.y, a->sect) != 1 || klabs(getflorzofslope(a->sect, from.pos.x, from.pos.y) - a->pos.z) > (2 << 8)
+                || Nav_TestJumpInner(&from, b, &dmg2, &d2, &nd2) <= 0)
+            {
+                r = 0;
+                break;
+            }
+            dmg = max(dmg, dmg2);
+        }
+    }
     navStatJumpTime += timerGetPerformanceCounter() - t0;
     navStatJumps++;
     if (damage)
@@ -2415,6 +2444,10 @@ static int32_t Nav_TestJumpInner(NavNode_t const *a, NavNode_t const *b, int32_t
             int32_t const sx = -ldy * shift / llen, sy = ldx * shift / llen;
             if (shift != 0 && (delayMode != 0 || inside(a->pos.x + sx, a->pos.y + sy, a->sect) != 1))
                 continue;
+            // A stepping-stone jump is made from a standing start on the
+            // node, as the follower will make it.
+            if (navJumpStone && (delayMode != 0 || shift != 0))
+                continue;
             // Only up a bank the wader's hop reaches by itself (it rises
             // about 39 units). Higher, the second jump must be a full one
             // from a lip the first happened to land on: the replica found
@@ -2431,7 +2464,7 @@ static int32_t Nav_TestJumpInner(NavNode_t const *a, NavNode_t const *b, int32_t
             // 12 -> 270, 84 units: 22 z units to spare in the replica, and
             // bots made it about one time in three). So a tall jump must
             // pass with about 2 units to spare.
-            if (a->pos.z - b->pos.z >= NAV_TALL_JUMP && !(a->flags & (NNF_WATER | NNF_UNDERWATER)))
+            if ((a->pos.z - b->pos.z >= NAV_TALL_JUMP || navJumpStone) && !(a->flags & (NNF_WATER | NNF_UNDERWATER)))
                 st.jumpHandicap = NAV_JUMP_HANDICAP;
             // From where a moving player stands, eye settled low as a bot's often
             // is. Pushmove leaves a node up to 4 units inside clipmove's wall
@@ -2867,7 +2900,7 @@ static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
     // whose floor is within jump reach), a sprite to hop onto or over, or (in
     // the joining pass) a low opening: a window or vent, which in the air the
     // eye only needs to clear the top of.
-    bool jumpable = simFail || walkInfo.fail == NAVFAIL_UNDER || (navJumpAnyHeight && walkInfo.fail == NAVFAIL_HEADROOM);
+    bool jumpable = simFail || navJumpStone || walkInfo.fail == NAVFAIL_UNDER || (navJumpAnyHeight && walkInfo.fail == NAVFAIL_HEADROOM);
     {
         int32_t const hit = walkInfo.blockHit;
         if ((hit & 49152) == 49152)
@@ -2951,8 +2984,11 @@ static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
             }
             info.liftSect = -1;
             info.hazard   = 0;
-            *outInfo      = info;
-            return Nav_EmitLink(bi, NL_JUMP, (ticks + 4 + damage * 3) * NAV_COST_SCALE + hazardCost, &info, damage);
+            *outInfo        = info;
+            NavLink_t *link = Nav_EmitLink(bi, NL_JUMP, (ticks + 4 + damage * 3) * NAV_COST_SCALE + hazardCost, &info, damage);
+            if (link && navJumpStone)
+                link->flags |= NLF_STANDJUMP;
+            return link;
         }
     }
 
@@ -3598,7 +3634,7 @@ static void Nav_JoinComponents(void)
                 int32_t const m = wall[w].nextsector;
                 if (m < 0)
                     continue;
-                int32_t targets[16], nt = 0;
+                int32_t targets[48], nt = 0, stones = 0;
                 if (g_nav.sectNumNodes[m])
                     targets[nt++] = m;
                 // Also across a sector with hardly a node in it: a ledge too
@@ -3610,6 +3646,29 @@ static void Nav_JoinComponents(void)
                     for (int32_t v = sector[m].wallptr, ve = v + sector[m].wallnum; v < ve && nt < 16; v++)
                         if (wall[v].nextsector >= 0 && wall[v].nextsector != s && g_nav.sectNumNodes[wall[v].nextsector])
                             targets[nt++] = wall[v].nextsector;
+                // And from a stepping stone across the floor it stands in to
+                // another raised floor around that one (E1L5's pit 227: the
+                // platform 34 in it is 64 units high, the ledge 38 on its rim
+                // 96, and a running jump from the one lands on the other 800
+                // units away; nothing else leads out of the pit, where a bot
+                // spent most of every match). These get their own count per
+                // pair of parts, after the neighbours'.
+                stones = nt;
+                if (sector[s].floorz < sector[m].floorz - PLAYER_STEP_HEIGHT)
+                    for (int32_t v = sector[m].wallptr, ve = v + sector[m].wallnum; v < ve && nt < 48; v++)
+                    {
+                        int32_t const u = wall[v].nextsector;
+                        if (u < 0 || u == s || !g_nav.sectNumNodes[u] || sector[u].floorz >= sector[m].floorz - PLAYER_STEP_HEIGHT)
+                            continue;
+                        // Not a sector this one borders or reaches across a
+                        // sliver: that pair is a candidate already, and the
+                        // same two nodes would be linked twice.
+                        bool have = false;
+                        for (int32_t q = 0; q < stones && !have; q++) have = targets[q] == u;
+                        for (int32_t q = sector[s].wallptr, qe = q + sector[s].wallnum; q < qe && !have; q++) have = wall[q].nextsector == u;
+                        if (!have)
+                            targets[nt++] = u;
+                    }
                 for (int32_t k = 0; k < nt; k++)
                 {
                     int32_t const t = targets[k];
@@ -3635,7 +3694,7 @@ static void Nav_JoinComponents(void)
                     if (numCand >= maxCand)
                         maxCand *= 2, cand = (Cand *)Xrealloc(cand, maxCand * sizeof(Cand));
                     uint64_t const a = (uint64_t)min(comp[bi], comp[bj]), b = (uint64_t)max(comp[bi], comp[bj]);
-                    cand[numCand++] = { (a << 32) | b, bd, bi, bj };
+                    cand[numCand++] = { (a << 32) | b | (k >= stones ? (uint64_t)1 << 63 : 0), bd, bi, bj };
                 }
             }
         }
@@ -3666,11 +3725,12 @@ static void Nav_JoinComponents(void)
                 continue;
             NavMoveInfo_t info;
             navJumpAnyHeight = true;
+            navJumpStone     = (cand[c].key >> 63) != 0;
             if (!exists(cand[c].i, cand[c].j))
                 Nav_TryLink(cand[c].i, cand[c].j, &info);
             if (!exists(cand[c].j, cand[c].i))
                 Nav_TryLink(cand[c].j, cand[c].i, &info);
-            navJumpAnyHeight = false;
+            navJumpAnyHeight = navJumpStone = false;
             tried++;
             if (round == 0)
                 done[numDone++] = pairKey;

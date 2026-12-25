@@ -80,6 +80,9 @@ enum NavLinkFlags
     NLF_PRESSCROUCH = 1 << 5,  // Hold crouch to trigger (dive).
     NLF_LIFTALT     = 1 << 6,  // With NLF_LIFT: lift must be at its other height.
     NLF_BREAK       = 1 << 7,  // Through breakable wall sector link.sect (SE13): blow it open first.
+    // On a jump link (the other bits mean nothing there): a long jump across
+    // a lower floor, proven only from a standing start on the take-off node.
+    NLF_STANDJUMP = NLF_PRESSJUMP,
 };
 
 // What sets off a group of breakable walls (SE13 with the same hitag).
