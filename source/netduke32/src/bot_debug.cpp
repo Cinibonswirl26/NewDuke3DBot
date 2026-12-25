@@ -1631,6 +1631,9 @@ static int osdcmd_bot_simwalk(osdcmdptr_t parm)
     st.on_ground   = 1;
     int32_t const tx = Batol(parm->parms[4]), ty = Batol(parm->parms[5]);
     int32_t const ticks = (parm->numparms >= 7) ? clamp(Batol(parm->parms[6]), 1, 300) : 30;
+    // Optional: hold jump from one tick to another (a running jump).
+    int32_t const jumpFrom = (parm->numparms >= 9) ? Batol(parm->parms[7]) : -1, jumpTo = (parm->numparms >= 9) ? Batol(parm->parms[8]) : -1;
+    int32_t const jumpEvery = (parm->numparms >= 10) ? max((int32_t)Batol(parm->parms[9]), 1) : 0;  // ...and again every so many ticks.
     if ((unsigned)st.sect >= (unsigned)numsectors)
         return OSDCMD_SHOWHELP;
     for (int32_t t = 0; t < ticks; t++)
@@ -1640,7 +1643,7 @@ static int osdcmd_bot_simwalk(osdcmdptr_t parm)
         int32_t const ed = max(FindDistance2D(ex, ey), 1);
         in.fvel = (ed > 16) ? (int32_t)((int64_t)ex * 2880 / ed) : 0;
         in.svel = (ed > 16) ? (int32_t)((int64_t)ey * 2880 / ed) : 0;
-        in.bits = 0;
+        in.bits           = (t >= jumpFrom && (jumpEvery ? (t - jumpFrom) % jumpEvery : t - jumpFrom) <= jumpTo - jumpFrom) ? BIT(SK_JUMP) : 0;
         int32_t const ret = BotSim_Step(&st, &in);
         OSD_Printf("simwalk t %d: %d,%d,%d sect %d ground %d lotag %d ret %d vel %d,%d,%d\n", t, st.pos.x, st.pos.y, st.pos.z, st.sect, st.on_ground, st.lastLotag,
                    ret, st.vel.x, st.vel.y, st.vel.z);
@@ -1869,7 +1872,10 @@ void BotDebug_RegisterCommands(void)
 {
     OSD_RegisterFunction("bot_give_jetpack", "bot_give_jetpack: (offline test cheat) give every bot a full jetpack", osdcmd_bot_give_jetpack);
     OSD_RegisterFunction("bot_goto", "bot_goto <sector|-1>: (offline test) every bot heads for this sector instead of its own goals", osdcmd_bot_goto);
-    OSD_RegisterFunction("bot_simwalk", "bot_simwalk <x> <y> <eyez> <sect> <tx> <ty> [ticks]: replay a walk with the physics replica, printing each tick (offline probe)", osdcmd_bot_simwalk);
+    OSD_RegisterFunction(
+    "bot_simwalk",
+    "bot_simwalk <x> <y> <eyez> <sect> <tx> <ty> [ticks [jumpFrom jumpTo [every]]]: replay a walk with the physics replica, printing each tick (offline probe)",
+    osdcmd_bot_simwalk);
     OSD_RegisterFunction("bot_physics", "bot_physics [player]: measure jump/run/fall/jetpack physics with BotSim from a player's position", osdcmd_bot_physics);
     static osdcvardata_t cvar_bot_debug = { "bot_debug", "bot_debug: bot debug output level (0-3)", (void *)&bot_debug, CVAR_INT, 0, 3 };
     OSD_RegisterCvar(&cvar_bot_debug, osdcmd_cvar_set);

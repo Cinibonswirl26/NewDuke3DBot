@@ -394,6 +394,16 @@ Things that will bite you:
 - A swimmer's nearest node can be one of the sector beside it (height counts for little under water): when that is a trap
   node, `Path_BotNode` takes the nearest node of the bot's own sector instead (E1L4's sealed tanks 54-56 beside the
   flooded sub's rooms). `bot_mark`'s "goal x y z" is a fixed position per bot, not the goal; trust `goalnode`.
+- A wader's jump at a bank that runs at an angle is cut short and lands it on the bank's lip, its centre still over the
+  water; a second jump from the lip gets clear. `Nav_TestJumpInner` tries that for take-offs in shallow water (delay modes
+  100 and 103: let go of jump for a tick whenever back on the ground, 64 ticks) up to `NAV_WADE_HOP_MAX` (48 units; on E2L9's
+  64-unit ledge 16 -> 161 the replica made it and no bot did). E4L7's river 217 -> bank 216 was the only way back from a
+  region of 7,986 nodes with three spawns. `bot_simwalk ... [ticks [jumpFrom jumpTo [every]]]` holds jump in the replica.
+- Turnstiles (`Nav_IsTurnstile`): an SE0 rotating sector with standing headroom and blocking red walls (E3L6's crosses 2 and
+  19, E4L4's five pairs of arms) pushes a player round. For the build its walls stop blocking, the sectors next to it are
+  sampled after that, and its own sector gets no nodes (they would turn with it). A bot walks at the arms and is carried
+  round; replans and feeler avoids inside a turnstile are normal. A split report's `blockwall:P/O` is the blocking wall's
+  picture and overpicture, not a wall number, and `bot_nav_why n<a> n<b>` tests one pair of nodes.
 - Windows headers define `near` and `far` as macros: don't use them as names (the Windows
   CI build catches this).
 

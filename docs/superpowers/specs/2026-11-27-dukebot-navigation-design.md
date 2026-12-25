@@ -2008,3 +2008,46 @@ Seen on the way, not done yet:
 - The C-9 canisters still stand in E1L3's blast hole 234/235 (a second way into the cells).
 - `bot_mark`'s "goal x y z" field prints a fixed position per bot, not the goal; `goalnode` is right.
 
+
+### A second jump out of a river, turnstiles (2026-12-25, fifth batch)
+
+Two more spawn regions with no way back to the rest of the map.
+
+**E4L7's river (217).** The region beyond it (7,986 nodes, three of the map's eight spawns) drains into the river, and the only way back is the bank 216, 28 units over the water. The bank runs at an angle to the river. A wading player's jump there is cut short (shallow water holds the eye 17 units over the floor and clips with a step height of 4), clipmove holds its box off the bank's wall, and it lands on the bank's lip with its centre still over the water. A second jump from the lip gets clear; `bot_simwalk` with the new jump arguments showed it tick by tick. `Nav_TestJumpInner` now has two more delay modes for take-offs in shallow water (ST1): hold jump, let go for one tick whenever the replica is back on the ground with the toggle still set, and hold again, for up to 64 ticks instead of 32. The follower needed no change: it already lets go of a held jump for a tick on the ground.
+
+Tried without a height limit first: 4,126 new jump links on 19 maps (rise 24-31 units: 1,668; 32-39: 1,782; 40-47: 390; 48 and over: 156). The only stuck events on new links in a full sweep (9, both seeds) were on E2L9's 64-unit ledge 16 -> 161, where the replica lands on a lip and makes a full second jump and no bot does. So the second jump is tried only up to `NAV_WADE_HOP_MAX` (48 units); with the limit there were no stuck events on new jump links in either seed.
+
+**Turnstiles.** E3L6's region beyond its two turnstiles (1,249 nodes, one spawn) was a trap. The crosses 2 and 19 are SE0 rotating sectors (GPSPEED 96) whose red walls block and carry MASKWALL4 bars; they stand 4 units over the octagons 4 and 20 and cut them into quadrants. The game turns the cross and pushes a player round with it. E4L4 has five more (pairs of arms 103/105, 113/115, 127/129, 139/141, 145/147 around hubs with no headroom). `Nav_IsTurnstile` takes an SE0 sector that is no ST30 bridge, has standing headroom and a blocking red wall. `Nav_OpenDoors` clears the block bit on its walls (kept with the bar doors' walls and restored by `Nav_RestoreWorld`), the sectors next to one are sampled after that (they were sampled with the arms still blocking, so no node stood near them and the first attempt joined nothing), and the turnstile's own sector gets no nodes, since they would turn with it. Rotating sectors with less headroom stay as they were (E4L10 568/569/572, E1L4 6/7/166/167).
+
+In a match the bot walks at the arms and is carried round, about four seconds for the long way. Inside E3L6's turnstiles the replans rose from 11/19 to 75/80 a match and the feeler avoids from 67/106 to 228/233, with 2 stuck seconds there in one seed; a clip looks like a player pushing through a turnstile.
+
+Graph, all maps: main components 985,387 -> 999,573 nodes. E4L7 +7,986 (spawns reachable 5 -> 8), E3L3 +2,138, E4L9 +1,454, E3L6 +1,362 (spawns 7 -> 8), E4L4 +666, E1L5 +580.
+
+All 41 maps, 2 seeds, against d497973:
+
+| metric | before | after |
+|---|---|---|
+| stuck events /bot-min | 0.55 | 0.55 |
+| stuck s /bot-min | 3.80 | 3.78 |
+| dumb (noplan + noway + path) | 1.07 | 1.05 |
+| repaths /bot-min | 1.57 | 1.62 |
+| feeler avoids /bot-min | 2.16 | 2.29 |
+| stranded s /bot-min | 1.36 | 0.64 |
+| rooms visited % | 83.2 | 83.4 |
+| items picked | 15,694 | 15,742 |
+| secrets found | 96 | 98 |
+| goals failed | 225 | 211 |
+| plans failed across components | 40 | 22 |
+| stuck events: jump links | 150 | 148 |
+| stuck events: pushing-wall | 75 | 67 |
+| stuck events: final approach | 48 | 38 |
+
+Stranded time per map: E4L7 23.41 -> 0.00 s per bot-minute, E3L6 5.94 -> 0.00. On E4L7 alone rooms visited rose from 91.8 to 98.0%. E3L6 has 22 more deaths over the two seeds: the turnstiles are now a chokepoint bots fight at.
+
+`determinism.sh` identical on E1L1, E2L4, E4L2, E4L7, E3L6, E4L4, E2L9 and E1L5; the determinism-reviewer found no hazards (the turnstile test reads map data only and runs before any wall is changed; walls saved once, restored on all four build paths).
+
+Seen on the way, not done yet:
+- E2L1's start corridor (18/4/5/19, one spawn, 200 trap nodes) ends at the rim of the warp pit 169; the ledge slivers 166/170 between them hold one node each, far along the rim, so no link steps off the corridor's end. The fall goes through two warps into the pool 20 (next section).
+- E2L9: old jump links to ledge 161 from nodes 5577, 2011 and 2020 still give 14 to 17 stuck events over two seeds.
+- E3L6: plans still fail from the subway cars (sectors 35, 36, 41).
+- E1L5's pit 227 and E2L4's end area are still traps.

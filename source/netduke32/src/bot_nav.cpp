@@ -31,6 +31,7 @@ NavGraph_t g_nav;
 int32_t    bot_nav_show;
 
 #define NAV_MAX_JUMP_UP     (84 << 8)  // Jump peak (63<<8 eye rise) + step tolerance (20<<8), measured.
+#define NAV_WADE_HOP_MAX     (48 << 8)  // The highest bank a second jump out of shallow water is tried for.
 #define NAV_DROP_MIN        (24 << 8)
 #define NAV_DEDUPE_DIST     48
 #define NAV_PUSH_MAX        96
@@ -645,8 +646,8 @@ static uint16_t          navSavedPlayerCstat[MAXPLAYERS];
 static int16_t           navFanSprite[4096];  // Fans made non-blocking for the build...
 static uint16_t          navFanCstat[4096];   // ...and their flags before.
 static int32_t           navNumFans;
-static int16_t           navBarWall[256];   // Walls of swing doors made of bars, made non-blocking for the build...
-static uint16_t          navBarCstat[256];  // ...and their flags before.
+static int16_t           navBarWall[512];   // Walls of swing doors made of bars and of turnstiles, made non-blocking for the build...
+static uint16_t          navBarCstat[512];  // ...and their flags before.
 static int32_t           navNumBars;
 static vec2_t           *navSavedWalls;  // Every wall's position, once a wall-moving door moved.
 
@@ -993,6 +994,25 @@ static void Nav_PlaceDoorShocks(void)
     }
 }
 
+// A turnstile: a sector that turns for ever (SE0 about an SE1 pivot, no
+// bridge) with room to stand in and blocking walls on its borders. Its arms
+// sweep the sector around it (E3L6's crosses 2 and 19 inside the octagons 4
+// and 20, E4L4's five pairs of arms).
+static bool Nav_IsTurnstile(int16_t s)
+{
+    if ((unsigned)s >= (unsigned)numsectors || sector[s].lotag == ST_30_ROTATE_RISE_BRIDGE || sector[s].floorz - sector[s].ceilingz < NAV_EYE_STAND)
+        return false;
+    bool turns = false;
+    for (int32_t i = headspritesect[s]; i >= 0 && !turns; i = nextspritesect[i])
+        turns = sprite[i].statnum == STAT_EFFECTOR && sprite[i].lotag == SE_0_ROTATING_SECTOR;
+    if (!turns)
+        return false;
+    for (int32_t w = sector[s].wallptr, we = w + sector[s].wallnum; w < we; w++)
+        if (wall[w].nextwall >= 0 && ((wall[w].cstat | wall[wall[w].nextwall].cstat) & CSTAT_WALL_BLOCK))
+            return true;
+    return false;
+}
+
 static void Nav_OpenDoors(void)
 {
     Nav_OpenWallDoors();
@@ -1101,6 +1121,27 @@ static void Nav_OpenDoors(void)
                                 }
                         }
                     break;
+                }
+        }
+    }
+
+    // Where a turnstile's arms stood at map load they cut the sector around
+    // them into parts with no link between them, and the far side of each
+    // (1,249 nodes with a spawn point on E3L6) was cut off. A player pushing
+    // at an arm is let through as it turns, so the arms are no wall to the
+    // graph. The sector around is sampled after this (BotNav_BuildForMap).
+    for (int16_t s = 0; s < numsectors; s++)
+    {
+        if (!Nav_IsTurnstile(s))
+            continue;
+        for (int32_t w = sector[s].wallptr, we = w + sector[s].wallnum; w < we; w++)
+        {
+            int32_t const pair[2] = { w, wall[w].nextwall };
+            for (int32_t k = 0; k < 2 && pair[1] >= 0; k++)
+                if ((wall[pair[k]].cstat & CSTAT_WALL_BLOCK) && navNumBars < ARRAY_SSIZE(navBarWall))
+                {
+                    navBarWall[navNumBars] = (int16_t)pair[k], navBarCstat[navNumBars++] = wall[pair[k]].cstat;
+                    wall[pair[k]].cstat &= ~CSTAT_WALL_BLOCK;
                 }
         }
     }
@@ -2230,7 +2271,15 @@ static int16_t Nav_DoorWithinReach(int16_t sect, int32_t x, int32_t y)
 
 static int32_t Nav_TestJumpInner(NavNode_t const *a, NavNode_t const *b, int32_t *damage, int16_t *door, int16_t *nearDoor)
 {
-    static int32_t const jumpDelays[] = { 0, 3 };
+    // Delays 0 and 3: hold jump from that tick on. 100 and 103: the same out
+    // of shallow water, with a second jump (the key let go for a tick) each
+    // time the player is back on the ground with the key still held. At a
+    // bank that runs at an angle a wader's jump is cut short and its box is
+    // held 232 units off the wall, so it lands on the bank's lip with its
+    // centre still over the water; a second jump from the lip gets clear
+    // (E4L7's river 217 onto the bank 216: the one way back from half the
+    // map, 7,986 nodes with three spawn points).
+    static int32_t const jumpDelays[] = { 0, 3, 100, 103 };
     // The line from A to B, then the same line 16 units to either side
     // (straight away only). Nodes sit on a sampling grid: E2L4's door 369,
     // 28 units up, leaves a player a gap 56 wide between its side walls, and
@@ -2243,98 +2292,111 @@ static int32_t Nav_TestJumpInner(NavNode_t const *a, NavNode_t const *b, int32_t
     int32_t const ldx = b->pos.x - a->pos.x, ldy = b->pos.y - a->pos.y, llen = max(Nav_Dist2D(ldx, ldy), 1);
 
     for (int32_t const shift : jumpShifts)
-    for (int32_t const delay : jumpDelays)
-    {
-        int32_t const sx = -ldy * shift / llen, sy = ldx * shift / llen;
-        if (shift != 0 && (delay != 0 || inside(a->pos.x + sx, a->pos.y + sy, a->sect) != 1))
-            continue;
-        BotSimState st;
-        Bmemset(&st, 0, sizeof(st));
-        // From where a moving player stands, eye settled low as a bot's often
-        // is. Pushmove leaves a node up to 4 units inside clipmove's wall
-        // distance (164), and clipmove ignores a wall's line for a move that
-        // starts on or behind it: the box slips toward the wall, onto a ledge
-        // no player clears. E4L3's ledge at sector 47 is 84 units up; from its
-        // nodes 160-164 from the wall the jumps passed, from 165 (where a
-        // moving player stops, and the bots stood) even a settled eye peaks
-        // 0.4 units short, and bots jumped short of it again and again. The
-        // engine's pushmove (walls of the sectors around too, sector kept up
-        // to date) moves the start to 165 or more from every wall that stops
-        // a player at this height (its box test is half open: walldist-4 =
-        // 165 leaves 165 on one side, 166 on the other); where it cannot, the
-        // node stays the start.
-        st.pos  = { a->pos.x + sx, a->pos.y + sy, a->pos.z - Nav_EyeOffset(a->sect, false) + NAV_EYE_SETTLE };
-        st.sect = a->sect;
+        for (int32_t const delayMode : jumpDelays)
         {
-            vec3_t  sp = st.pos;
-            int16_t ss = st.sect;
-            if (pushmove(&sp, &ss, PLAYER_WALLDIST + 5, PMINHEIGHT, (Nav_SectLotag(a->sect) == ST_1_ABOVE_WATER) ? (4L << 8) : PLAYER_STEP_HEIGHT, CLIPMASK0) >= 0
-                && ss >= 0)
-                st.pos = sp, st.sect = ss;
-        }
-        st.runspeed  = g_playerFriction;
-        st.on_ground = 1;
-        *door = *nearDoor = -1;
-        if (navVerbose)
-            OSD_Printf("  jump start %d,%d,%d sect %d (node %d,%d, shift %d)\n", st.pos.x, st.pos.y, st.pos.z, st.sect, a->pos.x, a->pos.y, shift);
-
-        for (int32_t t = 0; t < 32; t++)
-        {
-            BotSimInput   in;
-            int32_t const ex = b->pos.x + sx - st.pos.x, ey = b->pos.y + sy - st.pos.y;
-            int32_t const ed = Nav_Dist2D(ex, ey);
-
-            in.fvel = (ed > 16) ? (ex * 2880) / ed : 0;
-            in.svel = (ed > 16) ? (ey * 2880) / ed : 0;
-            in.bits = (t >= delay) ? BIT(SK_JUMP) : 0;
-            if (crouchJump && t >= delay + 4)
-                in.bits |= BIT(SK_CROUCH);
-
-            int32_t const stepRet = BotSim_Step(&st, &in);
+            bool const    rehop = delayMode >= 100;
+            int32_t const delay = rehop ? delayMode - 100 : delayMode;
+            int32_t const sx = -ldy * shift / llen, sy = ldx * shift / llen;
+            if (shift != 0 && (delayMode != 0 || inside(a->pos.x + sx, a->pos.y + sy, a->sect) != 1))
+                continue;
+            // Only up a bank the wader's hop reaches by itself (it rises
+            // about 39 units). Higher, the second jump must be a full one
+            // from a lip the first happened to land on: the replica found
+            // such jumps up E2L9's 64-unit ledge 16 -> 161, and no bot made
+            // one.
+            if (rehop && (Nav_SectLotag(a->sect) != ST_1_ABOVE_WATER || a->pos.z - b->pos.z > NAV_WADE_HOP_MAX))
+                continue;
+            BotSimState st;
+            Bmemset(&st, 0, sizeof(st));
+            // From where a moving player stands, eye settled low as a bot's often
+            // is. Pushmove leaves a node up to 4 units inside clipmove's wall
+            // distance (164), and clipmove ignores a wall's line for a move that
+            // starts on or behind it: the box slips toward the wall, onto a ledge
+            // no player clears. E4L3's ledge at sector 47 is 84 units up; from its
+            // nodes 160-164 from the wall the jumps passed, from 165 (where a
+            // moving player stops, and the bots stood) even a settled eye peaks
+            // 0.4 units short, and bots jumped short of it again and again. The
+            // engine's pushmove (walls of the sectors around too, sector kept up
+            // to date) moves the start to 165 or more from every wall that stops
+            // a player at this height (its box test is half open: walldist-4 =
+            // 165 leaves 165 on one side, 166 on the other); where it cannot, the
+            // node stays the start.
+            st.pos  = { a->pos.x + sx, a->pos.y + sy, a->pos.z - Nav_EyeOffset(a->sect, false) + NAV_EYE_SETTLE };
+            st.sect = a->sect;
+            {
+                vec3_t  sp = st.pos;
+                int16_t ss = st.sect;
+                if (pushmove(&sp, &ss, PLAYER_WALLDIST + 5, PMINHEIGHT, (Nav_SectLotag(a->sect) == ST_1_ABOVE_WATER) ? (4L << 8) : PLAYER_STEP_HEIGHT, CLIPMASK0)
+                    >= 0
+                    && ss >= 0)
+                    st.pos = sp, st.sect = ss;
+            }
+            st.runspeed  = g_playerFriction;
+            st.on_ground = 1;
+            *door = *nearDoor = -1;
             if (navVerbose)
-                OSD_Printf("  jump delay %d t %d in %d,%d -> pos %d,%d,%d sect %d ground %d jc %d vel %d,%d,%d ret %d\n", delay, t, in.fvel, in.svel, st.pos.x,
-                           st.pos.y, st.pos.z, st.sect, st.on_ground, st.jumping_counter, st.vel.x, st.vel.y, st.vel.z, stepRet);
-            if (stepRet < 0)
-                break;
+                OSD_Printf("  jump start %d,%d,%d sect %d (node %d,%d, shift %d)\n", st.pos.x, st.pos.y, st.pos.z, st.sect, a->pos.x, a->pos.y, shift);
 
-            // Never through an exit sector (it ends the round), and never
-            // near an SE7 room-over-room warp (the engine moves the player
-            // when the eye comes within 6144 of it; the replica does not).
-            if (Nav_IsExitSector(st.sect) || (navSectRorSE && navSectRorSE[st.sect] >= 0 && klabs(sprite[navSectRorSE[st.sect]].z - st.pos.z) < 6144))
-                break;
-
-            if (st.fallDamage >= BOTSIM_DEATH_DAMAGE)
-                break;
-
-            // Doors are open during the build: note the ones on the way.
-            if (*door < 0 && st.sect != a->sect && st.sect != b->sect && Nav_IsDoorSector(st.sect))
-                *door = st.sect;
-            if (*nearDoor < 0)
-                *nearDoor = Nav_DoorWithinReach(st.sect, st.pos.x, st.pos.y);
-
-            // In B's sector but on another layer of it: under or on a sprite
-            // walkway (E2L7 294, a tube with a sprite floor and a sprite roof
-            // 40 units over it: the "jump" from the floor to the roof ended
-            // where it began). Slopes aside, the eye stands where B's would.
-            bool layerOff = false;
-            if (st.sect == b->sect && !((a->flags | b->flags) & (NNF_WATER | NNF_UNDERWATER)))
+            for (int32_t t = 0, te = rehop ? 64 : 32; t < te; t++)
             {
-                int32_t const slope = getflorzofslope(st.sect, st.pos.x, st.pos.y) - getflorzofslope(st.sect, b->pos.x, b->pos.y);
-                int32_t const off   = st.pos.z + NAV_EYE_STAND - b->pos.z - slope;
-                layerOff            = klabs(off) > NAV_SPRITE_FLOOR_MIN;
-                // A jump that lands crouched (a ledge under a low ceiling) has its eye lower.
-                if (layerOff && crouchJump && klabs(off - NAV_EYE_STAND + NAV_EYE_CROUCH) <= NAV_SPRITE_FLOOR_MIN)
-                    layerOff = false;
-            }
+                BotSimInput   in;
+                int32_t const ex = b->pos.x + sx - st.pos.x, ey = b->pos.y + sy - st.pos.y;
+                int32_t const ed = Nav_Dist2D(ex, ey);
 
-            if (!layerOff && t > delay + 2 && st.on_ground && ed < 96 && st.jumping_counter == 0 && !Nav_OverlapsNode(st.sect, b)
-                && (st.sect == b->sect || klabs(st.pos.z + NAV_EYE_STAND - b->pos.z) < (6 << 8)
-                    || (crouchJump && klabs(st.pos.z + NAV_EYE_CROUCH - b->pos.z) < (8 << 8))))
-            {
-                *damage = st.fallDamage;
-                return t + 1;
+                in.fvel = (ed > 16) ? (ex * 2880) / ed : 0;
+                in.svel = (ed > 16) ? (ey * 2880) / ed : 0;
+                in.bits = (t >= delay) ? BIT(SK_JUMP) : 0;
+                // The game jumps only on a fresh press: let go for the tick.
+                if (rehop && t > delay && st.on_ground && st.jumping_counter == 0 && st.jumping_toggle)
+                    in.bits = 0;
+                if (crouchJump && t >= delay + 4)
+                    in.bits |= BIT(SK_CROUCH);
+
+                int32_t const stepRet = BotSim_Step(&st, &in);
+                if (navVerbose)
+                    OSD_Printf("  jump delay %d t %d in %d,%d -> pos %d,%d,%d sect %d ground %d jc %d vel %d,%d,%d ret %d\n", delay, t, in.fvel, in.svel, st.pos.x,
+                               st.pos.y, st.pos.z, st.sect, st.on_ground, st.jumping_counter, st.vel.x, st.vel.y, st.vel.z, stepRet);
+                if (stepRet < 0)
+                    break;
+
+                // Never through an exit sector (it ends the round), and never
+                // near an SE7 room-over-room warp (the engine moves the player
+                // when the eye comes within 6144 of it; the replica does not).
+                if (Nav_IsExitSector(st.sect) || (navSectRorSE && navSectRorSE[st.sect] >= 0 && klabs(sprite[navSectRorSE[st.sect]].z - st.pos.z) < 6144))
+                    break;
+
+                if (st.fallDamage >= BOTSIM_DEATH_DAMAGE)
+                    break;
+
+                // Doors are open during the build: note the ones on the way.
+                if (*door < 0 && st.sect != a->sect && st.sect != b->sect && Nav_IsDoorSector(st.sect))
+                    *door = st.sect;
+                if (*nearDoor < 0)
+                    *nearDoor = Nav_DoorWithinReach(st.sect, st.pos.x, st.pos.y);
+
+                // In B's sector but on another layer of it: under or on a sprite
+                // walkway (E2L7 294, a tube with a sprite floor and a sprite roof
+                // 40 units over it: the "jump" from the floor to the roof ended
+                // where it began). Slopes aside, the eye stands where B's would.
+                bool layerOff = false;
+                if (st.sect == b->sect && !((a->flags | b->flags) & (NNF_WATER | NNF_UNDERWATER)))
+                {
+                    int32_t const slope = getflorzofslope(st.sect, st.pos.x, st.pos.y) - getflorzofslope(st.sect, b->pos.x, b->pos.y);
+                    int32_t const off   = st.pos.z + NAV_EYE_STAND - b->pos.z - slope;
+                    layerOff            = klabs(off) > NAV_SPRITE_FLOOR_MIN;
+                    // A jump that lands crouched (a ledge under a low ceiling) has its eye lower.
+                    if (layerOff && crouchJump && klabs(off - NAV_EYE_STAND + NAV_EYE_CROUCH) <= NAV_SPRITE_FLOOR_MIN)
+                        layerOff = false;
+                }
+
+                if (!layerOff && t > delay + 2 && st.on_ground && ed < 96 && st.jumping_counter == 0 && !Nav_OverlapsNode(st.sect, b)
+                    && (st.sect == b->sect || klabs(st.pos.z + NAV_EYE_STAND - b->pos.z) < (6 << 8)
+                        || (crouchJump && klabs(st.pos.z + NAV_EYE_CROUCH - b->pos.z) < (8 << 8))))
+                {
+                    *damage = st.fallDamage;
+                    return t + 1;
+                }
             }
-        }
     }
 
     return 0;
@@ -6556,7 +6618,11 @@ void BotNav_BuildForMap(void)
     {
         late[s] = Nav_IsDoorSector(s) || BotNav_IsBreakable(s);
         for (int32_t w = sector[s].wallptr, we = w + sector[s].wallnum; w < we && !late[s]; w++)
-            late[s] = wall[w].nextsector >= 0 && BotNav_IsFlatStretch(wall[w].nextsector) && BotNav_StretchSE(wall[w].nextsector) >= 0;
+            late[s] = wall[w].nextsector >= 0
+                      && ((BotNav_IsFlatStretch(wall[w].nextsector) && BotNav_StretchSE(wall[w].nextsector) >= 0) || Nav_IsTurnstile(wall[w].nextsector));
+        // A turnstile's own arms take no nodes: they would turn with it.
+        if (Nav_IsTurnstile(s))
+            late[s] = 2;
     }
 
     for (int16_t s = 0; s < numsectors; s++)
@@ -6566,7 +6632,7 @@ void BotNav_BuildForMap(void)
     Nav_OpenDoors();
 
     for (int16_t s = 0; s < numsectors; s++)
-        if (late[s])
+        if (late[s] == 1)
             Nav_SampleSectorLevels(s);
     Xfree(late);
 
