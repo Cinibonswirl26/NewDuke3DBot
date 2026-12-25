@@ -476,6 +476,18 @@ Things that will bite you:
 - A platform strip (ST16/ST17) with an ACTIVATOR and a fence standing on it is a fence door too (`Nav_MoverStates`;
   E1L5 187: bars the length of a passage that an access switch sinks 64 units). `Nav_SectLotag` gives 0 for it, so it
   is no lift; moving means a floor animation (`BotNav_SEDoorMoving`).
+- A one-sided blocking wall sprite (cstat 64) is passed from behind, and a player gets onto its line only from behind,
+  so `Nav_BarsCrossed` lets a link start on the line (E2L7 366: the side rails of the lower bunks, the way off a bunk).
+- A run covers about 170 units a tick, and a node before a jump, drop or crawl counts as reached only within 48: a bot
+  can be past one without ever having "reached" it (E3L5 60/61, a crawl window 181 units deep between two rooms: bots
+  came out the far side, turned round and pushed at the ledge). `Path_SkipAhead` skips past jump, drop and crouch links
+  (no door or lift) when the bot stands on the ground at the height of a waypoint beyond them and a standing walk with no
+  drop gets there; `SKIPPAST` log line. The walk test alone is not enough: at the foot of a ledge getzrange's box
+  reports the ledge's floor.
+- E4L4's booth counters (167, 32 units of room): the 155 -> 167 portal lets a player in only with the eye 20 units over
+  the counter and 4 under its ceiling, a band of 8 units. A crouched eye (18) is too low, a standing one pressed under
+  the ceiling too high at the moment clipmove runs; the build's "jump" 9431 -> 14882 passes with the eye on its way down.
+  A bot that jumps onto the lip in a fight stands there pinned (9 stuck events in one seed of eight; open).
 - `mapinfo.py`'s sector dicts carry `floorstat`, `ceilingstat`, the slopes and `extra`; sprite dicts `pal` and `extra`.
   The game sets every sector's `extra` to 256 at load (an ST30 turns 90 degrees).
 - Windows headers define `near` and `far` as macros: don't use them as names (the Windows

@@ -1167,9 +1167,11 @@ static void Nav_OpenDoors(void)
             Nav_MoverStates((int16_t)s, &curF, &curC, &togF, &togC);
             if (curF != g_nav.sectFenceZ[s])
             {
+                // To the height found at the marking: the other state can
+                // depend on neighbours this loop has moved since.
                 Nav_SaveSector(s);
-                Nav_CarrySprites(s, togF - sec->floorz);
-                sec->floorz = togF, sec->ceilingz = togC;
+                Nav_CarrySprites(s, g_nav.sectFenceZ[s] - sec->floorz);
+                sec->floorz = g_nav.sectFenceZ[s], sec->ceilingz = togC;
             }
             continue;
         }
@@ -1668,7 +1670,7 @@ static int32_t Nav_BarsCrossed(NavNode_t const *a, NavNode_t const *b, int32_t e
         // As it is now: the build hides some and sinks others.
         if (s->statnum == MAXSTATUS || (s->cstat & (CSTAT_SPRITE_BLOCK | CSTAT_SPRITE_ALIGNMENT_MASK)) != (CSTAT_SPRITE_BLOCK | CSTAT_SPRITE_ALIGNMENT_WALL))
             continue;
-        if (klabs(a->pos.x - s->x) > 4096 || klabs(a->pos.y - s->y) > 4096)
+        if (klabs(a->pos.x - s->x) > 8192 || klabs(a->pos.y - s->y) > 8192)
             continue;
         // Its two ends, as clipmove's get_wallspr_points makes them.
         int32_t xoff = picanm[s->picnum].xofs + s->xoffset;
@@ -1687,8 +1689,12 @@ static int32_t Nav_BarsCrossed(NavNode_t const *a, NavNode_t const *b, int32_t e
         int64_t const sideA = dx * (a->pos.y - p1.y) - dy * (a->pos.x - p1.x), sideB = dx * (b->pos.y - p1.y) - dy * (b->pos.x - p1.x);
         if ((sideA > 0 && sideB > 0) || (sideA < 0 && sideB < 0))
             continue;
-        if ((s->cstat & CSTAT_SPRITE_ONE_SIDED) && sideA < 0)
-            continue;  // From behind, a one-sided one stops nobody.
+        // From behind, a one-sided one stops nobody; and a player gets onto
+        // its line only from behind (from the front it holds them 116 off),
+        // so a node on the line is past it (E2L7 366: the lower bunks' side
+        // rails, the way off the bunk).
+        if ((s->cstat & CSTAT_SPRITE_ONE_SIDED) && sideA <= 0)
+            continue;
         int64_t const tA = dx * (a->pos.x - p1.x) + dy * (a->pos.y - p1.y), tB = dx * (b->pos.x - p1.x) + dy * (b->pos.y - p1.y);
         int64_t const absA = sideA < 0 ? -sideA : sideA, absB = sideB < 0 ? -sideB : sideB;
         int64_t const lo = -58 * len, hi = len * len + 58 * len;
@@ -7479,9 +7485,11 @@ void BotNav_BuildForMap(void)
     }
 }
 
-bool BotNav_CanWalkTo(vec3_t const *eyePos, int16_t sect, int32_t to, int32_t *maxDrop, bool *blockedByPlayer, int32_t feetZ)
+bool BotNav_CanWalkTo(vec3_t const *eyePos, int16_t sect, int32_t to, int32_t *maxDrop, bool *blockedByPlayer, int32_t feetZ, bool *crouched)
 {
     *maxDrop = 0;
+    if (crouched)
+        *crouched = false;
     if (blockedByPlayer)
         *blockedByPlayer = false;
     if (!g_nav.built || (unsigned)sect >= (unsigned)numsectors || (unsigned)to >= (unsigned)g_nav.numNodes)
@@ -7506,7 +7514,11 @@ bool BotNav_CanWalkTo(vec3_t const *eyePos, int16_t sect, int32_t to, int32_t *m
     // In a crawl space, crouched (E2L11 65: a spawn in a cubby whose nodes
     // a standing walk never reached, so the start node fell back to a dead one).
     if (!ok && info.fail == NAVFAIL_HEADROOM)
+    {
         ok = Nav_TestMoveInner(&a, &g_nav.nodes[to], true, &info);
+        if (crouched)
+            *crouched = ok;
+    }
     *maxDrop         = info.maxDrop;
     if (blockedByPlayer)
     {

@@ -2039,8 +2039,22 @@ static bool Path_IsPlainWalk(BotWaypoint_t const *wp)
     return (wp->linkType == NL_WALK || wp->linkType == NL_SWIM) && (wp->linkFlags & (NLF_DOOR | NLF_LIFT)) == 0;
 }
 
+// A jump, a drop or a crawl with no door or lift on it: a bot at a run can
+// be past its end without having been within reach of it on any tick.
+static bool Path_IsPassable(BotWaypoint_t const *wp)
+{
+    return Path_IsPlainWalk(wp)
+           || ((wp->linkType == NL_CROUCH || wp->linkType == NL_DROP || wp->linkType == NL_JUMP) && (wp->linkFlags & (NLF_DOOR | NLF_LIFT)) == 0);
+}
+
 // Skip ahead to the farthest waypoint we can walk to in a straight line.
 // Returns true if the current waypoint changed.
+// Past jumps, drops and crawls too, when they are behind us: from the ground,
+// with a standing walk and no drop on it to a waypoint beyond them. A run
+// covers 170 units a tick and such a node counts as reached only within 48,
+// so a bot went through a crawl window 181 units deep (E3L5 60/61, between an
+// upper and a lower room) with the landing in it still its waypoint, turned
+// round on the far side and pushed at the ledge under it.
 static bool Path_SkipAhead(int playerNum, BotPath_t *bp)
 {
     auto const    p    = g_player[playerNum].ps;
@@ -2048,14 +2062,30 @@ static bool Path_SkipAhead(int playerNum, BotPath_t *bp)
 
     for (int32_t j = last; j > bp->cur; j--)
     {
-        bool plain = true;
-        for (int32_t k = bp->cur + 1; k <= j && plain; k++) plain = Path_IsPlainWalk(&bp->wp[k]);
-        if (!plain || !Path_IsPlainWalk(&bp->wp[bp->cur]))
+        bool plain = Path_IsPlainWalk(&bp->wp[bp->cur]), pass = Path_IsPassable(&bp->wp[bp->cur]);
+        for (int32_t k = bp->cur + 1; k <= j && pass; k++)
+        {
+            plain = plain && Path_IsPlainWalk(&bp->wp[k]);
+            pass  = Path_IsPassable(&bp->wp[k]);
+        }
+        // The walk test alone will not do for those: at the foot of a ledge
+        // getzrange's box reports the ledge's floor, and a bot 32 units under
+        // a crawl node "walked" to it (E2L5 202). Standing at its height too:
+        // at most a step over it, and less than a step under (a rise of 18
+        // to 20 units is a jump link where the settled eye cannot walk it,
+        // and this walk test does not replay that), with no jump under way.
+        int32_t const up = Path_FeetZ(p) - g_nav.nodes[bp->wp[j].node].pos.z;
+        if (!pass || (!plain && (!p->on_ground || p->jumping_counter != 0 || bp->jumpHold > 0 || up > (16 << 8) || up < -PLAYER_STEP_HEIGHT)))
             continue;
 
         int32_t maxDrop;
-        if (BotNav_CanWalkTo(&p->pos, p->cursectnum, bp->wp[j].node, &maxDrop, NULL, p->on_ground ? Path_FeetZ(p) : INT32_MIN) && maxDrop < PLAYER_STEP_HEIGHT)
+        bool    crouched;
+        if (BotNav_CanWalkTo(&p->pos, p->cursectnum, bp->wp[j].node, &maxDrop, NULL, p->on_ground ? Path_FeetZ(p) : INT32_MIN, &crouched)
+            && maxDrop < PLAYER_STEP_HEIGHT && (plain || !crouched))
         {
+            if (bot_debug && !plain)
+                OSD_Printf("SKIPPAST p%d wp %d (node %d type %d) -> %d (node %d type %d) of %d at %d %d sect %d feet %d\n", playerNum, bp->cur, bp->wp[bp->cur].node,
+                           bp->wp[bp->cur].linkType, j, bp->wp[j].node, bp->wp[j].linkType, bp->len, p->pos.x, p->pos.y, p->cursectnum, Path_FeetZ(p));
             bp->cur        = j;
             bp->avoidUntil = 0;  // Feelers look again on the new leg.
             return true;
@@ -3335,7 +3365,10 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
         dist     = Path_Dist2D(target.x - p->pos.x, target.y - p->pos.y);
     }
 
-    if (advanced || (gameTick & 7) == (playerNum & 7))
+    // On a jump, drop or crawl, look every other tick: the far side of one is
+    // a few ticks' run away.
+    if (advanced || (gameTick & 7) == (playerNum & 7)
+        || (p->on_ground && ((gameTick ^ playerNum) & 1) == 0 && !Path_IsPlainWalk(&bp->wp[bp->cur]) && Path_IsPassable(&bp->wp[bp->cur])))
     {
         // A skip moves the waypoint (usually further away): the best distance
         // so far was measured to the old one, so the next distance is only a

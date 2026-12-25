@@ -2230,3 +2230,32 @@ All 41 maps, two seeds, against the ninth batch:
 
 Per map, dumb seconds per bot-minute: E4L2 1.29 -> 0.29, E1L5 1.12 -> 0.88; E3L5 0.51 -> 1.04 (jumps from 121/153 onto the ledges 60/61, links this batch did not touch; the spot was there before with 13 s, now 31: next). E2L4's stranded seconds rose 1.6 with the same number of `STRANDED` events in four seeds (how long a bot spawned in the end area lives).
 
+### Past a waypoint at a run; one-sided rails (2026-12-26, eleventh batch)
+
+**E3L5 60/61** (the spot the tenth batch left): two crawl windows, 48 units high and 181 deep, between an upper room (121, the window 24 to 40 units over its floor) and a lower one (153, 76 to 100 under it). A trace showed bots going through at 170 units a tick: on the ground in the window for one tick, 98 units from the landing node (reached means within 48 before a crawl link), out in the far room the next. They turned round and pushed at the ledge under the window until the stuck check replanned, and its hop sometimes carried them back through, where the same happened from the other side.
+
+`Path_SkipAhead` skipped only along plain walks. It now also skips past jump, drop and crouch links without a door or lift, on evidence that they are behind the bot: on the ground, not in a jump, feet within a step of the target waypoint's height, and a standing walk with no drop gets there (`BotNav_CanWalkTo` reports whether only its crouched retry passed). While the current link is one of those it looks every other tick. The first version had no height test and made things worse elsewhere (E2L5 202: a bot 32 units under a crawl node "walked" to it, because getzrange's box reports a ledge's floor from its foot; crouch stuck events 33 -> 44).
+
+**One-sided rails.** The tenth batch cut E2L7's lower bunks (366/368, 28 nodes) off: a bot that got onto one failed every plan. Their side rails are one-sided blocking sprites, passed from behind, and the nodes on the rail's line are reached only from behind; `Nav_BarsCrossed` took a start on the line for the front. Now a one-sided sprite blocks only a line that starts strictly in front of it.
+
+From the review of the tenth batch: a fence door is opened straight to the height found at the marking, and the prefilter around a sprite is 8192 units (a sprite over 4,000 long was missed near its ends).
+
+All 41 maps, two seeds, against the tenth batch:
+
+| | tenth batch | eleventh batch |
+|---|---|---|
+| stuck events / bot-min | 0.39 | 0.40 |
+| stuck s / bot-min | 3.46 | 3.44 |
+| dumb stuck s / bot-min | 0.77 | 0.78 |
+| jump stuck events | 107 | 100 |
+| repaths / bot-min | 1.00 | 0.95 |
+| rooms visited % | 83.0 | 83.4 |
+| items picked | 15,793 | 15,896 |
+| goals failed | 159 | 166 |
+
+E3L5: stuck events at the windows 16 -> 0, dumb seconds per bot-minute 1.04 -> 0.58; about 470 skips past such links per sweep of 41 maps. The total did not move (the other maps' differences are the usual scatter between two matches). The review added two conditions before the last sweep: the feet at most 16 units under the target (a rise of 18 to 20 units is a jump link where the settled eye cannot walk it, and the walk test does not replay that) and no jump hold pending.
+
+One sweep before the last had nine stuck events of one kind on E4L4 in one seed, bots standing on the lip of booth 168's counter; not from the skip (no skip by those bots), and none in the last sweep. Found there and left open: the counter sector 167 has 32 units of room, and its portal lets a player in only with the eye in a band 8 units high (20 over its floor, 4 under its ceiling). A crouched eye is under the band; a standing eye is pressed to the top of it after each tick but is above it when clipmove runs. The build's link passes with the eye on its way down from standing. Ducking when stalled was tried: the low eye makes the counter's front a wall, pushmove throws the bot back off the lip, and it jumps up again.
+
+Determinism: E1L1, E2L4, E4L2, E3L5, E2L7, E4L4.
+
