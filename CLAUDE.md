@@ -525,8 +525,18 @@ Things that will bite you:
   so slopes over 1,520 stop there. `Nav_SettleQuakes` builds such sectors in their final state (`nav: sect N gives way` with
   `bot_debug 1`; E2L8's corridor 538/539 becomes a ramp into the caves, 20 sectors on 10 maps).
 - `Path_LedgeAhead` also jumps a low upright blocking sprite (E1L1's hydrant 215, 19 units high).
-- A shrunk player's `pos.z` is 24 units under the floor's height and its jump rises about 8 units: a shrunk bot fails every jump
-  link (open; E3L2 131, E4L4 229/245). `STUCKW` lines with the eye under the floor are shrunk bots.
+- A shrunk player's `pos.z` is 24 units under the floor's height, its jump rises about 8 units, clipmove takes any floor over a
+  unit higher for a wall, and it takes nothing (GAME.CON: `ifp pshrunk`). A shrunk bot (sprite yrepeat < 32) plans through no
+  upward walk, crouch or jump link (`astarShrunk`; sloped floors excepted), drops a plan made at the other size (`planShrunk`),
+  uses no feelers and no ledge jump, and has no item goal. `STUCKW` lines with the eye under the floor are shrunk bots.
+- Pickups: GAME.CON hands a thing out only to the nearest live player, within 844 (`RETRIEVEDISTANCE`) in `A_FindPlayer`'s measure
+  (|dx| + |dy| + |eye z - thing z + 28 units| / 16: up to 80 units under the eye or 24 over it), in sight from 0 to 41 units over
+  the thing, and not in its first six ticks back (`ifcount 6`; `move` resets the count at the respawn). A bot that arrived and did
+  not get it leaves it alone for three minutes (`noTakeSprite`, `NOTAKE` log line), at once when it is out of sight or out of
+  height reach. `p->truefz` is the sector's floor also under a sprite walkway, and `on_ground` stays set under water: neither says
+  a bot stands on the floor (`onFloor` in `BotPath_MoveToInner`).
+- `mv.arrived` from `BotPath_MoveTo` can be the end of a detour (a switch's stand node), not the goal: check the distance before
+  acting on it.
 - Offline probes such as `bot_simwalk` need the map loaded: queue them with `bot_at <tick> "<command>"`.
 - Windows headers define `near` and `far` as macros: don't use them as names (the Windows
   CI build catches this).

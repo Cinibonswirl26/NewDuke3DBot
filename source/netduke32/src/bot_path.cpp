@@ -671,6 +671,7 @@ static bool Path_GiveUpOn(BotPath_t *bp, int16_t sect, int32_t ticks)
 }
 
 static BotPath_t const *astarBot;           // Bot we are planning for (NULL: no per-bot state).
+static bool             astarShrunk;        // That bot is shrunk: no way up (Path_LinkUsable).
 static bool             astarIgnoreBlocks;  // Fallback search: shared failure blocks don't apply.
 static uint32_t         astarRouteSeed;     // The planning bot's route bias (0: none; Path_RouteBias).
 static bool             astarHeld;          // The bot is held on a teleporter pad (transporter_hold).
@@ -1182,6 +1183,20 @@ static bool Path_LinkUsable(NavLink_t const *l, int32_t from)
     if (Path_IntoTrap(from, l->to))
         return false;
 
+    // Shrunk, a player goes up nothing: the game sinks its eye 32 units a
+    // tick against the pull back to standing height, so it rides 24 units
+    // under the floor's height, clipmove takes any floor over a unit higher
+    // for a wall, and a jump rises about 8 units (E3L2 131, E4L4 229: bots
+    // jumped at a ledge on the spot until they grew back). A sloped floor is
+    // no step.
+    if (astarShrunk && from >= 0 && (l->type == NL_WALK || l->type == NL_CROUCH || l->type == NL_JUMP))
+    {
+        auto const a = &g_nav.nodes[from], b = &g_nav.nodes[l->to];
+        bool const slope = ((sector[a->sect].floorstat | sector[b->sect].floorstat) & 2) != 0;
+        if (b->pos.z < a->pos.z - (2 << 8) && (!slope || l->type == NL_JUMP))
+            return false;
+    }
+
     // Breakable wall still sealed: usable if this bot can set it off (and is
     // not already blowing one open, nor gave up on this one lately). On a
     // switch detour too: E4L11's switch 514 is buried in a crater.
@@ -1507,6 +1522,7 @@ static int32_t AStar_Search(BotPath_t const *bp, int32_t start, int32_t goalNode
         astarFuel        = (pn >= 0 && g_player[pn].ps) ? g_player[pn].ps->inv_amount[GET_JETPACK] : 0;
         astarHeld        = (pn >= 0 && g_player[pn].ps) ? g_player[pn].ps->transporter_hold != 0 : false;
         astarBot         = bp;
+        astarShrunk      = pn >= 0 && g_player[pn].ps && g_player[pn].ps->i >= 0 && sprite[g_player[pn].ps->i].yrepeat < 32;
         astarStart       = start;
         astarStartSect   = (pn >= 0 && g_player[pn].ps) ? g_player[pn].ps->cursectnum : -1;
         astarStartBoxed  = Path_NodeBoxedIn(start);
@@ -1642,6 +1658,7 @@ static bool Path_NodeHasWayOut(int playerNum, int32_t node)
     astarFuel    = p->inv_amount[GET_JETPACK];
     astarHeld    = p->transporter_hold != 0;
     astarBot     = &botPaths[playerNum];
+    astarShrunk     = sprite[p->i].yrepeat < 32;
     astarStart   = node;
     astarStartSect = p->cursectnum;
     astarStartBoxed = Path_NodeBoxedIn(node);
@@ -1888,7 +1905,8 @@ bool BotPath_Plan(int playerNum, vec3_t const *goal, int16_t goalSect)
     bp->valid    = 0;
     bp->goalPos  = *goal;
     bp->goalSect = goalSect;
-    bp->planTick = gameTick;
+    bp->planTick   = gameTick;
+    bp->planShrunk = sprite[g_player[playerNum].ps->i].yrepeat < 32;
     bp->plans++;
     bp->noWay = bp->unreached = 0;
 
@@ -2036,6 +2054,7 @@ bool BotPath_CostField(int playerNum, int32_t maxExpand)
     astarFuel = g_player[playerNum].ps->inv_amount[GET_JETPACK];
     astarHeld  = g_player[playerNum].ps->transporter_hold != 0;
     astarBot   = &botPaths[playerNum];
+    astarShrunk     = sprite[g_player[playerNum].ps->i].yrepeat < 32;
     astarStart = start;
     astarStartSect = g_player[playerNum].ps->cursectnum;
     astarStartBoxed = Path_NodeBoxedIn(start);
@@ -3350,7 +3369,13 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
 
     // Reached the goal itself?
     int32_t const goalDist = Path_Dist2D(goal->x - p->pos.x, goal->y - p->pos.y);
-    if (goalDist < 64 && (klabs(goal->z - Path_FeetZ(p)) < (32 << 8) || (p->on_ground && klabs(goal->z - p->truefz) < (32 << 8))))
+    // (The sector floor's height counts only for a player standing about on
+    // it: truefz is the sector's floor also under a walkway of sprites, and
+    // on_ground stays set under water. A bot 900 units over a gun in E2L4's
+    // reactor pit, or swimming 200 over one on a pool's floor, had "arrived".)
+    int32_t const feetZ   = Path_FeetZ(p);
+    bool const    onFloor = p->on_ground && sector[p->cursectnum].lotag != ST_2_UNDERWATER && klabs(feetZ - p->truefz) < (40 << 8);
+    if (goalDist < 64 && (klabs(goal->z - feetZ) < (32 << 8) || (onFloor && klabs(goal->z - p->truefz) < (32 << 8))))
     {
         out->arrived = 1;
         if (bp->valid)
@@ -3379,6 +3404,11 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
                 break;
             }
         }
+
+    // Shrunk, or grown back, since we planned: the plan is for the other size.
+    bool const shrunk = sprite[p->i].yrepeat < 32;
+    if (bp->valid && bp->planShrunk != (uint8_t)shrunk)
+        bp->valid = 0;
 
     // Replan when there is no path, the goal moved, or the path is stale.
     int32_t const goalMoved = Path_Dist2D(goal->x - bp->goalPos.x, goal->y - bp->goalPos.y);
@@ -3558,6 +3588,17 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
     // as progress: surfacing from a pool floor takes longer than the stuck
     // timer allows.
     int32_t steerNode = wp->node, warpGap = swimGap();
+    // The last stretch to a thing that lies deeper than the node beside it (a
+    // gun on the floor of a pool whose nodes swim higher): sinking to it is
+    // progress too. Without this a bot 2D-near counted as "as close as we can
+    // get" after half a second and left, 100 to 900 units over the thing
+    // (E2L9's devastator 94, E4L7's air tank 8, E2L4's pit).
+    if (underwater && lastWaypoint && !bp->partial && (unsigned)goalSect < (unsigned)numsectors && sector[goalSect].lotag == ST_2_UNDERWATER)
+    {
+        warpGap = klabs(p->pos.z - (goal->z - (24 << 8))) >> 8;
+        if (advanced)
+            bp->progressDist = dist + warpGap;
+    }
     if (bp->cur > 0 && (wp->linkType == NL_DIVE || wp->linkType == NL_SURFACE || wp->linkType == NL_TELEPORT))
     {
         int32_t const from     = bp->wp[bp->cur - 1].node;
@@ -3821,7 +3862,7 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
         bp->avoidUntil = 0;  // A new waypoint or plan: look again.
     if (dist > (lastWaypoint ? 128 : 96) && p->on_ground && wp->linkType == NL_WALK && !(wp->linkFlags & (NLF_DOOR | NLF_LIFT | NLF_BREAK))
         && !(g_nav.sectFrame && g_nav.sectFrame[p->cursectnum] >= 0) && sector[p->cursectnum].lotag != ST_1_ABOVE_WATER
-        && sector[p->cursectnum].lotag != ST_2_UNDERWATER)
+        && sector[p->cursectnum].lotag != ST_2_UNDERWATER && !shrunk)  // (A shrunk eye rides under the floor's height: every sector edge reads as a wall.)
     {
         int32_t const fa    = out->faceAngle;
         int32_t const ahead = min(dist, 512);
@@ -3887,7 +3928,7 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
             // its map). And a bot can be where its path is not: E3L7's
             // swinging pen 62/63 has a rim 64 units high, and one that fell
             // in while it stood open pushed at the rim until the match ended.
-            else if (p->on_ground && p->jumping_counter == 0 && bp->jumpHold <= 0 && gameTick - bp->progressTick > 8)
+            else if (p->on_ground && p->jumping_counter == 0 && bp->jumpHold <= 0 && gameTick - bp->progressTick > 8 && !shrunk)
             {
                 int32_t const rise = Path_LedgeAhead(playerNum, &target);
                 if (rise > (16 << 8) && rise <= NAV_TALL_JUMP)

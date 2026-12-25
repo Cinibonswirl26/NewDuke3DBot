@@ -46,6 +46,12 @@ typedef struct
     int16_t roamFailSect[8];
     int32_t roamFailUntil[8];
     uint8_t roamFailNext;
+    // Things we stood on and did not get, each left alone until its tick: out of sight in a niche (E2L7's chaingun 160),
+    // or more than a player's reach under a walkway (the game takes height into the pickup distance).
+    int16_t noTakeSprite[4];
+    int16_t noTakePic[4];  // What it was: sprite numbers are used again.
+    int32_t noTakeUntil[4];
+    uint8_t noTakeNext;
     int32_t phaseUntil, exploreUntil;  // Collect/explore phase switching.
     int32_t lastSeenTick[MAXPLAYERS];  // When we last saw each player (we only hunt players we have seen).
     int16_t lastSeenSect[MAXPLAYERS];

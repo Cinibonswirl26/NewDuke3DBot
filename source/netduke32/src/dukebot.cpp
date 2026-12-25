@@ -308,6 +308,8 @@ static void DukeBot_Init(int32_t playerNum)
     bot->shutIn        = 0;
     bot->roamFailNext  = 0;
     for (int32_t k = 0; k < ARRAY_SSIZE(bot->roamFailSect); k++) bot->roamFailSect[k] = -1, bot->roamFailUntil[k] = 0;
+    bot->noTakeNext = 0;
+    for (int32_t k = 0; k < ARRAY_SSIZE(bot->noTakeSprite); k++) bot->noTakeSprite[k] = -1, bot->noTakePic[k] = -1, bot->noTakeUntil[k] = 0;
     // Stagger the phases so bots don't all explore at once.
     bot->exploreUntil = 0;
     bot->phaseUntil   = gameTick + 10 * REALGAMETICSPERSEC + (playerNum * 4 * REALGAMETICSPERSEC) % BOT_COLLECT_TIME;
@@ -429,6 +431,11 @@ static void DukeBot_ChooseItem(int snum)
         {
             auto spr = &sprite[spriteNum];
             if (spriteNum == bot->lastGoalSprite)
+                continue;
+            bool noTake = false;
+            for (int32_t k = 0; k < ARRAY_SSIZE(bot->noTakeSprite); k++)
+                noTake |= bot->noTakeSprite[k] == spriteNum && bot->noTakePic[k] == spr->picnum && gameTick < bot->noTakeUntil[k];
+            if (noTake)
                 continue;
 
             // Respawning items count too, if they come back about when we would get there.
@@ -1068,6 +1075,15 @@ void DukeBot_GetInput(int snum, input_t *syn)
     if (bot->seekSpriteCooldown > 0)
         bot->seekSpriteCooldown--;
 
+    // Shrunk, a player takes nothing (every pickup in GAME.CON starts with "ifp pshrunk").
+    bool const shrunk = pSpr->yrepeat < 32;
+    if (shrunk && bot->goalSprite != -1)
+    {
+        bot->goalSprite          = -1;
+        bot->goalSpriteScore     = 0;
+        bot->seekSpriteFailCount = 0;
+    }
+
     if (bot->goalSprite != -1)
     {
         // Just taken (respawn timer only started): somebody - maybe us - got it.
@@ -1103,7 +1119,7 @@ void DukeBot_GetInput(int snum, input_t *syn)
         }
     }
 
-    if (!bot->seekSpriteCooldown && (bot->goalSprite == -1 || bot->seekSpriteFailCount > BOT_SEEK_LOOKFORBETTER))
+    if (!shrunk && !bot->seekSpriteCooldown && (bot->goalSprite == -1 || bot->seekSpriteFailCount > BOT_SEEK_LOOKFORBETTER))
         DukeBot_ChooseItem(snum);
 
     // ---- Situation ----------------------------------------------------------
@@ -1281,8 +1297,42 @@ void DukeBot_GetInput(int snum, input_t *syn)
                 if (DukeBot_ItemRespawnTicks(bot->goalSprite) > DukeBot_RespawnSlack(bot->goalSpriteScore) + 2 * REALGAMETICSPERSEC)
                     bot->seekSpriteFailCount = BOT_SEEK_GIVEUP + 1;
             }
-            else if (mv.arrived)
-                bot->seekSpriteFailCount += 30;  // On top of it but it's still there: let it go.
+            else if (mv.arrived && (gItemSpr->statnum != STAT_ACTOR || actor[bot->goalSprite].t_data[0] >= 8)
+                     && klabs(p->pos.x - gItemSpr->x) + klabs(p->pos.y - gItemSpr->y) < 640)
+            {
+                // On top of it but it's still there: let it go, and leave it
+                // alone for three minutes. (Not in the first ticks after it
+                // came back: GAME.CON hands nothing out before "ifcount 6",
+                // and a bot that had waited on the spot gave up a tick early.
+                // A thing no player has seen yet is asleep and counts nothing.
+                // Not far from it either: the path code also reports the end
+                // of a detour, and a thing on a train has moved on.)
+                // At once when it is out of the game's reach from here: out
+                // of sight in a niche (the game looks from 0 to 41 units over
+                // the thing), or with the height alone over 844 in
+                // A_FindPlayer's measure (USER.CON's RETRIEVEDISTANCE): under
+                // a walkway. A swimmer can still sink to it.
+                bool const sees = cansee(gItemSpr->x, gItemSpr->y, gItemSpr->z - (8 << 8), gItemSpr->sectnum, p->pos.x, p->pos.y, p->pos.z, pSpr->sectnum)
+                                  || cansee(gItemSpr->x, gItemSpr->y, gItemSpr->z - (40 << 8), gItemSpr->sectnum, p->pos.x, p->pos.y, p->pos.z, pSpr->sectnum);
+                bool const zOut = (klabs(p->pos.z - gItemSpr->z + (28 << 8)) >> 4) >= 844 && sector[p->cursectnum].lotag != ST_2_UNDERWATER;
+                bot->seekSpriteFailCount += (!sees || zOut) ? BOT_SEEK_GIVEUP + 1 : 30;
+                if (bot->seekSpriteFailCount > BOT_SEEK_GIVEUP)
+                {
+                    bot->noTakeSprite[bot->noTakeNext] = bot->goalSprite;
+                    bot->noTakePic[bot->noTakeNext]    = gItemSpr->picnum;
+                    bot->noTakeUntil[bot->noTakeNext]  = gameTick + 180 * REALGAMETICSPERSEC;
+                    bot->noTakeNext                    = (bot->noTakeNext + 1) % ARRAY_SSIZE(bot->noTakeSprite);
+                    if (bot_debug)
+                    {
+                        int       nd = 0;
+                        int const np = A_FindPlayer(gItemSpr, &nd);
+                        OSD_Printf("NOTAKE p%d item %d pic %d at %d %d %d sect %d, bot at %d %d %d sect %d, sees %d, score %d, owner %d count %d, nearest p%d %d\n",
+                                   snum, bot->goalSprite, (int)gItemSpr->picnum, (int)gItemSpr->x, (int)gItemSpr->y, (int)gItemSpr->z, (int)gItemSpr->sectnum,
+                                   p->pos.x, p->pos.y, p->pos.z, p->cursectnum, (int)sees, DukeBot_GetSpriteScore(snum, bot->goalSprite), (int)gItemSpr->owner,
+                                   (int)actor[bot->goalSprite].t_data[0], np, nd);
+                    }
+                }
+            }
             else if (botPaths[snum].stuckEvents && (bot->cycleCount & 15) == 0)
                 bot->seekSpriteFailCount++;
         }
@@ -1294,7 +1344,8 @@ void DukeBot_GetInput(int snum, input_t *syn)
             // Unreachable: try another in a moment, and none in that sector
             // for two minutes when the search found no way there (not when
             // the trouble is where we stand).
-            if (bot->roamNode >= 0 && botPaths[snum].noWay)
+            // (Not while shrunk: then there is no way up anything.)
+            if (bot->roamNode >= 0 && botPaths[snum].noWay && !shrunk)
             {
                 bot->roamFailSect[bot->roamFailNext]  = g_nav.nodes[bot->roamNode].sect;
                 bot->roamFailUntil[bot->roamFailNext] = gameTick + 120 * REALGAMETICSPERSEC;

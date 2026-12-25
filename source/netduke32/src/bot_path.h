@@ -129,6 +129,7 @@ typedef struct
     vec2_t         standStallPos;                  // On a switch detour: where the bot last stood, and since when
     int32_t        standStallTick;                 // (held up short of the stand node, it presses from there).
     int32_t        standStallSeen;                 // The last tick that looked.
+    uint8_t        planShrunk;                     // The bot was shrunk when this path was planned.
 
     int32_t lastCallTick;  // Last tick MoveTo ran (combat skips it).
     uint32_t routeSeed;    // This life's route bias (BotPath_NewLife; 0: none).

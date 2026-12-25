@@ -2393,3 +2393,37 @@ Door stuck events went up because more links know their door: stops that were "p
 Open, from this batch: shrunk bots (no jumps while shrunk, and keep away from enemies); items a bot cannot take (give the item up after an arrival that did not take it); the 68 tall jumps from E2L8's collapsed ramp 539 back up to corridor 536 (16 dumb seconds in two seeds); E3L1 241's jumps from the water onto the ramp's rim (26 dumb seconds in four seeds, as before); E1L5's falls in 227, 245 and 163; and `Nav_SettleQuakes` should save a touchplate floor with `Nav_SaveSector` (in a breakable sector or an ST25 doorway, which `Nav_OpenDoors` also saves, the two restores would run in the wrong order; no Atomic map has one, and the build would log it).
 
 Determinism: E1L1, E2L4, E4L2, E2L8, E2L9, E3L2, E1L5.
+
+### Shrunk bots and things a bot stands at but does not get (2026-12-25, sixteenth batch)
+
+The two faults the fifteenth batch made countable, and what they led to.
+
+1. **Shrunk bots plan as shrunk.** The game sinks a shrunk player's eye 32 units a tick against the pull back to standing height, so it rides 24 units under the floor's height: clipmove takes any floor over a unit higher for a wall and a jump rises about 8 units. `Path_LinkUsable` refuses upward walk, crouch and jump links for a shrunk bot (`astarShrunk`, set wherever `astarBot` is; a sloped floor is no step), a plan made at the other size is dropped (`BotPath_t.planShrunk`), and a shrunk bot neither jumps at a ledge ahead nor uses the feelers (from an eye under the floor's height every sector edge reads as a wall: bots zigzagged on level ground). It takes nothing either (every pickup in GAME.CON starts with `ifp pshrunk`), so it drops its item goal and chooses none, and a failed patrol plan made while shrunk does not put the sector on the two-minute list.
+2. **A respawned thing takes six ticks to hand itself out** (GAME.CON's `ifcount 6`; `move` resets the count when it comes back). A bot that had waited on the spot counted "on top of it and still there" for five ticks and gave up one tick early. The count runs only for a thing whose own count is 8 or more (a thing no player has seen yet is asleep in STAT_ZOMBIEACTOR and counts nothing: it is given up as before).
+3. **Things left alone for three minutes** (`BotAI_t.noTakeSprite[4]` with the picture, since sprite numbers are used again). A bot that arrived, with the thing still there after five ticks, or at once when it is out of the game's reach from where the path ended (out of sight looking from 8 and 40 units over it, as the game looks from 0 to 41; or the height alone over 844 in `A_FindPlayer`'s measure, unless the bot swims and can still sink), remembers it. Before, only the last goal was skipped, so the same thing was chosen again after one other goal (E2L7 54: the chaingun in niche 369, 11 dumb seconds -> 2; E4L2's ammo 312 behind a wall; E2L4's devastator on the reactor pit's floor under the catwalk). Only within 640 units of the thing: the path code also reports the end of a detour as an arrival, and a thing on E3L6's train has moved on.
+4. **"Arrived" by the sector floor's height only when standing on it.** `p->truefz` is the sector's floor also under a walkway of sprites, and `on_ground` stays set under water: a bot 900 units over the gun in E2L4's pit, or swimming 200 over one on a pool's floor (E2L9 94, E4L7's air tank 8), had arrived on every tick. Under water the height to the goal now counts in the progress measure on the last stretch, so the "as close as we can get" arrival does not fire while the bot sinks.
+
+Tried and not kept: steering at the last node, not the goal, until a drop or jump that ends the path is done. Bots then took the 870-unit drop into E2L4's reactor pit for the devastator (4 more fall deaths in two seeds) and dumb seconds rose on E1L5 and E1L2.
+
+All 41 maps, seeds 1 and 2, 9,000 ticks, 8 players:
+
+| | fifteenth batch | sixteenth batch |
+|---|---|---|
+| stuck events / bot-min | 0.32 | 0.30 |
+| stuck s / bot-min | 3.22 | 3.12 |
+| dumb stuck s / bot-min | 0.64 | 0.57 |
+| of which path | 0.55 | 0.50 |
+| stranded s / bot-min | 0.31 | 0.30 |
+| rooms visited % | 83.3 | 83.2 |
+| items picked | 16,074 | 16,772 |
+| kills | 6,189 | 6,252 |
+| jump and crouch stuck events | 128 | 108 |
+| failed plans, same component | 102 | 124 |
+| dumb seconds of shrunk bots | 86 | 51 |
+| dumb seconds on E2L7 | 1.39 | 0.91 |
+
+Failed plans went up because a shrunk bot's plan to anything higher now fails, where before it was made and could not be walked.
+
+Open: a shrunk bot should keep away from enemies (it is stepped on); its remaining dumb seconds (51) are mostly plans that fail; the drop link into E2L4's reactor pit should not be there or should be deadly; `NOTAKE` (`bot_debug 1`) lists what bots give up on (263 in 82 matches: a third respawn markers, the rest out of sight or under a walkway).
+
+Determinism: E1L1, E2L4, E4L2, E3L2, E4L4, E2L9, E2L7.
