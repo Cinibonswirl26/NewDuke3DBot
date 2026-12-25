@@ -41,6 +41,11 @@ typedef struct
     int32_t patrolUntil;               // gameTick at which we pick a new patrol spot.
     int32_t confinedUntil;             // gameTick until which we patrol only what we can reach (shut in, DukeBot_ChoosePatrol).
     uint8_t shutIn;                    // Behind a shut lock that opens only from its other side (set by the patrol choice): look again soon.
+    // Sectors of patrol spots that a plan found no way to, each left alone until its tick: a secret we cannot get to
+    // scores highest every time (E1L4: one bot planned to the same one seven times, standing a few seconds each time).
+    int16_t roamFailSect[8];
+    int32_t roamFailUntil[8];
+    uint8_t roamFailNext;
     int32_t phaseUntil, exploreUntil;  // Collect/explore phase switching.
     int32_t lastSeenTick[MAXPLAYERS];  // When we last saw each player (we only hunt players we have seen).
     int16_t lastSeenSect[MAXPLAYERS];

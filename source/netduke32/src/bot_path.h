@@ -93,6 +93,8 @@ typedef struct
     int16_t fanSprite;     // Fan in our way that we are shooting...
     int32_t fanUntil;      // ...until this tick (none once it has passed)...
     int32_t fanRestUntil;  // ...then leave fans alone until this tick.
+    int32_t fanDist;       // How far off it was when we took aim (one that a conveyor carries off is let go).
+    int16_t glassWall1;    // A pane of glass in our way that we are shooting instead of a fan: its wall + 1, else 0.
 
     vec3_t  safePos;  // Last position where we stood on safe ground.
     int32_t safeTick;
@@ -162,6 +164,8 @@ typedef struct
     // Blowing open a breakable wall: shoot at aimSprite (centre at aimZ).
     uint8_t fire;
     int16_t aimSprite;
+    int16_t aimWall;  // With no aimSprite: shoot at this wall (a pane of glass) at aimX, aimY, else -1.
+    int32_t aimX, aimY;
     int32_t aimZ;
     int16_t wantWeapon;  // Weapon to switch to (-1: keep).
     uint8_t detonate;    // Out of our pipebombs' blast: set them off (fire, holding the detonator).

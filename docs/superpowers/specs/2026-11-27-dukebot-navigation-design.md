@@ -2167,3 +2167,40 @@ What E1L5's pit and cave really are (map data), for whoever takes on the rest:
 - The tunnel 82 from the pit to the cave system (1,731 nodes, entered in the graph only by jetpack) is blocked by the platform 34 as it stands at rest: hand switch 382 (lotag 3133) turns the platform 90 degrees and opens a lane 352 units wide to the tunnel's mouth. The graph is built with bridges at rest, so it has no link there. With the platform turned, the jump to ledge 38 is gone (its end is 924 units away).
 - In the cave, hand switch 397 (lotag 4770) raises eleven SE31 floors (88-98) into a spiral staircase up to 280, 407 and 408; the build puts two-state movers in the state with more headroom, so the steps are down. 408's "window" 223 is 192 wide between two 12-unit slits: no player's box fits, and its one node is junk. Touchplate 7777 in 408 sets off the canyon's earthquake (77-80). Switch 142 in 410 raises 411 to the niche 412. The way out of the cave is back through the tunnel.
 - So the cave needs links that exist only with a bridge turned (and a detour to turn it back for the jump out). Not done: no bot reaches the cave on foot today, so it costs exploration, not stranded time.
+
+### Glass panes, a switch judged from where the bot stands, a barrel on a conveyor (2026-12-26, ninth batch)
+
+Five changes, found by following failed plans and the dumb stuck seconds they led to.
+
+- **A switch's stand node off its sector's floor (`NavSwitch_t.standOver`).** E4L7's door 60 (an ACTIVATORLOCKED) has its access switch in corridor 116, and the node to press it from rests 8 units over its sloped sector floor, on the corridor's sill. The build judged Use reach from the node's height; `Path_SwitchLive` judged it from the sector floor, 8 units lower, and called the switch dead: 50 "no switch can be reached" give-ups in four seeds, bots shut in behind the door for most of a match. The runtime check now adds the height the node rested over the floor at the build. 45 switches on all maps have such a node (`nav: switch ... units over its sector`). On E4L7 over four seeds: give-ups 50 -> 0, `CONFINED` lines 275 -> 32, goals failed 17 -> 6, dumb seconds 0.96 -> 0.76 per bot-minute. No other map's match changed.
+- **Glass panes (`BotNav_GlassWall`, `Nav_IndexGlass`, `Path_GlassAhead`).** A blocking masked wall with GLASS or STAINGLASS1 over it breaks at any hit and stops blocking (`A_DamageWall`); the graph treated the 101 of them (17 maps) as walls. E4L4's gate force fields have their outside switches in two ticket booths (166, 168) behind glass at the back of a counter: with the fields up, bots behind the gate failed plan after plan (128 `CONFINED` lines in two seeds). The build takes the block bit off glass with the bars and turnstiles, and a bot whose next step runs into a pane stands and shoots it at its nearest point, at the middle of the opening's height (the pane is looked for only in sectors within two of one; a bot on the counter has its centre in the room outside). The fan-shooting code carries it: `glassWall1`, `BotMove_t.aimWall`.
+- **A jump from a crouch node.** The booth's link runs from a node on the counter's lip, under an opening 32 units high, and the game starts no jump with 56 units or less of room: what the build proved was the key held while the player walked across the counter and dropped in. The follower pressed jump within 128 units of the take-off, walked on, and went back to the take-off when the hold ran out, to and fro (20 stuck events in four seeds on E4L4). From a crouch take-off it now holds the key all the way and never goes back: 20 -> 4. The same cleared E2L6's vent 335, a "jump" between two crouch nodes on a flat floor (7 stuck events in two seeds -> 0).
+- **A prop that moves ahead of the bot.** The glass opened a route on E1L4 up conveyor shaft 282, which carries a nuke barrel at 8 units a tick; a bot behind it made "progress" every other tick, never stalled, and so never looked for a prop in its way (29 dumb seconds in two seeds, the bot holding full speed and moving 8 units a tick). A bot on the ground moving under 24 units a tick now looks at once, and lets go of a prop that has moved 256 units further off than when it took aim (`fanDist`; a fixed distance re-armed the aim every tick on wide props: 4,030 `FAN` lines for one rubber can on E4L1).
+- **Patrol spots with no way to them (`roamFailSect`).** A secret behind a breakable or a lock scores highest every time the bot picks a patrol spot, and each plan that finds no way costs a second or two of standing (E1L4: one bot, seven plans to the same secret; E4L3 176 and 274). The spot's sector is left alone for two minutes, only when the search itself found no way (not when the trouble is the start).
+- **Start node beside a one-shot room.** A bot that respawns over E3L3's water 151 beside the platform 91 (a one-shot room that has not arrived) took a platform node as its start and failed two plans; `Path_BotNode` takes a node of the bot's own sector instead, as for swimmers beside a trap.
+
+All 41 maps, 2 seeds, against a1edd9b. 15 graphs differ (the maps with glass a node or link runs into): 6 more nodes, 991 more links, 167 more nodes in the main parts, 6 more items reachable.
+
+| metric | before | after |
+|---|---|---|
+| stuck events /bot-min | 0.42 | 0.39 |
+| stuck s /bot-min | 3.48 | 3.45 |
+| dumb (noplan + noway + path) | 0.87 | 0.79 |
+| of which path | 0.76 | 0.68 |
+| stranded s /bot-min | 0.45 | 0.33 |
+| stranded s /bot-min, E4L3 | 4.73 | 0.00 |
+| goals failed | 237 | 174 |
+| failed plans, same component | 184 | 122 |
+| door stuck events (count) | 71 | 61 |
+| rooms visited % | 83.9 | 83.6 |
+| item reach % | 84.0 | 84.2 |
+| items picked | 15,670 | 15,854 |
+
+28 `GLASS` lines in the two seeds (E1L4, E4L3, E4L4, E4L6, E4L11). E4L3's stranded time was bots shut in behind a pane. Worse: E2L6 (dumb 1.31 -> 1.63: more seconds at spots it had before, 307, 16 and 184), E2L4 (stranded +0.55, the end area's spawn, as before).
+
+Determinism: `determinism.sh` with `SEED=1`, 4000 ticks, 8 players on E1L1, E2L4, E4L2, E4L4, E4L7, E1L4, E4L3 and E3L3; the determinism-reviewer on the diff, twice (no desync hazards; its four correctness findings fixed: the glass branch counts as progress, the aim point, letting go of a pane the bot has left or died at, patrol spots barred only on "no way").
+
+Still open, from this batch's survey:
+- E2L6 307, 16, 184: dumb path seconds.
+- E2L2 105 -> 107: gate bridges 101/108 whose switch stands behind the gate (26 failed plans); E2L8 lock 218 with no switch a bot reaches; E2L4 356/357.
+- Dumb "path" seconds by spot: E4L2 129, E2L2 157, E2L8 510, E1L2 84, E4L11 208, E4L1 152, E3L10 64, E2L1 4.

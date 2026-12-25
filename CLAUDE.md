@@ -452,6 +452,22 @@ Things that will bite you:
 - The follower's "a swing panel stands across my next links" check must allow what A* allows (`Path_LinkUsable`: the
   first link, by a bot in the panel's sector or from a start node in it). A plan made and dropped every tick shows as
   `STUCKW` lines with `planned 0 ago` and no `STUCK` event.
+- Glass panes (`BotNav_GlassWall`: a two-sided blocking masked wall with GLASS or STAINGLASS1 over it; 101 on 17 maps)
+  break at any hit and stop blocking. The build takes their block bit off with the bars and turnstiles (`navBarWall`),
+  and a bot whose next step runs into one stands and shoots it (`Path_GlassAhead`, looked for only in sectors within two
+  of a pane; `GLASS` log line; aimed at the pane's nearest point, `BotMove_t.aimWall`). E4L4's gate fields have their
+  outside switches in ticket booths behind glass at the back of a counter.
+- A switch's stand node can rest over its sector's floor (on a sill beside it, on a sloped floor's edge):
+  `NavSwitch_t.standOver`, so `Path_SwitchLive` judges Use reach from where the bot will stand (E4L7's access switch for
+  door 60 was "dead" by 8 units). `nav: switch ... units over its sector` with `bot_debug 1` (45 switches).
+- A prop that moves ahead of a bot never stalls it (E1L4's conveyor carries a nuke barrel up shaft 282 at 8 units a
+  tick): a bot on the ground moving under 24 units a tick looks for a prop in its way at once, and lets go of one that
+  has moved 256 units further off than when it took aim (`fanDist`).
+- A jump link from a crouch node (on the lip of a counter under a low opening) is the jump key held while the player
+  walks across: the game starts no jump with 56 units or less of room. The follower holds the key and never walks back
+  to the take-off (E4L4's booths: bots walked to and fro at the counter).
+- A patrol spot whose plan found no way is left alone, with its whole sector, for two minutes (`roamFailSect`): a secret
+  behind a breakable scored highest every time, and each failed plan is a second or two of standing.
 - `mapinfo.py`'s sector dicts carry `floorstat`, `ceilingstat`, the slopes and `extra`; sprite dicts `pal` and `extra`.
   The game sets every sector's `extra` to 256 at load (an ST30 turns 90 degrees).
 - Windows headers define `near` and `far` as macros: don't use them as names (the Windows

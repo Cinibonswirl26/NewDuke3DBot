@@ -123,6 +123,9 @@ typedef struct
 {
     vec3_t  pos;        // Wall midpoint / sprite position.
     int32_t standNode;  // Node to stand on while pressing it.
+    // How far that node rests over (negative) its sector's floor with the map at rest: on a ledge beside it or on
+    // a sprite. 0 when it stands on the floor, or where the build moved the floor.
+    int32_t standOver;
     int16_t faceAngle;  // Angle to face from the stand node.
     int16_t lotag;
     int16_t wallNum, spriteNum;
@@ -313,6 +316,8 @@ bool   BotNav_FrameMoving(int32_t f);
 bool BotNav_SEDoorMoving(int16_t sect);
 bool   BotNav_IsFenceDoor(int16_t sect);
 bool   BotNav_FenceShut(int16_t sect);
+bool   BotNav_GlassWall(int32_t w);
+bool   BotNav_GlassNear(int16_t sect);
 bool   BotNav_RiserUp(NavSwitch_t const *sw);
 bool   BotNav_MoversMoving(int16_t sect);
 // One-shot rooms: whether a sector is one, whether it has reached its final

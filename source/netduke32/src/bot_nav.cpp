@@ -74,6 +74,48 @@ bool BotNav_IsFenceDoor(int16_t sect)
     return g_nav.sectSEDoor && (unsigned)sect < (unsigned)numsectors && g_nav.sectSEDoor[sect] == 2;
 }
 
+// A pane of glass in one piece: a blocking masked wall that any bullet
+// breaks (A_DamageWall: GLASS and STAINGLASS1 lose their block bits at a
+// hit on the pane; a shot must be stopped by it, so the hitscan bit too).
+// The graph is built as if every pane were broken: a bot with one in its way
+// shoots it (Path_GlassAhead). E4L4's ticket booths hold the switches for
+// the force fields at the park's gate, and E1L3 has a spawn room behind one.
+bool BotNav_GlassWall(int32_t w)
+{
+    if ((unsigned)w >= (unsigned)numwalls || wall[w].nextwall < 0 || wall[w].nextsector < 0)
+        return false;
+    int32_t const need = CSTAT_WALL_BLOCK | CSTAT_WALL_MASKED | CSTAT_WALL_BLOCK_HITSCAN;
+    if ((wall[w].cstat & need) != need || (wall[w].overpicnum != GLASS && wall[w].overpicnum != STAINGLASS1))
+        return false;
+    int16_t const ns = wall[w].nextsector;
+    return sector[ns].floorz != sector[ns].ceilingz;
+}
+
+// Sectors with a pane of glass at map load, their neighbours and theirs:
+// where a bot looks for a pane in its way (a bot up against the pane at the
+// back of a counter still has its centre in the room in front of it).
+static uint8_t navSectGlass[MAXSECTORS];
+
+bool BotNav_GlassNear(int16_t sect)
+{
+    return (unsigned)sect < (unsigned)numsectors && navSectGlass[sect];
+}
+
+static void Nav_IndexGlass(void)
+{
+    Bmemset(navSectGlass, 0, sizeof(navSectGlass));
+    for (int16_t s = 0; s < numsectors; s++)
+        for (int32_t w = sector[s].wallptr, we = w + sector[s].wallnum; w < we; w++)
+            if (BotNav_GlassWall(w))
+                navSectGlass[s] = 3;
+    for (int32_t level = 3; level > 1; level--)
+        for (int16_t s = 0; s < numsectors; s++)
+            if (navSectGlass[s] == level)
+                for (int32_t w = sector[s].wallptr, we = w + sector[s].wallnum; w < we; w++)
+                    if (wall[w].nextsector >= 0 && !navSectGlass[wall[w].nextsector])
+                        navSectGlass[wall[w].nextsector] = (uint8_t)(level - 1);
+}
+
 // Not where its fence is out of the way (movers stop within two steps of
 // their target).
 bool BotNav_FenceShut(int16_t sect)
@@ -1205,6 +1247,14 @@ static void Nav_OpenDoors(void)
                 }
         }
     }
+
+    // Panes of glass: broken by the first shot, so no wall to the graph.
+    for (int32_t w = 0; w < numwalls; w++)
+        if (BotNav_GlassWall(w) && navNumBars < ARRAY_SSIZE(navBarWall))
+        {
+            navBarWall[navNumBars] = (int16_t)w, navBarCstat[navNumBars++] = wall[w].cstat;
+            wall[w].cstat &= ~CSTAT_WALL_BLOCK;
+        }
 
     Nav_PlaceDoorShocks();
 }
@@ -4721,6 +4771,27 @@ static void Nav_AddSwitch(int16_t wallNum, int16_t spriteNum)
 
     auto const n = &g_nav.nodes[sw.standNode];
     sw.faceAngle = getangle(sw.pos.x - n->pos.x, sw.pos.y - n->pos.y);
+    // A node near a wall can rest on the floor of the sector beside it, or on
+    // a sprite, well over its own sector's floor (E4L7's access switch 131 for
+    // door 60: its node in the yard 116 stands on the sill of the door's
+    // corridor, 68 units up, and the switch is at that height). The follower
+    // asks whether Use reaches a switch from the floor as it is now
+    // (Path_SwitchLive): give it the difference, when the map at rest (as it
+    // is here) holds a player at the node's height.
+    {
+        int32_t const sectFloor = getflorzofslope(n->sect, n->pos.x, n->pos.y);
+        if (!(n->flags & NNF_UNDERWATER) && klabs(n->pos.z - sectFloor) > (4 << 8))
+        {
+            vec3_t  eye = { n->pos.x, n->pos.y, n->pos.z - ((n->flags & NNF_CROUCH) ? NAV_EYE_CROUCH : NAV_EYE_STAND) };
+            int32_t cz, ch, fz, fh;
+            getzrange(&eye, n->sect, &cz, &ch, &fz, &fh, 163L, CLIPMASK0);
+            if (klabs(fz - n->pos.z) <= (4 << 8))
+                sw.standOver = n->pos.z - sectFloor;
+            if (bot_debug)
+                OSD_Printf("nav: switch %d (lotag %d): stand node %d is %d units over its sector %d's floor%s\n", g_nav.numSwitches, sw.lotag, sw.standNode,
+                           (sectFloor - n->pos.z) >> 8, n->sect, sw.standOver ? "" : " (a floor the build moved)");
+        }
+    }
     if (bot_debug >= 2)
         OSD_Printf("nav: switch %d: %s %d (lotag %d) in sect %d, stand node %d in sect %d, %d away%s\n", g_nav.numSwitches, wallNum >= 0 ? "wall" : "sprite",
                    wallNum >= 0 ? wallNum : spriteNum, sw.lotag, sect, sw.standNode, n->sect, Nav_Dist2D(sw.pos.x - n->pos.x, sw.pos.y - n->pos.y),
@@ -7144,6 +7215,7 @@ void BotNav_BuildForMap(void)
         if (!late[s])
             Nav_SampleSectorLevels(s);
 
+    Nav_IndexGlass();
     Nav_OpenDoors();
 
     for (int16_t s = 0; s < numsectors; s++)

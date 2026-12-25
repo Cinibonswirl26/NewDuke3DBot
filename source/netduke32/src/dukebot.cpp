@@ -306,6 +306,8 @@ static void DukeBot_Init(int32_t playerNum)
     bot->patrolUntil   = 0;
     bot->confinedUntil = 0;
     bot->shutIn        = 0;
+    bot->roamFailNext  = 0;
+    for (int32_t k = 0; k < ARRAY_SSIZE(bot->roamFailSect); k++) bot->roamFailSect[k] = -1, bot->roamFailUntil[k] = 0;
     // Stagger the phases so bots don't all explore at once.
     bot->exploreUntil = 0;
     bot->phaseUntil   = gameTick + 10 * REALGAMETICSPERSEC + (playerNum * 4 * REALGAMETICSPERSEC) % BOT_COLLECT_TIME;
@@ -583,6 +585,9 @@ static int32_t DukeBot_ChoosePatrol(int snum)
         int32_t const d = ldist(pos, &n->pos);
         if (d < minDist)
             return;
+        for (int32_t k = 0; k < ARRAY_SSIZE(bot->roamFailSect); k++)
+            if (bot->roamFailSect[k] == n->sect && gameTick < bot->roamFailUntil[k])
+                return;  // No way there a moment ago.
         int32_t const seen  = botVisit[snum][n->sect];
         int32_t const stale = seen ? min(gameTick - seen, 180 * REALGAMETICSPERSEC) : 240 * REALGAMETICSPERSEC;
         int64_t const score = ((int64_t)stale << (jet ? 13 : secret ? 12 : 10)) / (d / 64 + distWeight);  // Secrets count 4x, flying ones 8x.
@@ -1231,6 +1236,19 @@ void DukeBot_GetInput(int snum, input_t *syn)
                     syn->bits |= (mv.wantWeapon + 1) << SK_WEAPON_BITS;
                 t.blastWeaponSwitch = true;
             }
+            if (mv.fire && mv.aimSprite < 0 && mv.aimWall >= 0)
+            {
+                // A pane of glass: the point the path code picked on it.
+                vec3_t const  mid    = { mv.aimX, mv.aimY, mv.aimZ };
+                int32_t const range  = max(ldist(&pSpr->xyz, &mid), 1);
+                int32_t const zAngle = 100 - ((mv.aimZ - p->pos.z) * 8) / range;
+                int32_t const dHoriz = zAngle - fix16_to_int(p->q16horiz);
+                syn->q16horz         = min(max(fix16_from_int(zAngle) - p->q16horiz, F16(-MAXHORIZ)), F16(MAXHORIZ));
+                pitchAimed           = true;
+                syn->bits |= BIT(SK_AIMMODE);
+                if (klabs(G_GetAngleDelta(pSpr->ang, mv.faceAngle)) < 24 && klabs(dHoriz) < 6 && (mv.wantWeapon < 0 || p->curr_weapon == mv.wantWeapon))
+                    syn->bits |= BIT(SK_FIRE);
+            }
             if (mv.fire && mv.aimSprite >= 0)
             {
                 auto const    trg    = &sprite[mv.aimSprite];
@@ -1245,8 +1263,8 @@ void DukeBot_GetInput(int snum, input_t *syn)
                     syn->bits |= BIT(SK_FIRE);
                 if (bot_debug && (bot->cycleCount & 15) == 0)
                     OSD_Printf("AIM p%d spr %d pic %d stat %d shade %d range %d dAng %d dHoriz %d horiz %d weapon %d/%d ammo %d fire %d trgz %d eyez %d\n", snum,
-                               mv.aimSprite, trg->picnum, trg->statnum, trg->shade, range, dAng, dHoriz, fix16_to_int(p->q16horiz), p->curr_weapon, mv.wantWeapon,
-                               p->ammo_amount[p->curr_weapon], !!(syn->bits & BIT(SK_FIRE)), mv.aimZ, p->pos.z);
+                               mv.aimSprite, (int)trg->picnum, (int)trg->statnum, (int)trg->shade, range, dAng, dHoriz, fix16_to_int(p->q16horiz), p->curr_weapon,
+                               mv.wantWeapon, p->ammo_amount[p->curr_weapon], !!(syn->bits & BIT(SK_FIRE)), mv.aimZ, p->pos.z);
             }
             // Out of the blast of our pipebombs: set them off.
             if (mv.detonate && p->curr_weapon == HANDREMOTE_WEAPON && p->kickback_pic == 0)
@@ -1272,7 +1290,18 @@ void DukeBot_GetInput(int snum, input_t *syn)
         if (roaming && mv.arrived)
             bot->roamNode = -1, bot->patrolUntil = gameTick;  // Next spot right away.
         else if (roaming && mv.failed)
-            bot->roamNode = -1, bot->patrolUntil = gameTick + REALGAMETICSPERSEC;  // Unreachable: try another in a moment.
+        {
+            // Unreachable: try another in a moment, and none in that sector
+            // for two minutes when the search found no way there (not when
+            // the trouble is where we stand).
+            if (bot->roamNode >= 0 && botPaths[snum].noWay)
+            {
+                bot->roamFailSect[bot->roamFailNext]  = g_nav.nodes[bot->roamNode].sect;
+                bot->roamFailUntil[bot->roamFailNext] = gameTick + 120 * REALGAMETICSPERSEC;
+                bot->roamFailNext                     = (bot->roamFailNext + 1) % ARRAY_SSIZE(bot->roamFailSect);
+            }
+            bot->roamNode = -1, bot->patrolUntil = gameTick + REALGAMETICSPERSEC;
+        }
         else if (hunting && mv.arrived && !seePlayer)
             bot->lastSeenTick[bot->goalPlayer] = INT32_MIN / 2;  // They're gone from where we saw them.
         else if (hunting && mv.failed)

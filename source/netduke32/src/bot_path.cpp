@@ -39,6 +39,7 @@ static inline void Path_ClearMove(BotMove_t *out)
 {
     Bmemset(out, 0, sizeof(BotMove_t));
     out->aimSprite  = -1;
+    out->aimWall    = -1;
     out->wantWeapon = -1;
 }
 
@@ -468,7 +469,7 @@ static bool Path_SwitchLive(NavSwitch_t const *sw)
     if (sw->shoot)
         return sw->spriteNum < 0 || sprite[sw->spriteNum].statnum != MAXSTATUS;
     auto const    n  = &g_nav.nodes[sw->standNode];
-    int32_t const fz = BotNav_BreakShut(n->sect) ? g_nav.sectBreakFloor[n->sect] : getflorzofslope(n->sect, n->pos.x, n->pos.y);
+    int32_t const fz = BotNav_BreakShut(n->sect) ? g_nav.sectBreakFloor[n->sect] : getflorzofslope(n->sect, n->pos.x, n->pos.y) + sw->standOver;
     return Path_SwitchUseReach(sw, fz) != 0;
 }
 
@@ -745,6 +746,58 @@ static int32_t Path_BlockingFan(int playerNum, vec3_t const *target)
         return -1;
     int32_t const i = r & (MAXSPRITES - 1);
     return Path_IsFan(i) ? i : -1;
+}
+
+// The point of a pane to shoot at: the nearest to (x, y) on its wall, kept 48
+// units off its ends (its middle on a narrow one). The middle of a wide pane
+// can be out of a boot's reach (E4L3 has one 3,776 wide).
+static vec2_t Path_GlassPoint(int32_t w, int32_t x, int32_t y)
+{
+    auto const    w1 = &wall[w], w2 = &wall[wall[w].point2];
+    int32_t const dx = w2->x - w1->x, dy = w2->y - w1->y;
+    int32_t const len = Path_Dist2D(dx, dy);
+    if (len < 128)
+        return { (w1->x + w2->x) / 2, (w1->y + w2->y) / 2 };
+    int64_t const along = ((int64_t)(x - w1->x) * dx + (int64_t)(y - w1->y) * dy) / len;  // Units from w1.
+    int32_t const at    = (int32_t)min<int64_t>(max<int64_t>(along, 48), len - 48);
+    return { w1->x + (int32_t)((int64_t)dx * at / len), w1->y + (int32_t)((int64_t)dy * at / len) };
+}
+
+// No longer at the pane we were shooting.
+static bool Path_GlassLeft(int playerNum, int32_t w)
+{
+    auto const p = g_player[playerNum].ps;
+    if (p->cursectnum < 0 || !BotNav_GlassNear(p->cursectnum))
+        return true;
+    vec2_t const g = Path_GlassPoint(w, p->pos.x, p->pos.y);
+    return Path_Dist2D(g.x - p->pos.x, g.y - p->pos.y) > 512;
+}
+
+// The pane of glass (BotNav_GlassWall) that a player-sized move from here
+// towards target runs into, with the target on its far side, or -1. Looked
+// for only near a pane (BotNav_GlassNear).
+static int32_t Path_GlassAhead(int playerNum, vec3_t const *target)
+{
+    auto const p = g_player[playerNum].ps;
+    if (p->cursectnum < 0 || !BotNav_GlassNear(p->cursectnum))
+        return -1;
+    int32_t const dx = target->x - p->pos.x, dy = target->y - p->pos.y;
+    int32_t const d = Path_Dist2D(dx, dy);
+    if (d < 16)
+        return -1;
+    int32_t const len  = min(d, 256);
+    vec3_t        pos  = p->pos;
+    int16_t       sect = p->cursectnum;
+    int32_t const r    = clipmove(&pos, &sect, (dx * len / d) << 14, (dy * len / d) << 14, PLAYER_WALLDIST, PMINHEIGHT, PLAYER_STEP_HEIGHT, CLIPMASK0);
+    if ((r & 49152) != 32768)
+        return -1;
+    int32_t const w = r & (MAXWALLS - 1);
+    if (!BotNav_GlassWall(w))
+        return -1;
+    auto const    w1 = &wall[w], w2 = &wall[wall[w].point2];
+    int64_t const ex = w2->x - w1->x, ey = w2->y - w1->y;
+    int64_t const sideBot = ex * (p->pos.y - w1->y) - ey * (p->pos.x - w1->x), sideTarget = ex * (target->y - w1->y) - ey * (target->x - w1->x);
+    return ((sideBot < 0) != (sideTarget < 0)) ? w : -1;
 }
 
 // How far over the bot's feet the floor is behind the wall that a
@@ -1317,6 +1370,8 @@ static inline int32_t Path_RouteBias(int32_t linkCost, int16_t sect)
 void BotPath_NewLife(int playerNum, uint32_t routeSeed)
 {
     botPaths[playerNum].routeSeed = routeSeed | 1;
+    // Whatever we were shooting out of our way is not in it now.
+    botPaths[playerNum].fanUntil = 0, botPaths[playerNum].glassWall1 = 0;
 }
 
 static int32_t Path_BadPenalty(BotPath_t const *bp, int32_t from, int32_t to)
@@ -1576,13 +1631,20 @@ static int32_t Path_BotNode(int playerNum)
     // tank node for its start and pushed at the tank's wall for 13 seconds.
     // Water joins every depth of its own sector: take that sector's nearest
     // node that is no trap instead.
-    if (best >= 0 && sector[p->cursectnum].lotag == ST_2_UNDERWATER && g_nav.nodeTrap && g_nav.nodeTrap[best] && g_nav.nodes[best].sect != p->cursectnum)
+    // The same for a node of a room beside us that its movers have yet to
+    // take where the graph was built (a one-shot room): the node floats where
+    // the floor will be, and every link out of it is shut (E3L3's platform 91
+    // by the water 151, which rises 96 units once: bots that respawned over
+    // the water failed their first plans from a node of the platform).
+    bool const swimTrap = best >= 0 && sector[p->cursectnum].lotag == ST_2_UNDERWATER && g_nav.nodeTrap && g_nav.nodeTrap[best];
+    bool const unbuilt  = best >= 0 && BotNav_IsOneShot(g_nav.nodes[best].sect) && Path_SectorLockedShut(g_nav.nodes[best].sect);
+    if ((swimTrap || unbuilt) && g_nav.nodes[best].sect != p->cursectnum)
     {
         int32_t own = -1, ownDist = INT32_MAX;
         for (int32_t i = g_nav.sectFirstNode[p->cursectnum], ie = i + g_nav.sectNumNodes[p->cursectnum]; i < ie; i++)
         {
             auto const n = &g_nav.nodes[i];
-            if ((n->flags & NNF_ORPHAN) || g_nav.nodeTrap[i])
+            if ((n->flags & NNF_ORPHAN) || (g_nav.nodeTrap && g_nav.nodeTrap[i]))
                 continue;
             int32_t const d = Path_Dist2D(n->pos.x - pos.x, n->pos.y - pos.y);
             if (d < ownDist)
@@ -3722,6 +3784,17 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
                             bp->valid = 0;
                     }
                 }
+                // From a node with no room to jump (a crouch node: on the lip
+                // of a counter under a low opening, E4L4's ticket booths
+                // 166/168), the "jump" the build proved was the key held all
+                // the way while the player walked across: no going back to
+                // the take-off, the key does nothing there either (bots walked
+                // to and fro at the counter).
+                else if (dry && (from->flags & NNF_CROUCH))
+                {
+                    if (p->on_ground && p->jumping_counter == 0 && bp->jumpHold <= 0)
+                        bp->jumpHold = 10;
+                }
                 else if (p->on_ground && (fromDist < 128 || (stalled && !lowRoof)) && p->jumping_counter == 0 && bp->jumpHold <= 0)
                     bp->jumpHold = 10;
                 else if (p->on_ground && (!upward || lowRoof) && fromDist >= 128 && bp->jumpHold <= 0 && dist >= 96 && Path_AtNodeHeight(p, from, 16 << 8))
@@ -3966,27 +4039,71 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
     // takes over).
     if (bp->fanUntil)
     {
-        if (!Path_IsFan(bp->fanSprite))
+        if (bp->glassWall1 ? !BotNav_GlassWall(bp->glassWall1 - 1) : !Path_IsFan(bp->fanSprite))
             bp->fanUntil = 0;  // Broken.
+        // A pane we are no longer at (a teleport, a shove).
+        else if (bp->glassWall1 && Path_GlassLeft(playerNum, bp->glassWall1 - 1))
+            bp->fanUntil = 0;
+        // One that has gone from our way (a barrel a conveyor carries off
+        // while we stand and aim): walk on.
+        else if (!bp->glassWall1 && Path_Dist2D(sprite[bp->fanSprite].x - p->pos.x, sprite[bp->fanSprite].y - p->pos.y) > bp->fanDist + 256)
+            bp->fanUntil = 0;
         else if (gameTick >= bp->fanUntil)
             bp->fanUntil = 0, bp->fanRestUntil = gameTick + 10 * REALGAMETICSPERSEC;
     }
     if (!bp->fanUntil && gameTick >= bp->fanRestUntil)
     {
         int32_t fan = Path_FanUnderfoot(playerNum, &target);
-        if (fan < 0 && gameTick - bp->progressTick > REALGAMETICSPERSEC / 4)
+        // Stalled, or hardly moving: a prop that moves ahead of us never
+        // stalls us (E1L4's conveyor 99-113-282 carries a nuke barrel up its
+        // shaft at 8 units a tick; bots ran into its back all the way up).
+        bool const slow = p->on_ground && Path_Dist2D(p->pos.x - p->opos.x, p->pos.y - p->opos.y) < 24;
+        if (fan < 0 && (slow || gameTick - bp->progressTick > REALGAMETICSPERSEC / 4))
             fan = Path_BlockingFan(playerNum, &target);
         if (fan < 0 && wp->linkType == NL_JUMP && gameTick - bp->progressTick > REALGAMETICSPERSEC / 4)
             fan = Path_FanOverhead(playerNum);
+        // A pane of glass between us and the waypoint: at once, stalled or
+        // not (a jump at a window sill never stalls).
+        int32_t const glass = fan < 0 ? Path_GlassAhead(playerNum, &target) : -1;
+        bp->glassWall1      = 0;
         if (fan >= 0)
         {
             bp->fanSprite = (int16_t)fan;
             bp->fanUntil  = gameTick + 4 * REALGAMETICSPERSEC;
+            bp->fanDist   = Path_Dist2D(sprite[fan].x - p->pos.x, sprite[fan].y - p->pos.y);
             if (bot_debug)
                 OSD_Printf("FAN p%d pos %d %d sect %d shoots fan %d at %d %d\n", playerNum, p->pos.x, p->pos.y, p->cursectnum, fan, sprite[fan].x, sprite[fan].y);
         }
+        else if (glass >= 0)
+        {
+            bp->glassWall1 = (int16_t)(glass + 1);
+            bp->fanUntil   = gameTick + 4 * REALGAMETICSPERSEC;
+            if (bot_debug)
+                OSD_Printf("GLASS p%d pos %d %d sect %d shoots the pane on wall %d (to sect %d)\n", playerNum, p->pos.x, p->pos.y, p->cursectnum, glass,
+                           (int)wall[glass].nextsector);
+        }
     }
-    if (bp->fanUntil)
+    if (bp->fanUntil && bp->glassWall1)
+    {
+        // Stand and shoot the pane at its nearest point, at the middle of the
+        // opening's height: a hit under the far sector's floor breaks nothing.
+        int32_t const w  = bp->glassWall1 - 1;
+        vec2_t const  g  = Path_GlassPoint(w, p->pos.x, p->pos.y);
+        int16_t const sa = sectorofwall(w), sb = wall[w].nextsector;
+        int32_t const top    = max(getceilzofslope(sa, g.x, g.y), getceilzofslope(sb, g.x, g.y)),
+                      bottom = min(getflorzofslope(sa, g.x, g.y), getflorzofslope(sb, g.x, g.y));
+        out->fvel = out->svel = 0;
+        out->faceAngle        = getangle(g.x - p->pos.x, g.y - p->pos.y);
+        out->faceUse          = 0;
+        out->fire             = 1;
+        out->aimSprite        = -1;
+        out->aimWall          = (int16_t)w;
+        out->aimX = g.x, out->aimY = g.y;
+        out->aimZ        = (top + bottom) / 2;
+        out->wantWeapon  = Path_FanWeapon(playerNum);
+        bp->progressTick = gameTick;  // Standing here on purpose.
+    }
+    else if (bp->fanUntil)
     {
         auto const fan = &sprite[bp->fanSprite];
         out->fvel = out->svel = 0;
