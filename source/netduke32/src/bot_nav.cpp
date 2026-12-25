@@ -665,6 +665,35 @@ static int32_t         navNumMovedWalls;
 static NavWallDoor_t  *navWallDoors;
 static int32_t         navNumWallDoors;
 
+// A moving floor carries the sprites on it (HandleSE31): where the build
+// stands a floor somewhere else, what blocks goes with it, or its nodes are
+// sampled inside a clip box that is not there yet (E1L2 85: the stage comes
+// down 104 units with a dancer on it). Nav_RestoreWorld puts them back.
+typedef struct
+{
+    int16_t sprite;
+    int32_t z;
+} NavCarried_t;
+static NavCarried_t *navCarried;
+static int32_t       navNumCarried;
+
+static void Nav_CarrySprites(int sect, int32_t dz)
+{
+    if (!dz)
+        return;
+    for (int32_t i = headspritesect[sect]; i >= 0; i = nextspritesect[i])
+    {
+        auto const s = &sprite[i];
+        if (!(s->cstat & CSTAT_SPRITE_BLOCK) || s->zvel != 0 || s->statnum == STAT_EFFECTOR || s->statnum == STAT_PROJECTILE || s->statnum == STAT_PLAYER)
+            continue;
+        navCarried                       = (NavCarried_t *)Xrealloc(navCarried, (navNumCarried + 1) * sizeof(NavCarried_t));
+        navCarried[navNumCarried].sprite = (int16_t)i;
+        navCarried[navNumCarried].z      = s->z;
+        navNumCarried++;
+        s->z += dz;
+    }
+}
+
 static void Nav_SaveSector(int sect)
 {
     navSavedSectors                              = (NavSavedSector_t *)Xrealloc(navSavedSectors, (navNumSavedSectors + 1) * sizeof(NavSavedSector_t));
@@ -985,6 +1014,7 @@ static void Nav_OpenDoors(void)
         {
             // Where its movers take it for good.
             Nav_SaveSector(s);
+            Nav_CarrySprites(s, g_nav.sectOneShotZ[s * 2] - sec->floorz);
             sec->floorz   = g_nav.sectOneShotZ[s * 2];
             sec->ceilingz = g_nav.sectOneShotZ[s * 2 + 1];
             continue;
@@ -1002,7 +1032,10 @@ static void Nav_OpenDoors(void)
             Nav_MoverStates((int16_t)s, &curF, &curC, &togF, &togC);
             Nav_SaveSector(s);
             if (togF - togC > curF - curC)
+            {
+                Nav_CarrySprites(s, togF - sec->floorz);
                 sec->floorz = togF, sec->ceilingz = togC;
+            }
             continue;
         }
 
@@ -1127,6 +1160,10 @@ static void Nav_RestoreWorld(void)
         s->z = navShockZ[i], s->xrepeat = navShockRepeat[i][0], s->yrepeat = navShockRepeat[i][1];
     }
     navNumShocks = 0;
+
+    for (int32_t i = navNumCarried - 1; i >= 0; i--) sprite[navCarried[i].sprite].z = navCarried[i].z;
+    DO_FREE_AND_NULL(navCarried);
+    navNumCarried = 0;
 
     for (int i = navNumSavedSectors - 1; i >= 0; i--)
     {
@@ -2822,6 +2859,10 @@ static void Nav_BuildJetpackLinks(void)
             int32_t const rise = a->pos.z - b->pos.z;
             int32_t const fuel = 11 + rise / 2304 + candD[k] / NAV_RUNSPEED + 15;
 
+            // A ledge that is a door's own sector (E3L5 148, a ceiling door up
+            // a wall that a touchplate opens): the flight needs it open.
+            info.doorSect = (b->flags & NNF_DOOR) ? b->sect : (a->flags & NNF_DOOR) ? a->sect : -1;
+
             navCurFrom = ai;
             auto l     = Nav_EmitLink(cands[k], NL_JETPACK, fuel * NAV_COST_SCALE + 20 * NAV_COST_SCALE, &info, 0);
             l->damage  = (int16_t)fuel;
@@ -3003,6 +3044,27 @@ static void Nav_BridgeGaps(int32_t level)
             {
                 if (m > s)
                     addCand(s, m);
+                // A swing door's panel stands inside the room it shuts off:
+                // what lies past the doorway is the room's neighbour, not the
+                // panel's. Swung open, the way through is over where the panel
+                // stood (E1L4 280: the one link through the doorway ended
+                // beside the open panel).
+                if (Nav_SectLotag(s) == ST_23_SWINGING_DOOR)
+                    for (int32_t v = sector[m].wallptr, ve = v + sector[m].wallnum; v < ve; v++)
+                    {
+                        int32_t const t = wall[v].nextsector;
+                        if (t < 0 || t == s)
+                            continue;
+                        if (g_nav.sectNumNodes[t])
+                            addCand(min(s, t), max(s, t));
+                        else
+                            for (int32_t u = sector[t].wallptr, ue = u + sector[t].wallnum; u < ue; u++)
+                            {
+                                int32_t const t2 = wall[u].nextsector;
+                                if (t2 >= 0 && t2 != s && t2 != m && g_nav.sectNumNodes[t2])
+                                    addCand(min(s, t2), max(s, t2));
+                            }
+                    }
                 continue;
             }
             for (int32_t v = sector[m].wallptr, ve = v + sector[m].wallnum; v < ve; v++)
@@ -5934,14 +5996,46 @@ static bool Nav_InPolygon(vec2_t p, vec2_t const *pts, uint8_t const *next, int3
 #define NAV_SWING_GRAZE    96   // Passing closer than this, a walk runs into the panel instead of sliding by.
 #define NAV_SWING_MAXWALLS 32
 
-// How close point p is to the open panel (0: on or inside it).
-static int32_t Nav_PanelDist(vec2_t p, vec2_t const *pts, uint8_t const *next, int32_t n)
+// Whether segment a-b enters the square of half-width h around p.
+// (Liang-Barsky; t kept as fractions with positive denominators.)
+static bool Nav_SegInBox(vec2_t p, int32_t h, vec2_t a, vec2_t b)
+{
+    int64_t       t0n = 0, t0d = 1, t1n = 1, t1d = 1;
+    int64_t const dx = b.x - a.x, dy = b.y - a.y;
+    int64_t const pk[4] = { -dx, dx, -dy, dy };
+    int64_t const qk[4] = { (int64_t)a.x - (p.x - h), (int64_t)(p.x + h) - a.x, (int64_t)a.y - (p.y - h), (int64_t)(p.y + h) - a.y };
+    for (int32_t k = 0; k < 4; k++)
+    {
+        if (pk[k] == 0)
+        {
+            if (qk[k] <= 0)
+                return false;  // Parallel to this side and outside it.
+            continue;
+        }
+        int64_t const n = pk[k] < 0 ? -qk[k] : qk[k], d = pk[k] < 0 ? -pk[k] : pk[k];
+        if (pk[k] < 0)
+        {
+            if (n * t0d > t0n * d)
+                t0n = n, t0d = d;  // Enters later.
+        }
+        else if (n * t1d < t1n * d)
+            t1n = n, t1d = d;  // Leaves sooner.
+    }
+    return t0n * t1d < t1n * t0d;
+}
+
+// Whether a player at p is held off by the open panel: clipmove keeps a
+// player's box (a square of walldist, not a circle) off a wall, so a panel
+// that stands open at 45 degrees takes 232 units beside it, not 164
+// (E1L4 280: a node 182 from its face, which no one reached).
+static bool Nav_PanelNear(vec2_t p, vec2_t const *pts, uint8_t const *next, int32_t n, int32_t h)
 {
     if (Nav_InPolygon(p, pts, next, n))
-        return 0;
-    int32_t best = INT32_MAX;
-    for (int32_t k = 0; k < n; k++) best = min(best, Nav_SegPointDist(p, pts[k], pts[next[k]]));
-    return best;
+        return true;
+    for (int32_t k = 0; k < n; k++)
+        if (Nav_SegInBox(p, h, pts[k], pts[next[k]]))
+            return true;
+    return false;
 }
 
 static void Nav_MarkSwingSweeps(void)
@@ -5999,8 +6093,8 @@ static void Nav_MarkSwingSweeps(void)
                 // panel, crosses it, or (from clear of it) runs into it. A
                 // link that starts beside the panel and leads away is not:
                 // a bot standing there when the door opened must get out.
-                bool       hit       = Nav_PanelDist(pb, pts, next, nw) < NAV_SWING_MARGIN;
-                bool const fromClear = Nav_PanelDist(pa, pts, next, nw) >= NAV_SWING_MARGIN;
+                bool       hit       = Nav_PanelNear(pb, pts, next, nw, NAV_SWING_MARGIN);
+                bool const fromClear = !Nav_PanelNear(pa, pts, next, nw, NAV_SWING_MARGIN);
                 for (int32_t k = 0; k < nw && !hit; k++)
                 {
                     int32_t const dist = Nav_SegSegDist(pa, pb, pts[k], pts[next[k]]);
@@ -6009,6 +6103,44 @@ static void Nav_MarkSwingSweeps(void)
                 if (hit)
                     g_nav.linkSwing[l] = ps, marked++;
             }
+        }
+
+        // No node may be shut in by these marks: a bot beside the panel when
+        // it opened plans from the node it stands at, and with every link out
+        // of it marked it stood there for the rest of its life (E1L3 306,
+        // 385 failed plans). Such a node keeps its links that lead away from
+        // the panel without crossing it; failing those, all that don't cross.
+        auto panelDist = [&](vec2_t q) -> int32_t
+        {
+            int32_t d = INT32_MAX;
+            for (int32_t k = 0; k < nw; k++) d = min(d, Nav_SegPointDist(q, pts[k], pts[next[k]]));
+            return d;
+        };
+        for (int32_t a = 0; a < g_nav.numNodes; a++)
+        {
+            auto const   na = &g_nav.nodes[a];
+            vec2_t const pa = { na->pos.x, na->pos.y };
+            if (!na->numLinks || pa.x < lo.x || pa.x > hi.x || pa.y < lo.y || pa.y > hi.y)
+                continue;
+            bool shut = true;
+            for (int32_t l = na->firstLink, le = l + na->numLinks; l < le && shut; l++) shut = g_nav.linkSwing[l] >= 0;
+            if (!shut)
+                continue;
+            int32_t const da    = panelDist(pa);
+            bool          freed = false;
+            for (int32_t pass = 0; pass < 2 && !freed; pass++)
+                for (int32_t l = na->firstLink, le = l + na->numLinks; l < le; l++)
+                {
+                    if (g_nav.linkSwing[l] != ps)
+                        continue;
+                    auto const   nb      = &g_nav.nodes[g_nav.links[l].to];
+                    vec2_t const pb      = { nb->pos.x, nb->pos.y };
+                    bool         crosses = Nav_InPolygon(pb, pts, next, nw);
+                    for (int32_t k = 0; k < nw && !crosses; k++) crosses = Nav_SegSegDist(pa, pb, pts[k], pts[next[k]]) == 0;
+                    if (crosses || (pass == 0 && panelDist(pb) <= da))
+                        continue;
+                    g_nav.linkSwing[l] = -1, marked--, freed = true;
+                }
         }
     }
     if (doors)

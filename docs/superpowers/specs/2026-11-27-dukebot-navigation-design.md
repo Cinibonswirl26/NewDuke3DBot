@@ -1712,3 +1712,56 @@ In each match one bot presses the bottom switch, swims up, presses the top one a
 Other maps that play differently: E3L3 (a water room is now a one-shot room; stuck events -0.06), E3L2 (switch 220 is now shot from a node), E4L9 (switch 835 is no longer shot from under it; stuck events -0.19) and E4L8 (stranded -0.98). The rest are unchanged at the build.
 
 `determinism.sh` identical on E1L1, E2L4, E4L2, E1L4, E4L8 and E4L9; the determinism-reviewer found no hazards.
+
+### Water hops, jetpack flights at doors, sprites on moved floors, swing-door boxes (2026-12-25)
+
+What was left after the submarine, from the two-seed sweep of de80d2a: 7,602 dumb stuck seconds, of which path following 5,184, waits on a taken item's spot 1,361 (left alone: a player waits there too) and partial plans 488. Deaths out of air were 43 of 12,434 (E4L9 19, E3L3 13, E1L4 8), too few to come first. 301 of the 2,330 stuck events were at the rim of shallow water. Four fixes:
+
+- **Hop out of shallow water.** A wading player's pushmove takes any ledge more than a curb over the water's floor as a wall (2026-12-09), so a walk link out of a pool only pushes at its rim. Making those links jumps at the build was tried then and not kept. The follower now does what a player does: wading on a walk link, with a floor more than a curb higher within 256 units ahead, it presses jump (`case NL_WALK` in `BotPath_MoveTo`'s link switch). The graph is unchanged.
+- **Jetpack flights at doors.** A jetpack link onto a ledge that is a door's own sector carried no door, and a flight always counted as progress. On E3L5 bots flew up to the ceiling door 148 (opened by a touchplate elsewhere, and it shuts again) and hovered under it until shot. `Nav_BuildJetpackLinks` now gives the link its end's door (so it is locked like any remote door, and the bot goes to the touchplate first), and a flight is progress only while the bot moves (`BotPath_t.flyPos`).
+- **Sprites carried with a moved floor.** The build stands one-shot rooms and two-state SE31 floors at another height, but the game's SE31 carries the sprites on the floor with it. E1L2's stage 85 was built 32 units down with its dancer left hanging, so the links across the stage passed under her and bots ran into her clip box (16 stuck events a match). `Nav_CarrySprites` moves blocking sprites with the floor; `Nav_RestoreWorld` puts them back.
+- **Swing doors: a box, not a circle.** clipmove keeps a player's box (a square of walldist) off a wall, so a panel standing open at 45 degrees takes 232 units beside it, not 164. E1L4's door 280 left a node 182 from the open panel's face in the graph: the only way through the doorway on paper, and one nobody could stand on. `Nav_PanelNear` tests the box. Two things had to follow:
+  - *Links past the open panel.* With that node cut, door 280 had no link left while open. A swing door's panel stands inside the room it shuts off, so what lies past the doorway is the room's neighbour, not the panel's; `Nav_BridgeGaps` now tries pairs between a panel sector and its neighbours' neighbours (E1L4 280-104, E1L3 306-379).
+  - *Nobody shut in.* The wider band left nodes whose every link out was marked. A bot standing at one when the door opened failed every plan for the rest of its life (E1L3 306: 385 failed plans in one match). A node with all its links marked keeps those that lead away from the panel without crossing it (`Nav_MarkSwingSweeps`).
+
+A swing door's `STUCKL` line is now followed by `STUCKS` (where the panel stands), and `mapab.sh` takes `BASE_BIN` (a kept binary as the base).
+
+The hop alone, on the eight wettest maps (E1L5, E1L3, E4L4, E1L4, E1L6, E4L7, E2L7, E3L8; 4 seeds, `mapab.sh`):
+
+| metric | before | after |
+|---|---|---|
+| stuck events /bot-min | 1.82 | 1.29 |
+| stuck s /bot-min | 6.44 | 5.42 |
+| of which path | 3.81 | 2.95 |
+| repaths /bot-min | 3.40 | 2.71 |
+| stuck events: pushing a wall | 146 | 54 |
+| goals failed | 85 | 61 |
+| rooms visited % | 72.8 | 73.4 |
+
+Single matches (seed 1): E3L5 path-stuck seconds under door 148: 27 → 0; E1L2 stuck events against dancer 308: 16 → 0; E1L4 stuck events at door 280: 5 → 0 (path-stuck seconds 27 → 0). Start nodes with every link marked by a swing door (E1L3, 4 seeds): 99 failed plans → 0.
+
+All 41 maps, 2 seeds, everything above against de80d2a:
+
+| metric | before | after |
+|---|---|---|
+| stuck events /bot-min | 1.22 | 1.04 |
+| stuck s /bot-min | 5.22 | 4.93 |
+| of which path | 2.41 | 2.12 |
+| of which noplan | 0.68 | 0.73 |
+| of which door | 0.17 | 0.20 |
+| repaths /bot-min | 2.46 | 2.12 |
+| stranded s /bot-min | 1.69 | 1.70 |
+| stuck events: pushing a wall | 388 | 260 |
+| stuck events: door | 140 | 116 |
+| stuck events: final approach blocked | 88 | 65 |
+| goals failed | 247 | 250 |
+| items picked | 15,367 | 15,436 |
+| secrets found | 94 | 96 |
+| fall deaths | 22 | 21 |
+| rooms visited % | 83.4 | 82.3 |
+
+Largest per-map falls in stuck events per bot-minute: E4L4 -1.39, E1L4 -1.21, E3L8 -0.92, E1L2 -0.76, E1L5 -0.66, E1L3 -0.66. Rooms visited fell on two maps by chance, not by the graph (their node, link and reach counts are unchanged or nearly): on E2L8 no bot entered the outdoor room 565 in the seed-1 match, and that one room is 32.6 % of the map (78.9 → 31.2 for that match); on E3L7 rooms 231, 216 and 233 were entered in one of the two old matches and in neither new one. No "the build left sprite" lines in any log (the carried sprites are all put back).
+
+`determinism.sh` identical on E1L1, E2L4, E4L2, E1L4, E1L2, E3L5, E4L4 and E1L3; the determinism-reviewer found no hazards.
+
+Seen on the way, not done yet: nuke barrels are hidden for the build as weak props but the game moves them to another sprite list once seen, so no bot shoots them (E4L7 271 and 66); a grate sprite level with a vent's floor over a pit lets vent walks "reach" the pit floor (E4L1 23); a bot on E2L2's train tries to walk out through the car's wall (157).

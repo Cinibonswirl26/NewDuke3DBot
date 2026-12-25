@@ -97,6 +97,7 @@ typedef struct
     int32_t safeTick;
 
     int32_t jumpHold;  // Ticks left holding jump.
+    vec3_t  flyPos;    // Where a jetpack flight last counted as progress.
     int32_t crouchHold;
     int32_t useCooldown;
     int32_t stuckJumps;

@@ -115,7 +115,7 @@ JOBS=4 tools/bottest/logsweep.sh 9000 8                # all maps in parallel wi
 SEEDS="1 2" JOBS=4 tools/bottest/logsweep.sh 9000 8    # one sweep per bot_seed into logs-s1, logs-s2 (averaging cuts noise)
 python3 -I tools/bottest/summarize.py tools/bottest/logs-s1 tools/bottest/logs-s2  # per-seed headline numbers, mean, spread
 python3 -I tools/bottest/compare.py OLD-s1,OLD-s2 NEW-s1,NEW-s2 [--count REGEX] [--pairs] [--only E2L6,E4L4]  # before/after: deltas, maps, stuck causes, stranded bots
-OUT=/tmp/m JOBS=4 tools/bottest/mapab.sh HEAD~1 9000 8 E2L6 E4L4 -- --count 'PLANFAIL.*sect 324 '  # a few maps, 4 seeds, old build vs ./netduke32, in parallel
+OUT=/tmp/m JOBS=4 tools/bottest/mapab.sh HEAD~1 9000 8 E2L6 E4L4 -- --count 'PLANFAIL.*sect 324 '  # a few maps, 4 seeds, old build vs ./netduke32, in parallel (BASE_BIN=<binary>: a kept build as the base)
 BASE_WT=/tmp/b tools/bottest/basebuild.sh bf98a19                       # build any commit in a scratch worktree; prints the binary (NETDUKE32_BIN for logsweep/run.sh)
 python3 -I tools/bottest/stuckreport.py tools/bottest/logs --examples 5   # classify STUCK events
 python3 -I tools/bottest/stucklinks.py NAVDIR LOGDIR... [--maps E1L3] [--examples 5]  # STUCK events by link type and crouch nodes (NAVDIR: DUMP=1 dumps)
@@ -224,7 +224,12 @@ Things that will bite you:
   turning means an SE11 with the door's hitag has T5 or T6 set, and Use on an open one shuts it.
   SE11 stops turning while any player is within 128 of a panel wall. Links across where a
   panel stands when open are in `g_nav.linkSwing` (A* skips them while it is open);
-  `navquery.py` marks them.
+  `navquery.py` marks them. clipmove keeps a player's box (a square of walldist), not a circle,
+  off a wall, so a panel open at 45 degrees takes 232 units beside it (`Nav_PanelNear`); a
+  swing door's `STUCKL` line is followed by `STUCKS` with where its panel stands. A node with
+  every link out marked keeps those leading away from the panel (a bot there when the door
+  opened must get out), and `Nav_BridgeGaps` tries pairs between a panel sector and its
+  neighbours' neighbours for a way past the open panel.
 - ST20 ceiling doors open only up to the nearest neighbouring ceiling above their floor
   (`nextsectorneighborz`); in a crawl space that is under a standing player's headroom, so open
   means the headroom reached that ceiling (`Path_HeightDoorLow`). Use on an open one shuts it.
@@ -248,6 +253,8 @@ Things that will bite you:
   state with more headroom). With only a MASTERSWITCH they move once (one-shot rooms,
   `BotNav_IsOneShot`): the graph is built at their final heights and their links are shut
   until the room has arrived. Door-tile walls (`CheckDoorTile`) with a lotag are switches.
+  An SE31 carries the sprites on its floor, so where the build stands a floor at another height
+  it moves the blocking sprites with it (`Nav_CarrySprites`; E1L2 85's stage and its dancers).
 - A link records one door. When it touches several it keeps the one most likely shut:
   any door it enters, passes or brushes beats a one-shot room, which beats the door it starts
   in (`Nav_DoorRank`; a reverse walk copy is re-tested when its door is one of its ends).
@@ -295,7 +302,9 @@ Things that will bite you:
   more than a curb high. Only a tick's move longer than that gets out: a fast run straight at the
   wall (E2L6 292 -> 122), never one at an angle (E1L3 459 -> 434). The walk sweep doesn't model
   this, and getzrange gives a wading bot the ledge's floor, so it "reaches" ledge nodes from the
-  water. Making those walks jumps was tried and not kept (design doc, 2026-12-09).
+  water. Making those walks jumps was tried and not kept (design doc, 2026-12-09); instead the
+  follower hops: wading on a walk link with a floor more than a curb higher within 256 units
+  ahead, it presses jump (`case NL_WALK` in `BotPath_MoveTo`'s link switch).
   `bot_simwalk` replays a walk tick by tick from any spot.
 - pushmove leaves a player (and a node) anywhere 160 to 164 units from a wall, but clipmove holds a moving
   player 164 away and ignores a wall's line for a move that starts on or behind it. A replica test
@@ -307,6 +316,9 @@ Things that will bite you:
 - Weak breakable props (`BotNav_IsBreakProp`: phones, lamps, mops, food; blocking upright actors with 1 to 10
   health) are hidden for the build like fans, since a node on a prop's top floats once it breaks, and a bot shoots
   one in its way (`FAN` log line). Nothing but aiming sets a bot's pitch, so a bot with nobody in sight levels it.
+- A jetpack link onto a ledge that is a door's own sector carries that door (E3L5 148, a ceiling
+  door up a wall that a touchplate opens), and a flight counts as progress only while the bot
+  moves: hovering under a door that shut is a stuck event like any other.
 - Windows headers define `near` and `far` as macros: don't use them as names (the Windows
   CI build catches this).
 

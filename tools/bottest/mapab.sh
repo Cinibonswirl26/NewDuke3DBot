@@ -8,7 +8,8 @@
 #   e.g. tools/bottest/mapab.sh HEAD~1 9000 8 E2L6 E4L4 -- --count 'PLANFAIL.*sect 324 '
 # Env: DUKE3D_GRP (required), SEEDS (default "1 2 3 4"), JOBS (runs at once,
 #      default 4), OUT (default ${TMPDIR:-/tmp}/mapab), BASE_WT (basebuild.sh's
-#      worktree).
+#      worktree), BASE_BIN (use this binary as the base instead of building
+#      <base-rev>).
 # Output: $OUT/base-s<N> and $OUT/new-s<N> (logsweep.sh folders), then
 # compare.py's report. Don't rebuild ./netduke32 while it runs.
 set -euo pipefail
@@ -31,7 +32,11 @@ seeds="${SEEDS:-1 2 3 4}"
 jobs="${JOBS:-4}"
 out="${OUT:-${TMPDIR:-/tmp}/mapab}"
 mkdir -p "$out"
-basebin="$("$repo/tools/bottest/basebuild.sh" "$base" | tail -1)"
+if [[ -n "${BASE_BIN:-}" ]]; then
+    basebin="$BASE_BIN"  # A binary kept from an earlier build (uncommitted work): <base-rev> only names it.
+else
+    basebin="$("$repo/tools/bottest/basebuild.sh" "$base" | tail -1)"
+fi
 cp -f "$repo/netduke32" "$out/new-netduke32"  # A rebuild during the runs won't mix builds.
 cp -f "$repo/eduke32.dat" "$out/eduke32.dat"
 

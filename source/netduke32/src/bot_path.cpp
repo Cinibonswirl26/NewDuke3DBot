@@ -3244,6 +3244,13 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
                     OSD_Printf("STUCKL p%d lsect %d lo %d hi %d gap %d anim %d %d uses %d vetoes %d ang %d face %d\n", playerNum, wp->linkSect, ls->lotag, ls->hitag,
                                (ls->floorz - ls->ceilingz) >> 8, GetAnimationGoal(wp->linkSect, SECTANIM_CEILING) != -1,
                                GetAnimationGoal(wp->linkSect, SECTANIM_FLOOR) != -1, bp->dbgUses, bp->dbgUseVetoes, fix16_to_int(p->q16ang), out->faceAngle);
+                    if ((ls->lotag & 0x3fff) == ST_23_SWINGING_DOOR)
+                    {
+                        // Where the panel stands now (it stops mid-swing while a player is at it).
+                        OSD_Printf("STUCKS p%d swing %d moving %d walls", playerNum, wp->linkSect, BotNav_SwingMoving(wp->linkSect));
+                        for (int32_t w = ls->wallptr; w < ls->wallptr + ls->wallnum; w++) OSD_Printf(" %d,%d", wall[w].x, wall[w].y);
+                        OSD_Printf("\n");
+                    }
                 }
                 bp->dbgUses = bp->dbgUseVetoes = 0;
             }
@@ -3349,6 +3356,22 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
     // Link-specific actions for the link that arrives at the current waypoint.
     switch (wp->linkType)
     {
+        case NL_WALK:
+            // Wading: the eye sits about 17 units over the floor, and the
+            // pushmove before every move takes any ledge more than a curb
+            // over the water's floor as a wall (it wants a full step of
+            // room). A player hops out of a pool; a walk only pushes at its
+            // rim (E4L4 188, E1L5 161, E1L3 459).
+            if (p->on_ground && sector[p->cursectnum].lotag == ST_1_ABOVE_WATER && p->jumping_counter == 0 && bp->jumpHold <= 0 && dist > 0)
+            {
+                int32_t const reach = min(dist, 256);
+                vec2_t const  ahead = { p->pos.x + ((target.x - p->pos.x) * reach) / dist, p->pos.y + ((target.y - p->pos.y) * reach) / dist };
+                int16_t       as    = p->cursectnum;
+                updatesector(ahead.x, ahead.y, &as);
+                if (as >= 0 && as != p->cursectnum && getflorzofslope(p->cursectnum, p->pos.x, p->pos.y) - getflorzofslope(as, ahead.x, ahead.y) > CLIPCURBHEIGHT)
+                    bp->jumpHold = 6;
+            }
+            break;
         case NL_JUMP:
             {
                 auto const    from     = &g_nav.nodes[bp->wp[max(bp->cur - 1, 0)].node];
@@ -3450,7 +3473,13 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
                 else if (dist < 64)
                     out->bits |= BIT(SK_CROUCH);  // Over the ledge: let down.
 
-                bp->progressTick = gameTick;  // Flying is progress.
+                // Flying is progress, while it gets somewhere: held under a
+                // door that shut on the way up, a bot hovered until it was shot.
+                if (Path_Dist2D(p->pos.x - bp->flyPos.x, p->pos.y - bp->flyPos.y) > 32 || klabs(p->pos.z - bp->flyPos.z) > (8 << 8))
+                {
+                    bp->flyPos       = p->pos;
+                    bp->progressTick = gameTick;
+                }
                 break;
             }
         case NL_TELEPORT:
