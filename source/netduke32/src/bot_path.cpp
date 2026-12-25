@@ -747,6 +747,26 @@ static int32_t Path_BlockingFan(int playerNum, vec3_t const *target)
     return Path_IsFan(i) ? i : -1;
 }
 
+// How far over the bot's feet the floor is behind the wall that a
+// player-sized move from here towards target runs into (z units), or 0.
+static int32_t Path_FeetZ(DukePlayer_t const *p);
+static int32_t Path_LedgeAhead(int playerNum, vec3_t const *target)
+{
+    auto const    p  = g_player[playerNum].ps;
+    int32_t const dx = target->x - p->pos.x, dy = target->y - p->pos.y;
+    int32_t const d = Path_Dist2D(dx, dy);
+    if (d < 16 || p->cursectnum < 0)
+        return 0;
+    int32_t const len  = min(d, 256);
+    vec3_t        pos  = p->pos;
+    int16_t       sect = p->cursectnum;
+    int32_t const r    = clipmove(&pos, &sect, (dx * len / d) << 14, (dy * len / d) << 14, PLAYER_WALLDIST, PMINHEIGHT, PLAYER_STEP_HEIGHT, CLIPMASK0);
+    if ((r & 49152) != 32768)
+        return 0;
+    int16_t const ns = wall[r & (MAXWALLS - 1)].nextsector;
+    return (ns >= 0) ? Path_FeetZ(p) - getflorzofslope(ns, pos.x, pos.y) : 0;
+}
+
 // The fan we stand on while the way goes on below it, or -1: a fan lying
 // flat over a pit is a floor too (E4L11 206: the teleporter at the bottom of
 // the pit; bots stood on the fan above it, jumping). The horizontal probe in
@@ -913,7 +933,6 @@ static void Path_DebugBlastNone(int playerNum, int16_t sect)
     OSD_Printf("\n");
 }
 
-static int32_t Path_FeetZ(DukePlayer_t const *p);
 
 // Feelers: a ray from the bot at knee height (28 units above its feet, so
 // steps do not count), along `ang`, against what blocks movement (walls and
@@ -1451,8 +1470,14 @@ static int32_t AStar_Search(BotPath_t const *bp, int32_t start, int32_t goalNode
 // is right whether it is standing, crouching or wading; eye + 40 is not.
 static int32_t Path_FeetZ(DukePlayer_t const *p)
 {
+    // In the air, a standing eye's height under the eye, but never under the
+    // floor: a player respawns at the spawn point's height, and where a lift
+    // has left since (E2L3 398, an elevator that goes up once, with a spawn
+    // at the bottom of its shaft) that is 1,220 units under the car it then
+    // stands on. Its first plan started from a node down the shaft and it
+    // waited ten seconds for the lift it stood on.
     if (!p->on_ground)
-        return p->pos.z + NAV_EYE_STAND;
+        return (p->cursectnum >= 0) ? min(p->pos.z + NAV_EYE_STAND, getflorzofslope(p->cursectnum, p->pos.x, p->pos.y)) : p->pos.z + NAV_EYE_STAND;
     // P_ProcessInput sets that floor, so on the tick after a respawn or a
     // teleport it is still the floor of the place left behind: a start node
     // on another level, and the first plan made from it (E4L8: a spawn by the
@@ -3101,7 +3126,12 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
             int16_t const panel = BotNav_LinkSwing(Path_FindLink(bp->wp[k - 1].node, bp->wp[k].node));
             // Not when leaving the panel's own sector from inside it (A* lets
             // a bot standing there walk off, Path_LinkUsable).
-            bool const leaving = p->cursectnum == panel && g_nav.nodes[bp->wp[k - 1].node].sect == panel;
+            // As A* lets it (Path_LinkUsable): the first link, from a
+            // node in the panel's sector or by a bot standing in it. (With
+            // "and" here, a bot in the inner sector of a two-sector door
+            // whose start node was in the outer one got a plan and lost it
+            // every tick, with no stuck event: E3L7 62/63, 250 seconds.)
+            bool const leaving = k == 1 && (p->cursectnum == panel || g_nav.nodes[bp->wp[0].node].sect == panel);
             if (panel >= 0 && BotNav_SwingInWay(panel) && !Path_BridgeSwitchable(panel) && !leaving)
             {
                 bp->valid = 0;
@@ -3596,6 +3626,21 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
                 if (as >= 0 && as != p->cursectnum && getflorzofslope(p->cursectnum, p->pos.x, p->pos.y) - getflorzofslope(as, ahead.x, ahead.y) > CLIPCURBHEIGHT)
                     bp->jumpHold = 6;
             }
+            // Stalled at a ledge the walk was to take in its stride: jump, as
+            // a player does. A full step (20 units) is climbed only by an eye
+            // exactly at its standing height, and the engine lets an eye rest
+            // up to 2 units low: the replica made such a walk by a tick's
+            // luck at the ledge's clip line, and bots stood pushing at it
+            // (E2L3 503 -> 288, the armour's ledge: the worst stuck spot of
+            // its map). And a bot can be where its path is not: E3L7's
+            // swinging pen 62/63 has a rim 64 units high, and one that fell
+            // in while it stood open pushed at the rim until the match ended.
+            else if (p->on_ground && p->jumping_counter == 0 && bp->jumpHold <= 0 && gameTick - bp->progressTick > 8)
+            {
+                int32_t const rise = Path_LedgeAhead(playerNum, &target);
+                if (rise > (16 << 8) && rise <= NAV_TALL_JUMP)
+                    bp->jumpHold = 10;
+            }
             break;
         case NL_JUMP:
             {
@@ -3625,7 +3670,35 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
                     getzrange(&p->pos, p->cursectnum, &cz, &ch, &fz, &fh, PLAYER_WALLDIST - 1, CLIPMASK0);
                     lowRoof = fz - cz <= (56 << 8);
                 }
-                if (p->on_ground && (fromDist < 128 || (stalled && !lowRoof)) && p->jumping_counter == 0 && bp->jumpHold <= 0)
+                // A jump near the highest a player can make (84 units) is
+                // proven only as the build made it: from the take-off node,
+                // the eye at rest. A few steps down a sloping floor are too
+                // low, and so is the eye for some ticks after landing (E3L1
+                // 12 -> 270, 84 units up from a ramp: bots jumped where they
+                // stalled at the wall, a unit under the node's floor, and
+                // again the moment they came down). Back to the node, slowing
+                // to stop on it, and wait there for the eye.
+                bool const tall = upward && !(from->flags & (NNF_WATER | NNF_UNDERWATER)) && from->pos.z - to->pos.z >= NAV_TALL_JUMP;
+                if (tall)
+                {
+                    if (p->on_ground && p->jumping_counter == 0 && bp->jumpHold <= 0)
+                    {
+                        if (fromDist < 48)
+                        {
+                            if (p->pos.z <= Path_FeetZ(p) - NAV_EYE_STAND + (2 << 8))
+                                bp->jumpHold = 10;
+                            else
+                                out->fvel = out->svel = 0;
+                        }
+                        else if (Path_AtNodeHeight(p, from, 16 << 8))
+                        {
+                            int32_t const speed = clamp((BOTPATH_MAXINPUT * fromDist) / 512, BOTPATH_MAXINPUT / 8, BOTPATH_MAXINPUT);
+                            out->fvel           = ((from->pos.x - p->pos.x) * speed) / fromDist;
+                            out->svel           = ((from->pos.y - p->pos.y) * speed) / fromDist;
+                        }
+                    }
+                }
+                else if (p->on_ground && (fromDist < 128 || (stalled && !lowRoof)) && p->jumping_counter == 0 && bp->jumpHold <= 0)
                     bp->jumpHold = 10;
                 else if (p->on_ground && (!upward || lowRoof) && fromDist >= 128 && bp->jumpHold <= 0 && dist >= 96 && Path_AtNodeHeight(p, from, 16 << 8))
                 {

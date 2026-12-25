@@ -285,6 +285,8 @@ int32_t BotSim_Step(BotSimState *st, BotSimInput const *in)
                 else
                 {
                     st->vel.z -= (sintable[(2048 - 128 + st->jumping_counter) & 2047]) / 12;
+                    if (st->jumping_counter == 361)
+                        st->vel.z += st->jumpHandicap;
                     st->jumping_counter += 180;
                     st->on_ground = 0;
                 }

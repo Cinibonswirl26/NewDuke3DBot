@@ -29,6 +29,10 @@ as published by the Free Software Foundation.
 #define NAV_LINK_RADIUS        200
 #define NAV_PORTAL_LINK_RADIUS 288        // Doorway samples may link across thin sectors.
 #define NAV_EYE_STAND          (40 << 8)  // PLAYER_ZOFF_NORMAL
+// A jump up at least this high is near the most a player can do (84 units):
+// the build proves it with something to spare (NAV_JUMP_HANDICAP) and the
+// follower makes it only from the take-off node, the eye at rest.
+#define NAV_TALL_JUMP          (72 << 8)
 #define NAV_EYE_CROUCH         (18 << 8)  // Crouch equilibrium (40 - 2 * 11).
 #define NAV_EYE_WADE           (17 << 8)  // ST1 water equilibrium.
 #define NAV_EYE_SWIM           (16 << 8)

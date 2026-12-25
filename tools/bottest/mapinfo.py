@@ -50,7 +50,7 @@ def parse_map(buf):
     sectors = []
     for i in range(ns):
         v = struct.unpack_from("<hhiiHHhhbBBBhhbBBBBBhhh", buf, o); o += 40
-        sectors.append(dict(wallptr=v[0], wallnum=v[1], ceilingz=v[2], floorz=v[3], lotag=v[20], hitag=v[21]))
+        sectors.append(dict(wallptr=v[0], wallnum=v[1], ceilingz=v[2], floorz=v[3], ceilingstat=v[4], floorstat=v[5], ceilingheinum=v[7], floorheinum=v[13], lotag=v[20], hitag=v[21], extra=v[22]))
     (nw,) = struct.unpack_from("<H", buf, o); o += 2
     walls = []
     for i in range(nw):
@@ -60,7 +60,7 @@ def parse_map(buf):
     sprites = []
     for i in range(nsp):
         v = struct.unpack_from("<iiiHhbBBBBBbbhhhhhhhhhh", buf, o); o += 44
-        sprites.append(dict(i=i, x=v[0], y=v[1], z=v[2], cstat=v[3], picnum=v[4], xrepeat=v[9], yrepeat=v[10], sectnum=v[13], ang=v[15], lotag=v[20], hitag=v[21]))
+        sprites.append(dict(i=i, x=v[0], y=v[1], z=v[2], cstat=v[3], picnum=v[4], xrepeat=v[9], yrepeat=v[10], sectnum=v[13], ang=v[15], lotag=v[20], hitag=v[21], pal=v[6], extra=v[22]))
     return sectors, walls, sprites
 
 

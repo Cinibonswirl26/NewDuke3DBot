@@ -2096,3 +2096,40 @@ Seen on the way, not done yet:
 - E1L2 155: a bot with a valid plan stands about 10 s at the wall 81/82 after opening it (10 to 17 stuck seconds a match, classed as path; there before this batch).
 - E2L1: bots at the pool's rim (325) start detours for door 301 whose switch they cannot reach and give up at once (4 in one seed).
 - E2L4's end area and E1L5's pit 227 are still traps; E2L9 jumps to ledge 161; E3L6 subway cars.
+
+### Jumps at the limit, a hop at a ledge, a plan the follower threw away (2026-12-26, seventh batch)
+
+**Tall jumps.** Of 328 jump stuck events in two seeds, 133 were jumps up 72 units or more. A jump ends when `jumping_counter` reaches 1280, eight ticks after take-off: the eye rises about 63 units, and clipmove lets a player onto a floor whose top is at least 20 units under the eye, so 83 to 84 units is the most a player can do. The replica proved such jumps with nothing to spare (E3L1 12 -> 270, 84 units from a ramp: 22 z units, a tenth of a unit), and two things the build cannot foresee each cost more than that: a take-off while moving down a slope (on the third tick the eye is already over standing height above the floor under it, the game takes its falling branch and the upward speed is 35 less for the rest of the jump) and a take-off with the eye still dipped from a landing. Two changes:
+- The build proves a jump of `NAV_TALL_JUMP` (72 units) or more with a handicap: `BotSimState.jumpHandicap` takes `NAV_JUMP_HANDICAP` (80) off the upward speed once, on the tick the jump leaves the ground for good. About 250 jump links went on 18 maps (E3L5 52, E3L11 44, E3L7 38, E1L5 36); no main component lost a node.
+- The follower takes such a jump only from within 48 units of the take-off node, standing still, with the eye at rest (within 2 units of standing height); until then it walks to the node at a speed that falls with the distance.
+
+**A hop at a ledge.** A walk link's sweep can climb a full 20-unit step by a tick's luck: clipmove lets a player up only with the eye exactly at standing height, and the engine lets the eye rest up to 2 units low. E2L3's armour ledge (503 -> 288, an exact 20-unit rise behind a wall that runs at an angle) was its map's worst stuck spot, 37 stuck events in two seeds. A bot on a walk link that has made no progress for 8 ticks now asks clipmove what stops it (`Path_LedgeAhead`); when that is a wall with a floor 16 to 72 units over its feet behind it, it jumps. The same hop gets a bot out of a place its path never meant it to be (below).
+
+**Respawn on a lift that left.** A player respawns at the spawn point's height. E2L3 has a spawn at the bottom of a one-way elevator (398, ST19): once the car has gone up, the bot appears 1,220 units under the car, is put on it by the first tick, and `Path_FeetZ` (eye + 40 while in the air) named a start node at the bottom of the shaft. The first plan started there and the bot waited ten seconds for the lift it stood on. In the air `Path_FeetZ` is now never under the sector's floor.
+
+**A plan the follower threw away (E3L7 62/63).** The tall-jump sweep showed one bot standing 250 seconds in E3L7's swinging pen (two nested swing-door sectors with a rim 64 units high), replanning every tick, with no stuck event: A* lets a bot inside an open swing door's sector walk off (by its own sector or its start node's), and the follower's check "a panel now stands across one of my next links" allowed that only when both were the panel's sector. With the start node in the outer sector the plan was made and dropped every tick, which also kept the stuck timer from running. The follower now uses A*'s rule for the first link. The hop above gets a bot that fell in over the rim.
+
+All 41 maps, 2 seeds, against 17f8600:
+
+| metric | before | tall jumps only | after |
+|---|---|---|---|
+| stuck events /bot-min | 0.55 | 0.51 | 0.42 |
+| of which jump links (count) | 158 | 118 | 112 |
+| of which pushing at a wall (count) | 70 | | 48 |
+| jump stuck events of 72 units or more | 133 | 50 | 40 |
+| stuck s /bot-min | 3.77 | 3.78 | 3.45 |
+| dumb (noplan + noway + path) | 1.02 | 1.11 | 0.88 |
+| repaths /bot-min | 1.58 | 1.52 | 1.03 |
+| feeler avoids /bot-min | 2.28 | 2.22 | 2.07 |
+| stranded s /bot-min | 0.53 | 0.62 | 0.66 |
+| rooms visited % | 83.8 | 84.1 | 83.9 |
+| items picked | 15,726 | 15,820 | 15,592 |
+| fall deaths | 22 | | 15 |
+| goals failed | 204 | 214 | 245 |
+
+The middle column's rise in dumb seconds is the E3L7 bot alone (path 1.24 -> 5.21 on that map; 0.90 after). Per map, stuck events per bot-minute: E2L3 -0.92 (its three spots 37 -> 0 events), E2L4 -0.65, E1L5 -0.53, E4L11 -0.46, E2L5 -0.44. Stranded time rose by chance, not by the graph (trap and shut-in node counts are the same): E1L5 +2.77 (who falls into pit 227), E1L2 +0.71, E4L8 +0.68; four seeds on E1L2, E4L8, E2L4 and E4L3 gave +0.39, +0.33, -1.11 and +0.17. Items differ by less than the spread between seeds (about 200). Goals failed are failed plans, and the rise is bots in places with no plan out: E1L5's pit (+14), E3L3 91 (+11), E4L3 (+12).
+
+Seen on the way, not done yet:
+- **E1L5's pit 227.** Its exits: a teleporter (477) to a secret room (440) whose doorway 228 ends at a sill (229, 68 units high with 40 of headroom) and whose door 360 leads only to a monitor booth; and a low tunnel (82, 56 units high) to a cave system of 1,731 nodes that is itself cut off. The tunnel's mouth is shut by platform 34, an ST30 bridge 64 units high that switch 3133 turns by 90 degrees; turned, it leaves a lane 352 units wide. The graph is built with bridges at rest, so neither the lane nor the turned platform exists in it: a bridge that connects different things in each state needs nodes and links for its turned state.
+- E3L3 91, E3L2 91, E4L3 57/255/199/283: bots that fail every plan from where they are.
+- LIFTWAIT timeouts: 10 in two seeds (E1L2, E2L4, E1L6).

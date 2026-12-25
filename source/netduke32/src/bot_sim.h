@@ -44,6 +44,10 @@ typedef struct
     uint8_t steroids;  // Steroids active (doubles speed when not using jetpack).
     uint8_t spritebridge;
     uint8_t lastLotag;  // Effective sector lotag used in the last step.
+    // Taken off the upward speed once, on the tick a jump leaves the ground
+    // for good: a jump tested with it has that much to spare 6 times over at
+    // its peak (Nav_TestJumpInner). 0 for a true replica.
+    uint8_t jumpHandicap;
 } BotSimState;
 
 typedef struct

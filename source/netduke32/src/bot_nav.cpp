@@ -31,6 +31,7 @@ NavGraph_t g_nav;
 int32_t    bot_nav_show;
 
 #define NAV_MAX_JUMP_UP     (84 << 8)  // Jump peak (63<<8 eye rise) + step tolerance (20<<8), measured.
+#define NAV_JUMP_HANDICAP    80         // Upward speed a tall jump's test gives away (6 ticks of it: 480 z units at the peak).
 #define NAV_WADE_HOP_MAX     (48 << 8)  // The highest bank a second jump out of shallow water is tried for.
 #define NAV_DROP_MIN        (24 << 8)
 #define NAV_DEDUPE_DIST     48
@@ -2423,6 +2424,15 @@ static int32_t Nav_TestJumpInner(NavNode_t const *a, NavNode_t const *b, int32_t
                 continue;
             BotSimState st;
             Bmemset(&st, 0, sizeof(st));
+            // A jump near the limit depends on things no follower controls:
+            // moving down a sloping floor as it takes off, the game counts
+            // the third tick as falling and the peak is 0.8 units lower, and
+            // a step off the node down the slope costs as much again (E3L1
+            // 12 -> 270, 84 units: 22 z units to spare in the replica, and
+            // bots made it about one time in three). So a tall jump must
+            // pass with about 2 units to spare.
+            if (a->pos.z - b->pos.z >= NAV_TALL_JUMP && !(a->flags & (NNF_WATER | NNF_UNDERWATER)))
+                st.jumpHandicap = NAV_JUMP_HANDICAP;
             // From where a moving player stands, eye settled low as a bot's often
             // is. Pushmove leaves a node up to 4 units inside clipmove's wall
             // distance (164), and clipmove ignores a wall's line for a move that

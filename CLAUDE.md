@@ -432,6 +432,21 @@ Things that will bite you:
   what it can reach, looks again every 5 s, and waits at the node just inside the lock while a bot is on its way to
   the switch. Reports since 2026-12-26 count a bot shut in behind a shut lock as stranded, so stranded seconds from
   older reports are lower by that much (E4L3, E1L2: bots that were "confined" were not counted).
+- A jump ends eight ticks after take-off (`jumping_counter` 1280): the eye rises about 63 units and clipmove wants it 20
+  over the landing floor, so 83 to 84 units is the most a player can jump. A take-off while moving down a slope (the game
+  takes its falling branch on the third tick) or with the eye dipped from a landing loses a unit or two. Jumps of
+  `NAV_TALL_JUMP` (72) or more are proven at the build with `BotSimState.jumpHandicap` (`NAV_JUMP_HANDICAP`) and taken only
+  from within 48 units of the take-off node, standing still, the eye at rest (`tall` in `case NL_JUMP`).
+- A bot on a walk link that has made no progress for 8 ticks jumps when what stops it is a wall with a floor 16 to 72
+  units over its feet behind it (`Path_LedgeAhead`): an exact 20-unit step the sweep climbed by a tick's luck (E2L3
+  503 -> 288), or a rim around a place its path never meant it to be (E3L7's pen 62/63).
+- A player respawns at the spawn point's height, which can be far under a lift that has left since (E2L3 398):
+  `Path_FeetZ` in the air is never under the sector floor.
+- The follower's "a swing panel stands across my next links" check must allow what A* allows (`Path_LinkUsable`: the
+  first link, by a bot in the panel's sector or from a start node in it). A plan made and dropped every tick shows as
+  `STUCKW` lines with `planned 0 ago` and no `STUCK` event.
+- `mapinfo.py`'s sector dicts carry `floorstat`, `ceilingstat`, the slopes and `extra`; sprite dicts `pal` and `extra`.
+  The game sets every sector's `extra` to 256 at load (an ST30 turns 90 degrees).
 - Windows headers define `near` and `far` as macros: don't use them as names (the Windows
   CI build catches this).
 
