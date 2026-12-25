@@ -74,8 +74,8 @@ typedef struct
     int16_t detourRepeatSect;  // Locked sector we opened with a switch but have not got through yet...
     int16_t detourRepeats;     // ...how many times in a row.
     uint8_t finalCredited;     // The link into the path's last node has been credited.
-    int16_t giveUpSect;    // Locked sector whose switch we failed to use...
-    int32_t giveUpUntil;   // ...avoided until this tick.
+    int16_t giveUpSect[4];     // Locked sectors whose switch we failed to use...
+    int32_t giveUpUntil[4];    // ...each avoided until this tick.
 
     int16_t blastSect;     // Breakable wall we are blowing open (-1 = none)...
     int16_t blastSprite;   // ...the charge or crack we shoot at...
@@ -212,6 +212,7 @@ bool BotPath_CostFieldComplete(void);
 bool BotPath_SectorLockedShut(int16_t sect);
 bool BotPath_OpenLock(int playerNum, int16_t sect);
 bool BotPath_LockBeingOpened(int16_t sect);
+int  BotPath_DebugGaveUp(int playerNum);
 
 // Safety net for any movement not planned by the follower (combat strafing,
 // dodging): cancels velocity that would carry the bot off a deadly ledge or

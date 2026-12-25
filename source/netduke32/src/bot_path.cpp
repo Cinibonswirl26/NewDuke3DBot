@@ -601,11 +601,50 @@ static int32_t astarFuel;  // Jetpack fuel of the bot we are planning for.
 // giving up on one panel at a time sent a shut-in bot from one to the other).
 static bool Path_GaveUpOn(BotPath_t const *bp, int32_t sect)
 {
-    if (gameTick >= bp->giveUpUntil || (unsigned)bp->giveUpSect >= (unsigned)numsectors || (unsigned)sect >= (unsigned)numsectors)
+    if ((unsigned)sect >= (unsigned)numsectors)
         return false;
-    if (bp->giveUpSect == sect)
-        return true;
-    return g_nav.sectLockLotag && g_nav.sectLockLotag[sect] != 0 && g_nav.sectLockLotag[sect] == g_nav.sectLockLotag[bp->giveUpSect];
+    int32_t const remote = BotNav_RemoteLotag((int16_t)sect);
+    for (int32_t i = 0; i < ARRAY_SSIZE(bp->giveUpSect); i++)
+    {
+        int16_t const g = bp->giveUpSect[i];
+        if (gameTick >= bp->giveUpUntil[i] || (unsigned)g >= (unsigned)numsectors)
+            continue;
+        if (g == sect || (g_nav.sectLockLotag && g_nav.sectLockLotag[sect] != 0 && g_nav.sectLockLotag[sect] == g_nav.sectLockLotag[g]))
+            return true;
+        // Or that the same switch opens from afar (E3L3's underwater doors
+        // 188 and 191 into one room, the switch inside it).
+        if (remote != 0 && remote == BotNav_RemoteLotag(g))
+            return true;
+    }
+    return false;
+}
+
+// Plan around lock SECT for TICKS. Several at a time: with one, a bot
+// between two locks it could open neither of forgot the first when it gave
+// up on the second, and no detour for ten seconds after a failed one was
+// what kept that from going round every tick. In those ten seconds it stood
+// pushing at whatever shut lock its path met next (E2L2's fence 232: a
+// detour for door 101 found no way, and the bot walked up to the bars).
+// True: every slot was taken and a lock still given up on was forgotten for
+// this one, so the caller keeps the ten seconds.
+static bool Path_GiveUpOn(BotPath_t *bp, int16_t sect, int32_t ticks)
+{
+    int32_t slot = 0;
+    for (int32_t i = 0; i < ARRAY_SSIZE(bp->giveUpSect); i++)
+    {
+        if (bp->giveUpSect[i] == sect && gameTick < bp->giveUpUntil[i])
+        {
+            slot = i;
+            break;
+        }
+        // Else the one that runs out first (one that has run out, if any).
+        if (bp->giveUpUntil[i] < bp->giveUpUntil[slot])
+            slot = i;
+    }
+    bool const evicted    = bp->giveUpSect[slot] != sect && gameTick < bp->giveUpUntil[slot];
+    bp->giveUpUntil[slot] = max(bp->giveUpSect[slot] == sect ? bp->giveUpUntil[slot] : 0, gameTick + ticks);
+    bp->giveUpSect[slot]  = sect;
+    return evicted;
 }
 
 static BotPath_t const *astarBot;           // Bot we are planning for (NULL: no per-bot state).
@@ -2247,9 +2286,8 @@ static void Path_DetourGiveUp(int playerNum, char const *why)
 {
     auto const bp   = &botPaths[playerNum];
     auto const p    = g_player[playerNum].ps;
-    bp->giveUpSect  = bp->detourSect;
-    bp->giveUpUntil = gameTick + 60 * REALGAMETICSPERSEC;
-    bp->detourUntil = gameTick;  // The next detour (another lock) waits 10 s, as after a timeout.
+    // Another lock's detour may start after a second: this lock stays given up.
+    bp->detourUntil = Path_GiveUpOn(bp, bp->detourSect, 60 * REALGAMETICSPERSEC) ? gameTick : gameTick - 9 * REALGAMETICSPERSEC;
     if (bot_debug)
         OSD_Printf("DETOUR-GIVEUP p%d pos %d %d %d sect %d switch %d (stand node %d) for locked sect %d (%s)\n", playerNum, p->pos.x, p->pos.y, p->pos.z,
                    p->cursectnum, bp->detourSwitch, g_nav.switches[bp->detourSwitch].standNode, bp->detourSect, why);
@@ -3106,8 +3144,7 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
         {
             if (bp->detourRepeatSect == lockSect && bp->detourRepeats >= 3)
             {
-                bp->giveUpSect    = lockSect;
-                bp->giveUpUntil   = gameTick + 60 * REALGAMETICSPERSEC;
+                Path_GiveUpOn(bp, lockSect, 60 * REALGAMETICSPERSEC);
                 bp->detourRepeats = 0;
             }
             bool const gaveUp = Path_GaveUpOn(bp, lockSect);
@@ -3124,9 +3161,9 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
                 // detour that fails.
                 if (!Path_DetourToInnerLock(playerNum, lockSect))
                 {
-                    bp->giveUpSect  = lockSect;
-                    bp->giveUpUntil = gameTick + 15 * REALGAMETICSPERSEC;
-                    bp->valid       = 0;
+                    if (Path_GiveUpOn(bp, lockSect, 15 * REALGAMETICSPERSEC))
+                        bp->detourUntil = max(bp->detourUntil, gameTick);
+                    bp->valid = 0;
                     if (bot_debug)
                         OSD_Printf("bot %d: sector %d is locked and no switch for it can be reached\n", playerNum, lockSect);
                 }
@@ -3147,6 +3184,16 @@ static void BotPath_MoveToChecked(int playerNum, vec3_t const *goal, int16_t goa
         else
             Path_StartBlast(playerNum);
     }
+}
+
+// For the debug log: a lock this bot is planning around, or -1.
+int BotPath_DebugGaveUp(int playerNum)
+{
+    auto const bp = &botPaths[playerNum];
+    for (int32_t i = 0; i < ARRAY_SSIZE(bp->giveUpSect); i++)
+        if (gameTick < bp->giveUpUntil[i])
+            return bp->giveUpSect[i];
+    return -1;
 }
 
 // Is some bot on a detour to open lock SECT?

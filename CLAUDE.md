@@ -488,6 +488,10 @@ Things that will bite you:
   the counter and 4 under its ceiling, a band of 8 units. A crouched eye (18) is too low, a standing one pressed under
   the ceiling too high at the moment clipmove runs; the build's "jump" 9431 -> 14882 passes with the eye on its way down.
   A bot that jumps onto the lip in a fight stands there pinned (9 stuck events in one seed of eight; open).
+- A bot plans around up to four locks it gave up on (`giveUpSect[4]`, `Path_GiveUpOn`; a remote door's give-up covers
+  the other doors its switch opens) and waits a second before the next detour. With one slot and a ten-second wait it
+  stood pushing at the next shut lock on its path: a third of all stuck events on locked links. `STUCKW`'s `giveup`
+  shows one of them.
 - `mapinfo.py`'s sector dicts carry `floorstat`, `ceilingstat`, the slopes and `extra`; sprite dicts `pal` and `extra`.
   The game sets every sector's `extra` to 256 at load (an ST30 turns 90 degrees).
 - Windows headers define `near` and `far` as macros: don't use them as names (the Windows

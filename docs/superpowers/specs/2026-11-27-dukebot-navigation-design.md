@@ -2259,3 +2259,27 @@ One sweep before the last had nine stuck events of one kind on E4L4 in one seed,
 
 Determinism: E1L1, E2L4, E4L2, E3L5, E2L7, E4L4.
 
+### Pushing at a lock after a failed detour (2026-12-26, twelfth batch)
+
+A fifth of all stuck events (162 of 806 in two seeds) were on a link whose lock was shut. Sorted by what the bot had last done about a lock: 51 of them came within ten seconds of a detour that gave up, at a different lock. After a give-up no detour started for ten seconds, and the path went on through the next lock as if it would open: the bot walked up to it and pushed. E2L2: a detour for door 101 found no way, the bot's next path met the fence door 232, two stuck events at the bars. E3L3: the underwater doors 188 and 191 lead into one room with their switch inside it; giving up on 188 sent the bot to 191.
+
+The wait was there because a bot remembered one given-up lock: between two locks it could open neither of, each give-up forgot the other, and without the wait the two detours (and their full searches) would alternate every tick. Now a bot remembers four (`Path_GiveUpOn`: the same lock's slot, else the one that runs out first), the wait is one second, and ten only when a lock still given up on had to be forgotten for a fifth. A give-up on a remote door covers every door of the same remote lotag.
+
+All 41 maps, two seeds, against the eleventh batch:
+
+| | eleventh batch | twelfth batch |
+|---|---|---|
+| stuck events / bot-min | 0.40 | 0.36 |
+| stuck s / bot-min | 3.44 | 3.37 |
+| dumb stuck s / bot-min | 0.78 | 0.72 |
+| door stuck events | 68 | 42 |
+| stuck events on a locked link | 162 | 86 |
+| failed plans, same component | 106 | 114 |
+| rooms visited % | 83.4 | 83.3 |
+
+Six maps with the most such events, four seeds (E2L2, E3L3, E4L1, E1L2, E2L11, E4L8): stuck events 0.52 -> 0.36, dumb 1.18 -> 0.89.
+
+Left for the next batch, found on the way: E4L8's teleporter booths (104 <-> 277, each behind a ceiling door). A bot that lands in 277 runs out through the open door 278, 51 units from the door's node on the one tick it is inside (reached means 48), turns round in the room beyond to "reach" it, overshoots into the booth and is teleported back; it went to and fro four times in eight seconds. E3L3's inner rooms need the card switch 6 (locks 61 and 219) before the switch for 188/191 can be reached; those detours time out.
+
+Determinism: E1L1, E2L4, E4L2, E2L2, E3L3, E4L8.
+

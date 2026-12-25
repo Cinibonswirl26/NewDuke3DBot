@@ -1068,7 +1068,7 @@ static void BotDebug_UpdateMetrics(void)
                         i, stuckByName[why], p->pos.x, p->pos.y, p->pos.z, p->cursectnum, bp->dbgCtx, bp->goalSect, bp->goalNode, bp->valid, bp->cur, bp->len,
                         bp->partial, bp->unreached, bp->noWay, gameTick - bp->planTick, bp->failGoalNode, max(bp->failUntil - gameTick, 0), bp->detourSwitch,
                         bp->blastSect, ai->roamNode, ai->goalSprite, ai->goalSprite >= 0 && (sprite[ai->goalSprite].cstat & 32768), ai->goalPlayer,
-                        ai->confinedUntil > gameTick, bp->giveUpUntil > gameTick ? bp->giveUpSect : -1, on, on >= 0 ? (int)sprite[on].picnum : -1,
+                        ai->confinedUntil > gameTick, BotPath_DebugGaveUp(i), on, on >= 0 ? (int)sprite[on].picnum : -1,
                         (unsigned)p->cursectnum < (unsigned)numsectors ? getflorzofslope(p->cursectnum, p->pos.x, p->pos.y) : 0, p->on_ground, p->jetpack_on,
                         p->vel.z, p->transporter_hold, (int32_t)actor[p->i].floorz, (bp->cur >= 0 && bp->cur < bp->len) ? bp->wp[bp->cur].linkType : -1,
                         (bp->cur >= 0 && bp->cur < bp->len) ? bp->wp[bp->cur].linkSect : -1, m->windowDist, got);
