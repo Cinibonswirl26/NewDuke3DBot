@@ -642,8 +642,8 @@ typedef struct
 static NavSavedSector_t *navSavedSectors;
 static int32_t           navNumSavedSectors;
 static uint16_t          navSavedPlayerCstat[MAXPLAYERS];
-static int16_t           navFanSprite[1024];  // Fans made non-blocking for the build...
-static uint16_t          navFanCstat[1024];   // ...and their flags before.
+static int16_t           navFanSprite[4096];  // Fans made non-blocking for the build...
+static uint16_t          navFanCstat[4096];   // ...and their flags before.
 static int32_t           navNumFans;
 static vec2_t           *navSavedWalls;  // Every wall's position, once a wall-moving door moved.
 
@@ -1148,7 +1148,26 @@ static void Nav_HideFans(void)
         if (sprite[i].picnum >= CRACK1 && sprite[i].picnum <= CRACK4 && sprite[i].hitag > 0 && (sprite[i].cstat & CSTAT_SPRITE_BLOCK))
             for (int32_t j = headspritestat[STAT_EFFECTOR]; j >= 0 && !crack; j = nextspritestat[j])
                 crack = sprite[j].lotag == SE_13_EXPLOSIVE && sprite[j].hitag == sprite[i].hitag;
-        if (crack || (sprite[i].picnum == FANSPRITE && (sprite[i].cstat & CSTAT_SPRITE_BLOCK)) || BotNav_IsBreakProp(i))
+        // A monster the game settings leave out (monsters off, or one above the
+        // skill) is no more than a ghost: A_Spawn takes its size and puts it in
+        // STAT_MISC, where the first tick deletes it. Until then it still
+        // blocks, with no height: a platform at its feet that a walk "steps"
+        // onto (E4L4 371: a drone on a ledge 32 units up; bots pushed at the
+        // ledge for good) and a bar across a crouched sweep.
+        bool const ghost = sprite[i].statnum == STAT_MISC && sprite[i].xrepeat == 0 && (sprite[i].cstat & (CSTAT_SPRITE_BLOCK | CSTAT_SPRITE_BLOCK_HITSCAN));
+        // The other way round: GAME.CON makes these two block the first time
+        // their code runs (cstat 257, the speaker 289), which is after the
+        // build, or once a player has seen them. Built without it, the graph
+        // had nodes inside the meat's clip box (E4L1 370: bots slid along it,
+        // replanning).
+        if ((sprite[i].picnum == HOTMEAT || sprite[i].picnum == SPEAKER) && (sprite[i].statnum == STAT_ACTOR || sprite[i].statnum == STAT_ZOMBIEACTOR)
+            && sprite[i].xrepeat > 0 && !(sprite[i].cstat & CSTAT_SPRITE_BLOCK))
+        {
+            navFanSprite[navNumFans] = (int16_t)i, navFanCstat[navNumFans++] = sprite[i].cstat;
+            sprite[i].cstat |= CSTAT_SPRITE_BLOCK | CSTAT_SPRITE_BLOCK_HITSCAN;
+            continue;
+        }
+        if (ghost || crack || (sprite[i].picnum == FANSPRITE && (sprite[i].cstat & CSTAT_SPRITE_BLOCK)) || BotNav_IsBreakProp(i))
         {
             navFanSprite[navNumFans] = (int16_t)i, navFanCstat[navNumFans++] = sprite[i].cstat;
             sprite[i].cstat &= ~(CSTAT_SPRITE_BLOCK | CSTAT_SPRITE_BLOCK_HITSCAN);
@@ -1391,6 +1410,20 @@ static void Nav_TryAddNode(int32_t x, int32_t y, int16_t sect, uint16_t flags, i
     // rest on the floor of the room it leads into.
     if (onSprite && klabs(floorZ - standZ) > (1 << 8))
         return;
+
+    // A flat sprite exactly at the probe's height is neither floor nor ceiling
+    // to getzrange. E2L7 294: a vent crosses the canyon as a tube of floor
+    // sprites with roof sprites 40 units over them, the standing eye's height;
+    // its nodes stood upright "through" the roof. Look again from the
+    // crouched eye for a flat sprite overhead.
+    if (floorZ - NAV_EYE_CROUCH > pos.z)
+    {
+        int32_t      ceilZ2, ceilHit2, floorZ2, floorHit2;
+        vec3_t const low = { pos.x, pos.y, floorZ - NAV_EYE_CROUCH };
+        getzrange(&low, sect, &ceilZ2, &ceilHit2, &floorZ2, &floorHit2, 163L, CLIPMASK0);
+        if (floorZ2 == floorZ && ceilZ2 > ceilZ && (ceilHit2 & 49152) == 49152 && (sprite[ceilHit2 & (MAXSPRITES - 1)].cstat & CSTAT_SPRITE_ALIGNMENT_FLOOR))
+            ceilZ = ceilZ2, ceilHit = ceilHit2;
+    }
 
     int32_t const lotag    = Nav_SectLotag(sect);
     int32_t const headroom = floorZ - ceilZ;
@@ -1920,12 +1953,24 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
     int32_t const steps     = max(1, (dist + NAV_SUBSTEP - 1) / NAV_SUBSTEP);
     int32_t       prevFloor = a->pos.z;
     bool          onWalkway = false;  // The last step stood on a floor-aligned sprite.
+    // On a sprite bridge (P_DoSpriteBridge: a blocking flat sprite underfoot)
+    // the game's clipmove takes a step height of 4, not 20, as in shallow
+    // water. With 20 a crouched eye, 18 over the floor, clips on the edge of
+    // the next sprite of a walkway made of several (E2L7 294's vent tube was
+    // one-way in the graph: only walks that began on both sprites passed).
+    bool bridge = false;
+    if (!swim && klabs(a->pos.z - getflorzofslope(a->sect, a->pos.x, a->pos.y)) > (1 << 8))
+    {
+        int32_t cz, ch, fz, fh;
+        getzrange(&pos, sect, &cz, &ch, &fz, &fh, 163L, CLIPMASK0);
+        bridge = (fh & 49152) == 49152 && (sprite[fh & (MAXSPRITES - 1)].cstat & 33) == 33;
+    }
 
     for (int32_t i = 1; i <= steps; i++)
     {
         int32_t const tx       = a->pos.x + (dx * i) / steps;
         int32_t const ty       = a->pos.y + (dy * i) / steps;
-        int32_t const flordist = (Nav_SectLotag(sect) == ST_1_ABOVE_WATER) ? (4L << 8) : PLAYER_STEP_HEIGHT;
+        int32_t const flordist = (Nav_SectLotag(sect) == ST_1_ABOVE_WATER || bridge) ? (4L << 8) : PLAYER_STEP_HEIGHT;
 
         vec3_t const  stepFrom = pos;
         int16_t const sectFrom = sect;
@@ -1963,7 +2008,8 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
         }
 
         if (navVerbose)
-            OSD_Printf("  step %d/%d target %d,%d -> pos %d,%d,%d sect %d clip %d\n", i, steps, tx, ty, pos.x, pos.y, pos.z, sect, cmRet);
+            OSD_Printf("  step %d/%d target %d,%d -> pos %d,%d,%d sect %d clip %d (from %d,%d,%d sect %d, step height %d)\n", i, steps, tx, ty, pos.x, pos.y, pos.z,
+                       sect, cmRet, stepFrom.x, stepFrom.y, stepFrom.z, sectFrom, flordist >> 8);
 
         if (sect < 0 || Nav_IsExitSector(sect))
         {
@@ -2006,6 +2052,7 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
             info->maxDrop = max(info->maxDrop, floorZ - prevFloor);
         prevFloor = floorZ;
         onWalkway = (floorHit & 49152) == 49152 && (sprite[floorHit & (MAXSPRITES - 1)].cstat & CSTAT_SPRITE_ALIGNMENT_MASK) == CSTAT_SPRITE_ALIGNMENT_FLOOR;
+        bridge    = !swim && (floorHit & 49152) == 49152 && (sprite[floorHit & (MAXSPRITES - 1)].cstat & 33) == 33;
 
         int32_t const lotag = Nav_SectLotag(sect);
         if (Nav_IsDoorSector(sect) && Nav_DoorRank(sect, a) >= Nav_DoorRank(info->doorSect, a))
@@ -4058,6 +4105,13 @@ static int32_t Nav_SwitchStandFar(NavSwitch_t const *sw, int16_t sect, bool *sho
     return best;
 }
 
+// Per node, while the switches are indexed: some link ends on it. A node in
+// a wall's clip band can have links out and none in, and a bot never gets to
+// stand on it: no place to press a switch from (E2L1's teleporter booths 72
+// and 73: the switch that opens the booth's door had the one such node as its
+// stand node, and a bot that teleported in stayed shut in).
+static uint8_t *navLinkedTo;
+
 static void Nav_AddSwitch(int16_t wallNum, int16_t spriteNum)
 {
     NavSwitch_t sw;
@@ -4111,6 +4165,17 @@ static void Nav_AddSwitch(int16_t wallNum, int16_t spriteNum)
     // Never stand inside a door: it may be the very door this switch opens.
     vec3_t standPos = { standXY.x, standXY.y, getflorzofslope(sect, standXY.x, standXY.y) };
     sw.standNode    = BotNav_NearestNodeEx(&standPos, sect, 384, false, sw.touch ? 0 : NNF_DOOR);
+    if (wallNum >= 0 && sw.standNode >= 0 && navLinkedTo && !navLinkedTo[sw.standNode])
+    {
+        int32_t       near16[16];
+        int32_t const count = BotNav_NearestNodesEx(&standPos, sect, 384, false, NNF_DOOR, near16, 16);
+        for (int32_t i = 0; i < count; i++)
+            if (navLinkedTo[near16[i]])
+            {
+                sw.standNode = near16[i];
+                break;
+            }
+    }
     int32_t noReach = -1;  // The nearest node, when Use reaches the switch from none of the nodes near it.
     if (spriteNum >= 0 && !sw.touch)
     {
@@ -4122,12 +4187,16 @@ static void Nav_AddSwitch(int16_t wallNum, int16_t spriteNum)
         int32_t       near16[16];
         int32_t const count = BotNav_NearestNodesEx(&standPos, sect, 384, false, NNF_DOOR, near16, 16);
         int32_t       best = -1, bestReach = 0;
-        for (int32_t i = 0; i < count && bestReach != 1; i++)
-        {
-            int32_t const reach = Nav_SpriteUseReach(spriteNum, g_nav.nodes[near16[i]].pos.z);
-            if (reach && (!bestReach || reach < bestReach))
-                best = near16[i], bestReach = reach;
-        }
+        // First among the nodes a bot can get to; then any.
+        for (int pass = 0; pass < 2 && best < 0; pass++)
+            for (int32_t i = 0; i < count && bestReach != 1; i++)
+            {
+                if (pass == 0 && navLinkedTo && !navLinkedTo[near16[i]])
+                    continue;
+                int32_t const reach = Nav_SpriteUseReach(spriteNum, g_nav.nodes[near16[i]].pos.z);
+                if (reach && (!bestReach || reach < bestReach))
+                    best = near16[i], bestReach = reach;
+            }
         // None: look further off, as for a switch in a niche (E3L2's dip
         // switches 187, 188 and 293 are on the face of a platform 24 units
         // high, and the 16 nodes nearest them stand on top of it).
@@ -4296,6 +4365,9 @@ static void Nav_IndexPuzzles(void)
         if (BotNav_IsOneShot(g_nav.nodes[n].sect))
             g_nav.nodes[n].flags &= ~NNF_DOOR;
 
+    navLinkedTo = (uint8_t *)Xcalloc(max(g_nav.numNodes, 1), 1);
+    for (int32_t l = 0; l < g_nav.numLinks; l++) navLinkedTo[g_nav.links[l].to] = 1;
+
     for (int16_t w = 0; w < numwalls; w++)
         if (wall[w].lotag != 0 && (uint16_t)wall[w].lotag != 65535
             && (Nav_IsSwitchPic(wall[w].picnum) || Nav_IsSwitchPic(wall[w].overpicnum) || (wall[w].lotag > 0 && CheckDoorTile(wall[w].picnum))))
@@ -4305,6 +4377,7 @@ static void Nav_IndexPuzzles(void)
         if (sprite[s].statnum != MAXSTATUS && sprite[s].lotag != 0 && (uint16_t)sprite[s].lotag != 65535
             && (Nav_IsSwitchPic(sprite[s].picnum) || sprite[s].picnum == TOUCHPLATE))
             Nav_AddSwitch(-1, s);
+    DO_FREE_AND_NULL(navLinkedTo);
 
     for (int32_t n = 0; n < g_nav.numNodes; n++)
         if (BotNav_IsOneShot(g_nav.nodes[n].sect))

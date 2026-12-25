@@ -736,6 +736,24 @@ static int32_t Path_FanUnderfoot(int playerNum, vec3_t const *target)
     return Path_IsFan(i) ? i : -1;
 }
 
+// The fan lying flat over our head that leaves no room to jump, or -1. The
+// game starts a jump only with over 56 units between floor and ceiling, and
+// the graph is built without fans, so a jump can be planned from under one
+// (E3L1 118: a fan sticking out of the ledge the jump goes up to, exactly 56
+// units over the take-off; bots stood under it with the key down).
+static int32_t Path_FanOverhead(int playerNum)
+{
+    auto const p = g_player[playerNum].ps;
+    if (!p->on_ground || p->cursectnum < 0)
+        return -1;
+    int32_t cz, ch, fz, fh;
+    getzrange(&p->pos, p->cursectnum, &cz, &ch, &fz, &fh, PLAYER_WALLDIST - 1, CLIPMASK0);
+    if (fz - cz > (56 << 8) || (ch & 49152) != 49152)
+        return -1;
+    int32_t const i = ch & (MAXSPRITES - 1);
+    return Path_IsFan(i) ? i : -1;
+}
+
 // A hitscan gun (no splash this close), or the boot.
 static int16_t Path_FanWeapon(int playerNum)
 {
@@ -1407,7 +1425,18 @@ static int32_t AStar_Search(BotPath_t const *bp, int32_t start, int32_t goalNode
 // is right whether it is standing, crouching or wading; eye + 40 is not.
 static int32_t Path_FeetZ(DukePlayer_t const *p)
 {
-    return p->on_ground ? (int32_t)actor[p->i].floorz : p->pos.z + NAV_EYE_STAND;
+    if (!p->on_ground)
+        return p->pos.z + NAV_EYE_STAND;
+    // P_ProcessInput sets that floor, so on the tick after a respawn or a
+    // teleport it is still the floor of the place left behind: a start node
+    // on another level, and the first plan made from it (E4L8: a spawn by the
+    // slime pool 171; killed in a deep place, a bot's first plan started from
+    // a pool node 64 units under it and it walked in). On the ground the eye
+    // is never more than its standing height over the floor.
+    int32_t const fz = actor[p->i].floorz, standZ = p->pos.z + NAV_EYE_STAND;
+    if (klabs(fz - standZ) > NAV_EYE_STAND + (8 << 8) && p->cursectnum >= 0)
+        return min(standZ, getflorzofslope(p->cursectnum, p->pos.x, p->pos.y));
+    return fz;
 }
 
 // Is the bot at node n's height? Either the floor it stands on or the sector
@@ -3681,6 +3710,8 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
         int32_t fan = Path_FanUnderfoot(playerNum, &target);
         if (fan < 0 && gameTick - bp->progressTick > REALGAMETICSPERSEC / 4)
             fan = Path_BlockingFan(playerNum, &target);
+        if (fan < 0 && wp->linkType == NL_JUMP && gameTick - bp->progressTick > REALGAMETICSPERSEC / 4)
+            fan = Path_FanOverhead(playerNum);
         if (fan >= 0)
         {
             bp->fanSprite = (int16_t)fan;
@@ -3704,10 +3735,16 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
             // A flat fan: aim at its plane, but no steeper than a player can
             // look down (HORIZ_MIN; the aim code fires only once lined up), and
             // crouch over one under our feet, so the shot meets it closer.
+            // One overhead: no steeper than a player can look up either;
+            // the shot meets its plane a little past its middle.
             int32_t const range = max(Path_Dist2D(fan->x - p->pos.x, fan->y - p->pos.y), 1);
-            out->aimZ           = min((int32_t)fan->z, p->pos.z + (180 * range) / 8);
             if ((int32_t)fan->z > p->pos.z)
+            {
+                out->aimZ = min((int32_t)fan->z, p->pos.z + (180 * range) / 8);
                 out->bits |= BIT(SK_CROUCH);
+            }
+            else
+                out->aimZ = max((int32_t)fan->z, p->pos.z - (180 * range) / 8);
         }
         bp->progressTick      = gameTick;  // Busy, not stuck.
     }
@@ -3775,7 +3812,15 @@ static bool Path_DangerAt(DukePlayer_t const *p, int32_t x, int32_t y, int32_t m
     if ((floorZ - myFloor > (64 << 8)) && damage >= 25 && sector[sect].lotag != ST_1_ABOVE_WATER)
         return true;
 
-    if (!boots && sector[sect].floorpicnum != sector[p->cursectnum].floorpicnum)
+    // A hurting floor, unless a sprite walkway is the floor there: slime hurts
+    // only within 16 units of the sector's own floor (E2L7 402's grate bridge,
+    // 112 units over the slime; bots crept onto it from 135 in stops and
+    // starts, braked by the guard's momentum check). Only a sprite counts: at
+    // a pool's rim getzrange reports the rim's floor, and a bot let off the
+    // brake there creeps in (E4L8's slime pool 171, 64 units under its rim).
+    bool const walkway = (floorHit & 49152) == 49152 && (sprite[floorHit & (MAXSPRITES - 1)].cstat & 48) == CSTAT_SPRITE_ALIGNMENT_FLOOR
+                         && getflorzofslope(sect, x, y) - floorZ > (16 << 8);
+    if (!boots && !walkway && sector[sect].floorpicnum != sector[p->cursectnum].floorpicnum)
         switch (tileGetMapping(sector[sect].floorpicnum))
         {
             case FLOORPLASMA__:

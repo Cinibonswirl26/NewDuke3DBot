@@ -1881,3 +1881,45 @@ Seen on the way, not done yet:
 - E4L4 371: a bot slides to and fro along a wall for 12 seconds, replanning twice a second (`REPATH`, `STUCK-LOOP`).
 - A bot stranded with no way out could end it (a human jumps into the pit).
 
+### Sprite tubes, ghost monsters, booths that hold, a stale floor at respawn (2026-12-25, second batch)
+
+Eight causes, each found at one spot and fixed in general.
+
+- **Sprite bridges are walked with a step height of 4.** The game clips with `4 << 8` while `p->spritebridge` is set; the walk sweep used 20 and clipped on the edge of the next floor sprite, or passed where the game does not. `Nav_TestMoveInner` now carries a `bridge` flag from step to step.
+- **A flat sprite exactly at the standing eye's height is neither floor nor ceiling to getzrange.** `Nav_TryAddNode` probes again from the crouched eye and takes the lower ceiling, so the nodes under such a roof are crawl nodes. E2L7 294's vent tube across the canyon (floor sprites with roof sprites 40 units over them) was one-way; the vent region now joins the main component (20,937 -> 23,934 nodes). E4L9's tables 695-705 became crawl spaces.
+- **A fan lying flat over a jump's take-off** leaves no room to jump (the game wants over 56 units). The build hides fans, so the jump was planned; the bot now shoots the fan (`Path_FanOverhead`). E3L1 118: 24 dumb stuck seconds in two sweeps -> 2.
+- **Ghost monsters.** With monsters off, A_Spawn leaves each monster without size in STAT_MISC, and the first tick deletes it. The graph is built before that tick, when the ghost still blocks: getzrange stands a player on it, with no height. E4L4 371 had "walks" up a 32-unit ledge onto a drone's ghost, and bots pushed at the ledge, replanning twice a second (38 dumb seconds in 371 and 372 -> 1). `Nav_HideFans` hides them: 13 maps' graphs change, none loses reach.
+- **A switch's stand node needs a link ending on it.** Nodes in a wall's clip band can have links out and none in. E2L1's teleporter booths 72 and 73 are all pad: a bot that lands there is held on the pad (`transporter_hold` is renewed while it stands on the warp sector) and leaves only by the door, which the booth's own dip switch opens. That switch's stand node could not be reached. 122 dumb stuck seconds in booth 73 -> 0, and `CONFINED` lines 100 -> 0 in a match.
+- **The ledge guard knows sprite walkways.** It took E2L7 402's grate bridge, 112 units over the slime, for a hurting floor and braked bots in stops and starts at its mouth (sector 135: 65 dumb seconds -> 0; sector 323, where bots were stranded for 3,600 ticks, -> 0). The exception needs a floor sprite under the probe. A first version tested only the height over the sector's floor: at a pool's rim getzrange reports the rim, the brake let go, and bots crept into E4L8's slime pool (stranded ticks there 0 and 124 -> 2,340 and 3,080 in the first sweep of this batch).
+- **A stale floor at respawn.** `actor[].floorz` is set by P_ProcessInput, so on the first tick of a life it is the floor where the bot died. `Path_FeetZ` returned it, the start node was chosen on the wrong level, and the first plan was made from there. At E4L8's spawn by the pool a bot that had died in a deep place started "in" the pool, 64 units under it, chose a goal on the pool's island and walked in. `Path_FeetZ` now falls back to the sector floor when the two are more than an eye's height apart.
+- **Hot meat.** GAME.CON's HOTMEAT (and SPEAKER) turn blocking only when their code first runs, after the build, so the graph had nodes inside the meat's clip box. E4L1 370: 29 dumb seconds and 20 replan loops -> 0 and 0.
+
+The stuck test changed too (observation only): a one-second window is stuck when the bot moved under 256 units on the map **and under 64 units in height**, so a long fall, a lift ride or sinking after a dive is movement. On the same build that takes 0.42 s per bot-minute off the figure (4.25 -> 3.83), so the "before" column below is 966a0a8 rebuilt with the new test. `STUCKW` lines end with the ground covered in the window (`moved`), and a new `STRANDED` line says how a bot came to stand on a trap node.
+
+All 41 maps, 2 seeds, against 966a0a8 with the new stuck test:
+
+| metric | before | after |
+|---|---|---|
+| stuck events /bot-min | 0.65 | 0.66 |
+| stuck s /bot-min | 3.83 | 3.91 |
+| of which path | 1.44 | 1.40 |
+| dumb (noplan + noway + path) | 1.57 | 1.55 |
+| repaths /bot-min | 1.91 | 1.87 |
+| stranded s /bot-min | 1.93 | 1.94 |
+| stuck events: jump links | 160 | 147 |
+| stuck events: crouch links | 58 | 53 |
+| stuck events: ledge guard | 13 | 8 |
+| rooms visited % | 83.4 | 83.6 |
+| items picked | 15,521 | 15,542 |
+| main component, all maps (nodes) | 979,412 | 982,432 |
+| deaths | 6,405 | 6,434 |
+
+The totals hardly move, though the six spots above lost about 340 dumb stuck seconds between them (3,814 `STUCKW` dumb lines -> 3,773). On the maps whose graph did not change the matches are identical tick for tick; on the 18 whose graph changed the match unfolds differently and other known spots take their turn. The largest of those are one bug: a node on a ledge under 28 units is "at our height" to a bot on the floor below it, so a bot that comes within reach under it skips the jump and pushes at the ledge (E4L1 152 -> 118, 20 units: 12 -> 33 seconds; E4L6 6 -> 1, 24 units: 2 -> 12). That is next.
+
+`determinism.sh` identical on E1L1, E2L4, E4L2, E2L7, E3L1, E4L4, E2L1, E4L8 and E4L1; the determinism-reviewer found no hazards in three passes over the diff.
+
+Seen on the way, not done yet:
+- Arrival at a jump's landing node from the floor below it (above).
+- E4L8's slime pool 171: walks between rim nodes cut the pool's corner with only the edge of the player's box on the rim; the guard brakes there and some bots slip in. Make such walks cost like a hurting floor.
+- E4L11 89: a pocket too narrow for nodes, two sectors from the nearest (a bot that strafed in failed every plan for five seconds). The start-node search looks only at the sector and its neighbours.
+- A bot stranded with no way out could end it (a human jumps into the pit).

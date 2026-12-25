@@ -205,8 +205,11 @@ Things that will bite you:
   moves by about ±6 between runs, and rooms visited by about ±1.3 points between seeds (use
   `SEEDS="1 2 3 4"` for decisions that hinge on rooms). Compare reachability numbers (exact), and use
   per-map log counts (e.g. `STUCK` lines naming a link's sector) to tie a change to its effect.
-- "Stuck seconds" are one-second windows in which a live bot moved under 256 units, fair stops
-  included. Reports since 2026-12-09 split them (`stuckBy`; summarize.py and compare.py print
+- "Stuck seconds" are one-second windows in which a live bot moved under 256 units on the map and (since 2026-12-25)
+  under 64 in height: a long fall, a lift ride or sinking after a dive is movement. That alone took 0.42 s per bot-minute
+  off the figure, so compare only reports made with the same test (`basebuild.sh` a commit, copy the newer `bot_debug.cpp`
+  in, rebuild). Fair stops are included. A `STUCKW` line ends with `moved`, the ground covered in the window: large for a
+  bot that arrived and turned round. Reports since 2026-12-09 split them (`stuckBy`; summarize.py and compare.py print
   "of which ..."): fight, lift, door (at a switch, or clear of a swing door), blast and wait (on a taken item's spot until
   it is back; its own class since 2026-12-25, in noplan and path before) are stops a player makes too; nocall means combat
   steered (no enemy in sight); noplan, noway and path are the dumb ones ("dumb: the last three"). `exploreRooms.unseen` lists the largest rooms no bot went into.
@@ -341,6 +344,30 @@ Things that will bite you:
   saw no fall and the "walk" got the ledge guard (which brakes only walks) in its way, or was a deadly fall (E2L4: the
   balconies 240/284 over the reactor pit, 1,448 units). About 108,000 walks became drops and 2,900 deadly ones went. A
   fall into an SE7 sector that does not cross the effector's height is a plain drop too (E1L5 326).
+- On a sprite bridge the game clips with a step height of 4, not 20 (`p->spritebridge`, as in shallow water), and the
+  walk sweep does too (`bridge` in `Nav_TestMoveInner`). A flat sprite lying exactly at the standing eye's height (40
+  units up) is neither floor nor ceiling to getzrange: `Nav_TryAddNode` probes again from the crouched eye, so the nodes
+  under it are crawl nodes (E2L7 294's vent tube across the canyon, one-way before; E4L9's tables 695-705). The ledge
+  guard takes a hurting floor for danger only where no sprite walkway is the floor there (`Path_DangerAt`; bots crept onto
+  E2L7 402's bridge in stops and starts).
+- A fan lying flat over a jump's take-off leaves no room to jump (56 units); the build hid it, so the bot shoots it
+  (`Path_FanOverhead`, E3L1 118: fan 157 at the ledge's height).
+- With monsters off (or above the skill) A_Spawn leaves each monster as a ghost: no size, STAT_MISC, deleted by the first
+  tick, but still blocking when the graph is built, with no height. That made a platform at its feet (E4L4 371: a "walk" up
+  a 32-unit ledge onto a drone's ghost, bots pushed at the ledge and replanned twice a second) and a bar across crouched
+  sweeps. `Nav_HideFans` hides them with the fans and props.
+- `actor[].floorz` is set only by P_ProcessInput, so on the tick after a respawn or a teleport it is still the floor of
+  the place left behind. `Path_FeetZ` falls back to the sector floor when it is more than a standing eye's height out
+  (E4L8: a bot that died somewhere deep and respawned by the slime pool 171 took a pool node as its start, planned inside
+  the pool and walked in). `STRANDED` (`bot_debug 1`) logs how a bot came to stand on a trap node: position, speed, health,
+  waypoint, goal. A line with no speed at a spawn point is the stale start node of the life before, one tick long.
+- GAME.CON's HOTMEAT and SPEAKER block only once their code has run (cstat 257 and 289), which is after the build:
+  `Nav_HideFans` makes them block for the build (E4L1 370's slab of meat had nodes inside its clip box).
+- The ledge guard's sprite-walkway exception needs a floor sprite under the probe: at a pool's rim getzrange reports the
+  rim's floor, and a bot let off the brake there creeps in (`Path_DangerAt`).
+- A switch's stand node must have a link ending on it (`navLinkedTo` in `Nav_AddSwitch`): nodes in a wall's clip band can
+  have links out and none in. E2L1's teleporter booths 72 and 73 are all pad, so a bot that lands there is held on the pad
+  and leaves only by the door, which the booth's own dip switch opens (lotag 52, four switches, both doors at once).
 - E2L4's end area (ring room 85-94/256-265, balconies 240 and 284) has one Dukematch spawn and no way out on foot: a
   bot spawned there is stranded (a trap region) until it dies.
 - A jetpack link onto a ledge that is a door's own sector carries that door (E3L5 148, a ceiling

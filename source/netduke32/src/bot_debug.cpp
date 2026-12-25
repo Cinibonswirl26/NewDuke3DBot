@@ -54,7 +54,9 @@ typedef struct
     vec3_t   lastPos;
     vec3_t   windowPos;
     int32_t  windowTicks;
+    int32_t  windowDist;     // Ground covered in the window (a turn round covers plenty and ends where it began).
     int32_t  strandedTicks;  // Alive with no way on foot back to the main graph component.
+    int32_t  strandTick;     // The last tick counted as stranded.
     // Combat (A_IncurDamage hook and ammo deltas).
     int32_t  dmgDealt, dmgTaken, dmgSelf, hitsDealt;
     int32_t  dmgByWeapon[MAX_WEAPONS];  // Dealt to other players, by the weapon that did it.
@@ -435,7 +437,18 @@ static void Strand_Visit(int playerNum)
         node = BotNav_NearestNode(&p->pos, p->cursectnum, 512);
     if (node < 0 || !BotNav_IsTrap(node))
         return;
-    botMetrics[playerNum].strandedTicks++;
+    auto const m = &botMetrics[playerNum];
+    // How it got there (a spawn, a fall in a fight, a guard that let go).
+    if (bot_debug && m->strandTick != gameTick - 1)
+    {
+        auto const bp = &botPaths[playerNum];
+        OSD_Printf("STRANDED p%d pos %d %d %d sect %d node %d ground %d vel %d %d %d health %d, wp %d/%d link %d goal sect %d, last %d %d %d\n", playerNum, p->pos.x,
+                   p->pos.y, p->pos.z, p->cursectnum, node, p->on_ground, p->vel.x >> 14, p->vel.y >> 14, p->vel.z, sprite[p->i].extra, bp->cur, bp->len,
+                   (bp->valid && bp->cur >= 0 && bp->cur < bp->len) ? bp->wp[bp->cur].linkType : -1, bp->valid ? bp->goalSect : -1, m->lastPos.x, m->lastPos.y,
+                   m->lastPos.z);
+    }
+    m->strandTick = gameTick;
+    m->strandedTicks++;
     if ((unsigned)p->cursectnum < (unsigned)numsectors)
         strandSectTicks[p->cursectnum]++;
 }
@@ -954,6 +967,7 @@ static void BotDebug_UpdateMetrics(void)
             m->lastPos     = p->pos;
             m->windowPos   = p->pos;
             m->windowTicks = 0;
+            m->windowDist  = 0;
             m->windowSee   = botAI[i].statSeeTicks;
             continue;
         }
@@ -970,9 +984,10 @@ static void BotDebug_UpdateMetrics(void)
         {
             m->wasDead   = 0;
             m->lastPos   = p->pos;
-            m->windowPos = p->pos;
-            m->windowSee = botAI[i].statSeeTicks;
-            m->prevSee   = botAI[i].statSeeTicks;
+            m->windowPos  = p->pos;
+            m->windowDist = 0;
+            m->windowSee  = botAI[i].statSeeTicks;
+            m->prevSee    = botAI[i].statSeeTicks;
             m->lifeTicks = 0;
             m->hadGun    = 0;
             m->lives++;
@@ -1004,12 +1019,14 @@ static void BotDebug_UpdateMetrics(void)
 
         int32_t const step = ldist(&m->lastPos, &p->pos);
         if (step < 2048)  // Bigger jumps are teleports/respawns.
-            m->distance += step;
+            m->distance += step, m->windowDist += step;
         m->lastPos = p->pos;
 
         if (++m->windowTicks >= REALGAMETICSPERSEC)
         {
-            if (ldist(&m->windowPos, &p->pos) < 256)
+            // Under 256 units on the map and under 64 in height: a long fall,
+            // a lift ride or sinking after a dive is not standing still.
+            if (ldist(&m->windowPos, &p->pos) < 256 && klabs(m->windowPos.z - p->pos.z) < (64 << 8))
             {
                 m->stuckSeconds++;
                 if (g_player[i].isBot)
@@ -1028,21 +1045,23 @@ static void BotDebug_UpdateMetrics(void)
                         vec3_t  probe = p->pos;
                         getzrange(&probe, p->cursectnum, &ceilZ, &ceilHit, &floorZ, &floorHit, 163L, CLIPMASK0);
                         int32_t const on = ((floorHit & 49152) == 49152) ? (floorHit & (MAXSPRITES - 1)) : -1;
-                        OSD_Printf("STUCKW p%d %s pos %d %d %d sect %d ctx %d goal sect %d node %d valid %d wp %d/%d partial %d unreached %d noway %d "
-                                   "planned %d ago, failgoal %d for %d, detour %d, blast %d, roam %d, item %d hidden %d, player %d, confined %d, giveup %d, on %d pic %d floor %d, ground %d jet %d velz %d hold %d actorfloor %d link %d lsect %d\n",
-                                   i, stuckByName[why], p->pos.x, p->pos.y, p->pos.z, p->cursectnum, bp->dbgCtx, bp->goalSect, bp->goalNode, bp->valid, bp->cur,
-                                   bp->len, bp->partial, bp->unreached, bp->noWay, gameTick - bp->planTick, bp->failGoalNode, max(bp->failUntil - gameTick, 0),
-                                   bp->detourSwitch, bp->blastSect, ai->roamNode, ai->goalSprite,
-                                   ai->goalSprite >= 0 && (sprite[ai->goalSprite].cstat & 32768), ai->goalPlayer, ai->confinedUntil > gameTick,
-                                   bp->giveUpUntil > gameTick ? bp->giveUpSect : -1, on, on >= 0 ? (int)sprite[on].picnum : -1,
-                                   (unsigned)p->cursectnum < (unsigned)numsectors ? getflorzofslope(p->cursectnum, p->pos.x, p->pos.y) : 0, p->on_ground, p->jetpack_on,
-                                   p->vel.z, p->transporter_hold, (int32_t)actor[p->i].floorz, (bp->cur >= 0 && bp->cur < bp->len) ? bp->wp[bp->cur].linkType : -1,
-                                   (bp->cur >= 0 && bp->cur < bp->len) ? bp->wp[bp->cur].linkSect : -1);
+                        OSD_Printf(
+                        "STUCKW p%d %s pos %d %d %d sect %d ctx %d goal sect %d node %d valid %d wp %d/%d partial %d unreached %d noway %d "
+                        "planned %d ago, failgoal %d for %d, detour %d, blast %d, roam %d, item %d hidden %d, player %d, confined %d, giveup %d, on %d pic %d floor "
+                        "%d, ground %d jet %d velz %d hold %d actorfloor %d link %d lsect %d moved %d\n",
+                        i, stuckByName[why], p->pos.x, p->pos.y, p->pos.z, p->cursectnum, bp->dbgCtx, bp->goalSect, bp->goalNode, bp->valid, bp->cur, bp->len,
+                        bp->partial, bp->unreached, bp->noWay, gameTick - bp->planTick, bp->failGoalNode, max(bp->failUntil - gameTick, 0), bp->detourSwitch,
+                        bp->blastSect, ai->roamNode, ai->goalSprite, ai->goalSprite >= 0 && (sprite[ai->goalSprite].cstat & 32768), ai->goalPlayer,
+                        ai->confinedUntil > gameTick, bp->giveUpUntil > gameTick ? bp->giveUpSect : -1, on, on >= 0 ? (int)sprite[on].picnum : -1,
+                        (unsigned)p->cursectnum < (unsigned)numsectors ? getflorzofslope(p->cursectnum, p->pos.x, p->pos.y) : 0, p->on_ground, p->jetpack_on,
+                        p->vel.z, p->transporter_hold, (int32_t)actor[p->i].floorz, (bp->cur >= 0 && bp->cur < bp->len) ? bp->wp[bp->cur].linkType : -1,
+                        (bp->cur >= 0 && bp->cur < bp->len) ? bp->wp[bp->cur].linkSect : -1, m->windowDist);
                     }
                 }
             }
             m->windowPos   = p->pos;
             m->windowTicks = 0;
+            m->windowDist  = 0;
             m->windowSee   = botAI[i].statSeeTicks;
         }
     }
