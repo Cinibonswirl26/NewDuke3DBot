@@ -331,6 +331,18 @@ Things that will bite you:
 - A node in a hurting-floor sector that stands over the floor on no sprite is on the pit's rim (the player's box
   rests on the floor beside it): it is marked NNF_HAZARD, since the ledge guard reads lava ahead and brakes, and a
   planned walk into a hurting floor never gets past the guard's momentum check.
+- The game starts a jump only on a fresh press (`jumping_toggle` is set at take-off and cleared by a tick without the
+  key) and only with over 56 units between floor and ceiling. A jump hold that finds the toggle still set on the ground
+  lets go for a tick (E1L3 459: a key held from a swim up never jumped at the pool's rim), and a bot stalled under a roof
+  that low goes back to the take-off (`lowRoof` in `case NL_JUMP`). `STUCKJ` follows a jump link's `STUCK` line: distance
+  and height to the take-off node, the room to jump in, `jumping_counter`, the hold.
+- A walk whose sweep ends on a ledge with its target below is a drop (`info->maxDrop` at the end of
+  `Nav_TestMoveInner`): getzrange's box keeps reporting the ledge's floor within the clip radius of its edge, so the sweep
+  saw no fall and the "walk" got the ledge guard (which brakes only walks) in its way, or was a deadly fall (E2L4: the
+  balconies 240/284 over the reactor pit, 1,448 units). About 108,000 walks became drops and 2,900 deadly ones went. A
+  fall into an SE7 sector that does not cross the effector's height is a plain drop too (E1L5 326).
+- E2L4's end area (ring room 85-94/256-265, balconies 240 and 284) has one Dukematch spawn and no way out on foot: a
+  bot spawned there is stranded (a trap region) until it dies.
 - A jetpack link onto a ledge that is a door's own sector carries that door (E3L5 148, a ceiling
   door up a wall that a touchplate opens), and a flight counts as progress only while the bot
   moves: hovering under a door that shut is a stuck event like any other.

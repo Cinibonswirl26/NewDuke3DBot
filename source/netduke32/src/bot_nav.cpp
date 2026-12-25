@@ -2083,6 +2083,14 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
             return false;
         }
     }
+    // B under a ledge the walk ended on: within the clip radius of the edge
+    // the floor is still the ledge's, so the sweep saw no drop, but a step
+    // on is a fall to B's height. It counts like any drop on the way (E2L4:
+    // the balconies 240 and 284 "walked" to nodes 1,448 units down in the
+    // reactor pit; bots spawned up there stood at the edge, held by the ledge
+    // guard, for as long as they lived).
+    if (!swim)
+        info->maxDrop = max(info->maxDrop, b->pos.z - prevFloor);
     if ((sect == b->sect) || (klabs(prevFloor - b->pos.z) <= (8 << 8) && !Nav_OverlapsNode(sect, b)))
         return true;
     info->fail = NAVFAIL_LAYER;
@@ -2436,13 +2444,16 @@ static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
 
         if (type == NL_SWIM)
             cost = cost * 3 / 2;
-        else if (info.maxDrop > NAV_DROP_MIN && navSectRorSE && navSectRorSE[b->sect] >= 0)
+        else if (info.maxDrop > NAV_DROP_MIN && navSectRorSE && navSectRorSE[b->sect] >= 0 && sprite[navSectRorSE[b->sect]].z + 6144 > a->pos.z - NAV_EYE_STAND
+                 && sprite[navSectRorSE[b->sect]].z - 6144 < b->pos.z - NAV_EYE_STAND)
         {
             // Falling into this sector passes an SE7: we get warped mid-fall.
+            // (A fall that stays under the effector, or over it, is a drop
+            // like any other: E1L5 326, a platform 108 units over the floor
+            // of 328, whose effector is 370 units up where falls arrive.)
             int32_t const se = navSectRorSE[b->sect], other = sprite[se].owner;
-            int32_t const eyeTop = a->pos.z - NAV_EYE_STAND, eyeBottom = b->pos.z - NAV_EYE_STAND;
+            int32_t const eyeTop = a->pos.z - NAV_EYE_STAND;
 
-            if (sprite[se].z + 6144 > eyeTop && sprite[se].z - 6144 < eyeBottom)
             {
                 int32_t const to = Nav_NearestInSector(b->pos.x + sprite[other].x - sprite[se].x, b->pos.y + sprite[other].y - sprite[se].y, sprite[other].z + 6144,
                                                        sprite[other].sectnum, 512);

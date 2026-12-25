@@ -3225,6 +3225,17 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
                            p->vel.x >> 8, p->vel.y >> 8, p->on_ground, s->lotag, s->hitag, (n->pos.z - floorZ) >> 8, lastWaypoint, bp->partial,
                            gameTick - bp->planTick);
                 OSD_Printf("STUCKN p%d nsect %d floorz %d ceilz %d nodez %d\n", playerNum, n->sect, sector[n->sect].floorz, sector[n->sect].ceilingz, n->pos.z);
+                if (wp->linkType == NL_JUMP)
+                {
+                    // A jump: where it was proven from, and the room to jump
+                    // in here (the game wants over 56 units floor to ceiling).
+                    auto const from = &g_nav.nodes[bp->wp[max(bp->cur - 1, 0)].node];
+                    int32_t    cz, ch, fz, fh;
+                    getzrange(&p->pos, p->cursectnum, &cz, &ch, &fz, &fh, PLAYER_WALLDIST - 1, CLIPMASK0);
+                    OSD_Printf("STUCKJ p%d from %d dist %d dz %d todz %d room %d jc %d hold %d tocrouch %d\n", playerNum, bp->wp[max(bp->cur - 1, 0)].node,
+                               Path_Dist2D(from->pos.x - p->pos.x, from->pos.y - p->pos.y), (from->pos.z - floorZ) >> 8, (n->pos.z - from->pos.z) >> 8,
+                               (fz - cz) >> 8, p->jumping_counter, bp->jumpHold, (n->flags & NNF_CROUCH) != 0);
+                }
                 {
                     // Would a player-sized move get there? Replay one clipmove.
                     vec3_t  cpos  = p->pos;
@@ -3405,9 +3416,20 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
                 int32_t const stepUp  = (from->flags & NNF_WATER) ? (4 << 8) : PLAYER_STEP_HEIGHT - (4 << 8);
                 bool const    upward  = from->pos.z - to->pos.z > stepUp;
                 bool const    stalled = upward && gameTick - bp->progressTick > 8 && dist < 384;
-                if (p->on_ground && (fromDist < 128 || stalled) && p->jumping_counter == 0 && bp->jumpHold <= 0)
+                // Stalled under something too low to jump under (the game
+                // wants over 56 units between floor and ceiling; E3L1 118, a
+                // grate sticking out of the ledge over the bot's head): the
+                // key does nothing here, so back to the take-off point too.
+                bool lowRoof = false;
+                if (stalled && fromDist >= 128 && p->on_ground && p->jumping_counter == 0)
+                {
+                    int32_t cz, ch, fz, fh;
+                    getzrange(&p->pos, p->cursectnum, &cz, &ch, &fz, &fh, PLAYER_WALLDIST - 1, CLIPMASK0);
+                    lowRoof = fz - cz <= (56 << 8);
+                }
+                if (p->on_ground && (fromDist < 128 || (stalled && !lowRoof)) && p->jumping_counter == 0 && bp->jumpHold <= 0)
                     bp->jumpHold = 10;
-                else if (p->on_ground && !upward && fromDist >= 128 && bp->jumpHold <= 0 && dist >= 96 && Path_AtNodeHeight(p, from, 16 << 8))
+                else if (p->on_ground && (!upward || lowRoof) && fromDist >= 128 && bp->jumpHold <= 0 && dist >= 96 && Path_AtNodeHeight(p, from, 16 << 8))
                 {
                     out->fvel = ((from->pos.x - p->pos.x) * BOTPATH_MAXINPUT) / fromDist;
                     out->svel = ((from->pos.y - p->pos.y) * BOTPATH_MAXINPUT) / fromDist;
@@ -3695,8 +3717,19 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
 
     if (bp->jumpHold > 0)
     {
-        out->bits |= BIT(SK_JUMP);
-        bp->jumpHold--;
+        // The game starts a jump only on a fresh press: jumping_toggle is
+        // set at take-off and cleared by a tick without the key. A jump that
+        // ended with the key still down (cut short in a pool, or the key
+        // held from a swim up to the surface) leaves it set, and a hold that
+        // is renewed the tick it runs out then presses for ever without a
+        // jump (E1L3 459: 45 seconds at a pool's rim). Let go for a tick.
+        if (p->on_ground && p->jumping_counter == 0 && p->jumping_toggle && !p->jetpack_on && sector[p->cursectnum].lotag != ST_2_UNDERWATER)
+            ;
+        else
+        {
+            out->bits |= BIT(SK_JUMP);
+            bp->jumpHold--;
+        }
     }
 
     // Underwater, swim towards the waypoint's height.

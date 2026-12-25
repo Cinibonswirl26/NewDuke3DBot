@@ -1838,3 +1838,46 @@ Seen on the way, not done yet:
 - E1L3 459 -> 434: the pool's rim is exactly a curb (8 units) over its floor, and the water hop asks for more than a curb. One bot spent 45 seconds at it in one match.
 - Of 491 stuck events on jump links in two sweeps, a quarter are bots on the ground more than 72 units under the jump's target (knocked off, or fallen short), pushing at the wall until the stuck check replans, and two fifths are bots in the air under a ledge, jumping at it.
 - E4L1 23: a bot under the grate counts itself shut in while vent cover 24 stands open, and jump links from the room's floor up to the grate's nodes are taken from under the grate.
+
+### A jump key never let go, a roof too low to jump under, walks that were falls (2026-12-25)
+
+A `STUCKJ` log line now follows every stuck event on a jump link (distance and height to the take-off node, room to jump in, `jumping_counter`, the hold). Of 490 such events in two sweeps: 129 with the bot in the air above the take-off, jumping again and again; 139 on the ground at the take-off with the jump failing (41 of them into crouch nodes); 86 stalled away from the take-off; 59 with the target more than 84 units up (out of reach from where the bot was); 47 under a roof too low to jump; 27 others.
+
+- **The jump key needs a fresh press.** `P_ProcessInput` starts a jump only with `jumping_toggle` clear; it is set at take-off and cleared by a tick without the key. The follower's hold (10 ticks) outlasts the jump (8), and a hold renewed on the tick it runs out, or a key held from a swim up to the surface, leaves the toggle set for ever: the bot stands at the take-off with the key down. E1L3 459 -> 434 (a pool's rim, a curb high): 23 stuck events and 45 seconds in one match. The hold now lets go for one tick when it finds the toggle set on the ground. E1L3 459: 53 stuck seconds in two sweeps -> 1.
+- **A roof too low to jump under.** The game wants over 56 units between floor and ceiling (getzrange, the player's box). A bot stalled short of the take-off under such a roof pressed the key for nothing; it now goes back to the take-off (`lowRoof`). Not solved by this: E3L1 118 -> 117, where the roof is a fan lying flat at the ledge's height over the take-off itself (hidden for the build like every fan; 19 events in two sweeps). The bot has to shoot it: next.
+- **A walk that ends over its target is a drop.** The walk sweep reads the floor with getzrange's box, which keeps reporting a ledge's floor until the player's centre is the clip radius past its edge. A node just off the ledge was "reached" on the ledge with no fall seen, so the link was a walk: the ledge guard, which brakes walks only, then held the bot at the edge when the hidden fall hurt, or the fall was deadly. E2L4's balconies 240 and 284 "walked" to nodes 1,448 and more units down in the reactor pit, and a bot spawned up there stood at the edge for the rest of its life (about 160 stuck seconds in two sweeps, the largest dumb cluster). The fall from where the sweep ended to the target now counts like a drop on the way. In the graphs of all 41 maps: walks -111,494, drops +107,710, warp teleports +900 (falls into SE7 pits), about 2,900 deadly ones gone; nodes, items and spawns reachable unchanged on every map. The main component loses only pit floors under warp effectors that nobody stands on (E3L10 588 nodes, E4L11 91, E4L5 13, E2L5 2).
+- **A fall into an SE7 sector that stays on one side of the effector is a drop.** Every seen fall into such a sector was taken for a fall through the effector and refused when it did not cross its height; with the new rule that cut 410 nodes off E1L5's main component (platform 326, 108 units over the floor of 328, effector 370 units up). The crossing test is now part of the case's condition.
+
+All 41 maps, 2 seeds, against c40bda0:
+
+| metric | before | after |
+|---|---|---|
+| stuck events /bot-min | 0.81 | 0.65 |
+| stuck s /bot-min | 4.52 | 4.25 |
+| of which path | 1.83 | 1.60 |
+| dumb (noplan + noway + path) | 1.94 | 1.73 |
+| repaths /bot-min | 1.98 | 1.91 |
+| stranded s /bot-min | 1.74 | 1.93 |
+| stuck events: jump links | 236 | 160 |
+| stuck events: pushing a wall | 134 | 91 |
+| stuck events: door | 119 | 86 |
+| stuck events: ledge guard | 34 | 13 |
+| rooms visited % | 83.4 | 83.4 |
+| items picked | 15,490 | 15,521 |
+| goals failed | 244 | 232 |
+| fall deaths | 24 | 22 |
+| deaths | 6,433 | 6,405 |
+| self dmg /bot-min | 7.60 | 7.11 |
+| trips done | 3,990 | 4,331 |
+
+Stranded time rises because two places are now known for what they are. E2L4's end area (the ring room and the balconies 240 and 284, one Dukematch spawn) has no way out on foot once the false walks into the pit are gone: 448 -> 14,274 stranded ticks, where the bot stood stuck at the edge before. On E2L7 a vent (341, 343, 342, 323) that ends at a breakable wall nobody can trigger lost its "crouch link" out, a 2,188-unit fall into the canyon: one bot sat there for two minutes in one match.
+
+`determinism.sh` identical on E1L1, E2L4, E4L2, E1L3, E3L1, E3L10 and E1L5; the determinism-reviewer found no hazards (it notes that the walk test also runs every tick through `BotNav_CanWalkTo`, so start-node choice and the skip-ahead shortcut see the end fall too).
+
+Seen on the way, not done yet:
+- E2L7 294: the vent crosses the canyon as a tube of floor sprites with roof sprites 40 units over them. The graph has it one-way (south to north only). Two causes: the walk sweep clips on the edge of the next floor sprite because it sweeps with a step height of 20, where the game uses 4 on a sprite bridge (`spritebridge`); and a roof sprite exactly at standing eye height (40) is neither floor nor ceiling to getzrange, so the tube's nodes are not crouch nodes.
+- E3L1 118: shoot a fan that lies flat over a jump's take-off.
+- A long fall, or sinking after a dive, counts as a stuck second when the bot moves under 256 units on the map (E2L4's pit, E1L4 525 and 74).
+- E4L4 371: a bot slides to and fro along a wall for 12 seconds, replanning twice a second (`REPATH`, `STUCK-LOOP`).
+- A bot stranded with no way out could end it (a human jumps into the pit).
+
