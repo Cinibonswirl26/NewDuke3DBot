@@ -192,7 +192,7 @@ def totals(rows):
 
 
 # Order and format of the headline numbers in multi-folder output.
-STUCK_BY = ["fight", "lift", "door", "blast", "wait", "nocall", "noplan", "noway", "path"]  # bot_debug.cpp STUCKBY_*.
+STUCK_BY = ["fight", "lift", "door", "blast", "wait", "turn", "nocall", "noplan", "noway", "path"]  # bot_debug.cpp STUCKBY_*.
 
 HEADLINE = [("stuck_ev", "stuck events /bot-min", ".2f"), ("stuck_s", "stuck s /bot-min", ".2f")] + \
            [("stuck_" + k, "  of which " + k, ".2f") for k in STUCK_BY] + [("stuck_dumb", "  dumb: the last three", ".2f")] + [

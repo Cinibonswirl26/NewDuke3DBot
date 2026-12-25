@@ -1923,3 +1923,49 @@ Seen on the way, not done yet:
 - E4L8's slime pool 171: walks between rim nodes cut the pool's corner with only the edge of the player's box on the rim; the guard brakes there and some bots slip in. Make such walks cost like a hurting floor.
 - E4L11 89: a pocket too narrow for nodes, two sectors from the nearest (a bot that strafed in failed every plan for five seconds). The start-node search looks only at the sector and its neighbours.
 - A bot stranded with no way out could end it (a human jumps into the pit).
+
+### A sweep that starts on the clip line, jump landings, rims over slime, a doorway with no start (2026-12-25, third batch)
+
+Six causes. The first was found by a trace after a wrong guess (the arrival tolerance was blamed first).
+
+- **A sweep that starts exactly 164 units from a ledge wall is behind its clip line.** clipmove holds a moving player's box 165 from a wall it clips, and ignores a wall whose line the move starts on or behind. Nodes sit anywhere from 160 out (pushmove), so a walk test from a node at 164 slipped up a 20-unit ledge no player walks up. E4L1 60: a crouched "walk" from node 3276 up the ledge to 3277; bots pushed at it (sector 152: 33 dumb seconds). `Nav_SweepStart` now pushes the start out to 165 (`PLAYER_WALLDIST + 1`). About 1,700 crouch links went and 2,200 jumps came (all maps: crouch 225,719 -> 224,059, jump 250,051 -> 252,284).
+- **In a corner clipmove may name the solid wall beside the ledge.** The link maker tried a jump only when the wall the walk stopped at was a ledge; with the first fix E2L4's jump 32 -> 367, the one way into 609 nodes, was no longer tried. A blocked walk is now jumpable when its stop is up against any ledge wall of that sector (`NavMoveInfo_t.blockSect`).
+- **A jump's landing counts as reached only near its height.** The follower took a waypoint as reached within 28 units of height, so under a 24-unit ledge it skipped the jump and pushed at the wall. For a waypoint reached by a jump the tolerance is the rise less 4 units (E4L6 6).
+- **A walk along a pool's rim with the player's centre over the pool** is a hazard link: getzrange's box rests on the rim, so the sweep saw no slime. E4L8 pool 171: bots cut the corner, the ledge guard braked and some slipped in (stranded ticks 397 and 1,155 in the two seeds -> 678 and 30; 6 maps before the full sweep: 0 and 0).
+- **A pocket too narrow for nodes, two sectors from the nearest** (E4L11 89): the start-node search now goes on to the nodes around the sector's wall neighbours.
+- **A bot inside an open swing door's sector whose nearest node is in the sector beside it** had every link out cut by the panel: A*'s exception for "a bot in the panel's sector" looked at the start node's sector, not the bot's. E1L3 306, seed 2: one bot failed 717 plans in a row (a match that happened to hit it; the node marks were the same before). Now 3.
+
+The reports have a new class of stuck second, **turn**: over 512 units covered in the second, back within 256 of where it began, and a goal reached or an item taken within that second. A look at what the dumb "path" seconds were showed 55% of them (1,871 of 3,407) covered 600 units or more and ended where they began; four in five were single seconds, most with an item goal and a fresh plan. That is a bot that took its item and turned round, which a player does too. `STUCKW` lines end with `got N` (ticks since the last goal reached or item taken), so round trips with no `got` can be told apart: those are changes of mind.
+
+All 41 maps, 2 seeds, against ca83983 (the "before" column has no turn class: its turns are in path):
+
+| metric | before | after |
+|---|---|---|
+| stuck events /bot-min | 0.66 | 0.58 |
+| stuck s /bot-min | 3.91 | 3.82 |
+| of which turn | - | 0.37 |
+| of which path | 1.40 | 0.99 (1.34 by the old count) |
+| dumb (noplan + noway + path) | 1.55 | 1.10 (1.47 by the old count) |
+| repaths /bot-min | 1.87 | 1.59 |
+| stranded s /bot-min | 1.94 | 1.86 |
+| feeler avoids /bot-min | 2.36 | 2.13 |
+| stuck events: crouch links | 53 | 41 |
+| stuck events: door | 100 | 86 |
+| stuck events: pushing-wall | 90 | 82 |
+| stuck events: jump links | 147 | 152 |
+| stuck events: final approach | 45 | 56 |
+| goals failed | 272 | 225 |
+| rooms visited % | 83.6 | 83.1 |
+| items picked | 15,542 | 15,601 |
+| secrets found | 91 | 94 |
+| main component, all maps (nodes) | 982,432 | 982,372 |
+| deaths | 6,434 | 6,336 |
+
+The main component lost 60 nodes, all false links going: E4L4 73 (37 nodes reached by "walks" 80 units up) and E2L7 397 (a 24-unit vent 24 units up, whose mouth leaves the eye a window of one z unit; no items). E3L5's reachable items rose from 44 to 48.
+
+`determinism.sh` identical on E1L1, E2L4, E4L2, E4L1, E4L8, E1L3, E4L6 and E2L7; the determinism-reviewer found no hazards (the turn class is observation only).
+
+Seen on the way, not done yet:
+- E1L3 has three spawn regions cut off from the rest (3 of its 8 spawns; the map with the most stranded time). Comp 76 (1,065 nodes): its way out is the blast hole 234/235 of SE13 group 59, and the two C-9 canisters in sector 336 stand in the walk test's way, so the region has no links at all. Comp 72 (741 nodes): behind glass (wall 718 with GLASS over it, sector 311 -> 429); a shot breaks it, and the graph takes it for a wall. A census of all maps' split reports names glass in 3 maps (E1L3, E3L11, E4L8).
+- Final-approach stuck events rose (45 -> 56); not yet looked at.
+- Round trips with no goal reached (`got` over 30) are the next thing to read in the path seconds: 55 item and 26 roam ones in one seed.

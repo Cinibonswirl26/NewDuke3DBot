@@ -1680,6 +1680,7 @@ typedef struct
     int32_t liftSect;
     int32_t blockHit;  // clipmove result that stopped the sweep (0 if it didn't stop).
     vec3_t  blockPos;
+    int16_t blockSect;  // The sector the sweep stood in when it stopped.
     uint8_t hazard;
     int16_t nearDoor;   // A door sector the sweep brushed past without entering.
     int16_t breakSect;  // A breakable-wall sector (SE13) on the way.
@@ -1901,14 +1902,18 @@ static bool Nav_StepClipsAt(int16_t sect, int32_t w, vec3_t const *pos, int32_t 
 static void Nav_SweepStart(vec3_t *pos, int16_t sect, int32_t flordist)
 {
     vec3_t const orig = *pos;
+    // One unit more than the clip distance: a start exactly on a wall's clip
+    // line (164 away) is behind it to clipmove, which then ignores the wall,
+    // while a moving player is held at 165 (E4L1 60: a crouched "walk" from a
+    // node 164 from a 20-unit ledge went up it, and bots pushed at the ledge).
     for (int pass = 0; pass < 2; pass++)  // a corner needs both walls
         for (int32_t w = sector[sect].wallptr, we = w + sector[sect].wallnum; w < we; w++)
         {
-            if (!clipinsidebox(pos->xy, w, PLAYER_WALLDIST) || !Nav_StepClipsAt(sect, w, pos, flordist))
+            if (!clipinsidebox(pos->xy, w, PLAYER_WALLDIST + 1) || !Nav_StepClipsAt(sect, w, pos, flordist))
                 continue;
             int32_t const dx = wall[wall[w].point2].x - wall[w].x, dy = wall[wall[w].point2].y - wall[w].y;
             int32_t const ox = ksgn(-dy), oy = ksgn(dx);
-            for (int k = 0; k < 32 && clipinsidebox(pos->xy, w, PLAYER_WALLDIST); k++) pos->x += ox, pos->y += oy;
+            for (int k = 0; k < 32 && clipinsidebox(pos->xy, w, PLAYER_WALLDIST + 1); k++) pos->x += ox, pos->y += oy;
         }
     if (inside(pos->x, pos->y, sect) != 1)
         *pos = orig;
@@ -1920,7 +1925,8 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
     info->doorSect = -1;
     info->liftSect = -1;
     info->hazard   = 0;
-    info->blockHit = 0;
+    info->blockHit  = 0;
+    info->blockSect = -1;
     info->nearDoor  = -1;
     info->breakSect = -1;
     info->fail      = NAVFAIL_NONE;
@@ -2029,8 +2035,9 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
         // may slide slightly; allow that, but not real obstruction.
         if (klabs(pos.x - tx) > 16 || klabs(pos.y - ty) > 16)
         {
-            info->blockHit = cmRet;
-            info->blockPos = pos;
+            info->blockHit  = cmRet;
+            info->blockPos  = pos;
+            info->blockSect = sect;
             info->fail     = NAVFAIL_BLOCKED;
             return false;
         }
@@ -2081,7 +2088,11 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
             }
         if (Nav_IsLiftLotag(lotag))
             info->liftSect = sect;
-        if (Nav_HazardAt(sect, pos.x, pos.y, floorZ))
+        // Over a hurting floor with only the edge of the box on the rim, too:
+        // the ledge guard brakes there, in stops and starts, and a bot that
+        // slips is in the slime (E4L8: walks between rim nodes across a
+        // corner of the pool 171, 64 units under its rim).
+        if (Nav_HazardAt(sect, pos.x, pos.y, floorZ) || (!swim && !onWalkway && (floorHit & 49152) != 49152 && Nav_IsHazardFloor(sect)))
             info->hazard = 1;
 
         if (!swim)
@@ -2618,6 +2629,19 @@ static NavLink_t *Nav_TryLink(int32_t ai, int32_t bi, NavMoveInfo_t *outInfo)
             {
                 int32_t const ledge = getflorzofslope(w->nextsector, walkInfo.blockPos.x, walkInfo.blockPos.y);
                 jumpable            = (a->pos.z - ledge) <= NAV_MAX_JUMP_UP;
+            }
+            // In a corner clipmove may name the solid wall beside the ledge
+            // (E2L4 32 -> 367: the only way into 609 nodes hung on which of
+            // two walls it named): any ledge wall the stop is up against.
+            for (int32_t k  = (walkInfo.blockSect >= 0 && !jumpable) ? sector[walkInfo.blockSect].wallptr : 0,
+                         ke = (walkInfo.blockSect >= 0 && !jumpable) ? k + sector[walkInfo.blockSect].wallnum : 0;
+                 k < ke && !jumpable;
+                 k++)
+            {
+                if (wall[k].nextsector < 0 || (wall[k].cstat & CSTAT_WALL_BLOCK) || !clipinsidebox(walkInfo.blockPos.xy, k, PLAYER_WALLDIST + 4))
+                    continue;
+                int32_t const ledge = getflorzofslope(wall[k].nextsector, walkInfo.blockPos.x, walkInfo.blockPos.y);
+                jumpable            = ledge < walkInfo.blockPos.z + NAV_EYE_STAND - (1 << 8) && (a->pos.z - ledge) <= NAV_MAX_JUMP_UP;
             }
         }
     }

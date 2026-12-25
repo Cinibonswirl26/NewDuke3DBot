@@ -210,8 +210,8 @@ Things that will bite you:
   off the figure, so compare only reports made with the same test (`basebuild.sh` a commit, copy the newer `bot_debug.cpp`
   in, rebuild). Fair stops are included. A `STUCKW` line ends with `moved`, the ground covered in the window: large for a
   bot that arrived and turned round. Reports since 2026-12-09 split them (`stuckBy`; summarize.py and compare.py print
-  "of which ..."): fight, lift, door (at a switch, or clear of a swing door), blast and wait (on a taken item's spot until
-  it is back; its own class since 2026-12-25, in noplan and path before) are stops a player makes too; nocall means combat
+  "of which ..."): fight, lift, door (at a switch, or clear of a swing door), blast, wait (on a taken item's spot until
+  it is back; its own class since 2026-12-25, in noplan and path before) and turn (see below) are stops a player makes too; nocall means combat
   steered (no enemy in sight); noplan, noway and path are the dumb ones ("dumb: the last three"). `exploreRooms.unseen` lists the largest rooms no bot went into.
 - Reports since 2026-12-09 also count the weapon in hand (`heldW`: alive ticks, `seeW`: ticks with an
   enemy in sight) and how soon a life gets a real gun (shotgun, chaingun, RPG, devastator, freezer or
@@ -365,6 +365,19 @@ Things that will bite you:
   `Nav_HideFans` makes them block for the build (E4L1 370's slab of meat had nodes inside its clip box).
 - The ledge guard's sprite-walkway exception needs a floor sprite under the probe: at a pool's rim getzrange reports the
   rim's floor, and a bot let off the brake there creeps in (`Path_DangerAt`).
+- A sweep that starts exactly on a wall's clip line (164 units out) is behind it to clipmove, which then ignores the wall,
+  while a moving player is held at 165. `Nav_SweepStart` pushes a start to 165 (E4L1 60: crouched "walks" up a 20-unit ledge
+  from nodes 164 out; about 1,700 false crouch links went and 2,200 jumps came). In a corner clipmove may name the solid
+  wall beside a ledge, so a blocked walk is jumpable when its stop is up against any ledge wall (`blockSect`).
+- A jump's landing node counts as reached only within the rise less 4 units of its height (the usual 28 let a bot under
+  a 24-unit ledge skip the jump and push at it). A sweep whose centre is over a hurting floor with only the player's box on
+  the rim marks the link hazard (E4L8 pool 171). A bot in a pocket too narrow for nodes takes its start node from the
+  nodes around its sector's neighbours (`Path_BotNode`, E4L11 89). A bot inside an open swing door's sector plans across the
+  panel links also when its nearest node is in the sector beside it (E1L3 306: 717 failed plans).
+- Stuck seconds have a `turn` class (reports since 2026-12-25, second batch): over 512 units covered in the second, back
+  within 256 of where it began, and a goal reached or an item taken in that second. It is a fair stop and no longer in
+  `path`, so "dumb" from older reports is higher by that much. `STUCKW` lines end with `got N`: ticks since the bot last
+  reached a goal or took an item. A round trip with no `got` is a change of mind.
 - A switch's stand node must have a link ending on it (`navLinkedTo` in `Nav_AddSwitch`): nodes in a wall's clip band can
   have links out and none in. E2L1's teleporter booths 72 and 73 are all pad, so a bot that lands there is held on the pad
   and leaves only by the door, which the booth's own dip switch opens (lotag 52, four switches, both doors at once).

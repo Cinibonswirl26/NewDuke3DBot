@@ -1031,9 +1031,11 @@ static bool Path_LinkUsable(NavLink_t const *l, int32_t from)
     if (g_nav.linkSwing)
     {
         // A bot standing in the panel's own sector (on a turned-out bridge,
-        // inside an open door) walks off from where it is.
+        // inside an open door) walks off from where it is, also when the
+        // node it starts from is in the sector beside it (E1L3 306: a bot in
+        // the doorway with its nearest node in 378 failed 717 plans).
         int16_t const panel = g_nav.linkSwing[l - g_nav.links];
-        if (panel >= 0 && BotNav_SwingInWay(panel) && !(from == astarStart && g_nav.nodes[from].sect == panel)
+        if (panel >= 0 && BotNav_SwingInWay(panel) && !(from == astarStart && (g_nav.nodes[from].sect == panel || astarStartSect == panel))
             && (!Path_BridgeSwitchable(panel) || (astarBot && (astarBot->detourSwitch >= 0 || Path_GaveUpOn(astarBot, panel)))))
             return false;
     }
@@ -1491,7 +1493,32 @@ static int32_t Path_BotNode(int playerNum)
     // (E3L6 sector 184, about 1000 across): look further.
     if (count == 0)
         count = BotNav_NearestNodesEx(&pos, p->cursectnum, 4096, p->on_ground != 0, 0, cand, 6);
-    int32_t       best  = (count > 0) ? cand[0] : -1;
+    // A pocket too narrow for nodes, two sectors deep (E4L11 89, between the
+    // pillars by 120 and 347: a bot that strafed in during a fight failed
+    // every plan for five seconds): look from each neighbour in turn and
+    // take the list whose first node is nearest.
+    if (count == 0)
+    {
+        int32_t bestDist = INT32_MAX;
+        for (int32_t w = sector[p->cursectnum].wallptr, we = w + sector[p->cursectnum].wallnum; w < we; w++)
+        {
+            int16_t const ns = wall[w].nextsector;
+            int32_t       c2[6];
+            if (ns < 0)
+                continue;
+            int32_t const n2 = BotNav_NearestNodesEx(&pos, ns, 1024, p->on_ground != 0, 0, c2, 6);
+            if (n2 <= 0)
+                continue;
+            auto const    nn = &g_nav.nodes[c2[0]];
+            int32_t const d  = Path_Dist2D(nn->pos.x - pos.x, nn->pos.y - pos.y);
+            if (d < bestDist)
+            {
+                bestDist = d, count = n2;
+                Bmemcpy(cand, c2, sizeof(cand));
+            }
+        }
+    }
+    int32_t best = (count > 0) ? cand[0] : -1;
 
     if (p->on_ground && sector[p->cursectnum].lotag != ST_2_UNDERWATER)
     {
@@ -3036,7 +3063,19 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
         bool const swimOn = underwater && p->cursectnum == n->sect && (n->flags & NNF_UNDERWATER) && bp->cur + 1 < bp->len && bp->wp[bp->cur + 1].linkType == NL_SWIM
                             && p->pos.z < n->pos.z;
 
-        if (!(dist < radius && (swimOn || Path_AtNodeHeight(p, n, 28 << 8))))
+        // Up a jump, only on the ledge: a node on a ledge under 28 units is
+        // "at our height" from the floor below it too, and a bot that came
+        // within reach under it went on to the next waypoint without the
+        // jump, pushing at the ledge (E4L1 152 -> 118, 20 units).
+        int32_t heightTol = 28 << 8;
+        if (bp->cur > 0 && bp->wp[bp->cur].linkType == NL_JUMP)
+        {
+            int32_t const rise = g_nav.nodes[bp->wp[bp->cur - 1].node].pos.z - n->pos.z;
+            if (rise > (8 << 8))
+                heightTol = min(heightTol, rise - (4 << 8));
+        }
+
+        if (!(dist < radius && (swimOn || Path_AtNodeHeight(p, n, heightTol))))
             break;
 
         // A flight is over with ground under us at the ledge's height: level

@@ -32,13 +32,14 @@ enum
     STUCKBY_DOOR,    // At a switch to open a door, or keeping clear of a turning swing door.
     STUCKBY_BLAST,   // Blowing a breakable wall open, or shooting a fan.
     STUCKBY_WAIT,    // On a taken item's spot, waiting for it to come back.
+    STUCKBY_TURN,    // Reached its goal or took an item and turned round: plenty of ground covered, back where the second began.
     STUCKBY_NOCALL,  // The path follower did not run: combat moved the bot.
     STUCKBY_NOPLAN,  // No path to follow (idle, or between goals).
     STUCKBY_NOWAY,   // The last plan found no way to its goal.
     STUCKBY_PATH,    // Following a path and not getting anywhere.
     STUCKBY_NUM
 };
-static char const *const stuckByName[STUCKBY_NUM] = { "fight", "lift", "door", "blast", "wait", "nocall", "noplan", "noway", "path" };
+static char const *const stuckByName[STUCKBY_NUM] = { "fight", "lift", "door", "blast", "wait", "turn", "nocall", "noplan", "noway", "path" };
 
 typedef struct
 {
@@ -55,6 +56,8 @@ typedef struct
     vec3_t   windowPos;
     int32_t  windowTicks;
     int32_t  windowDist;     // Ground covered in the window (a turn round covers plenty and ends where it began).
+    int32_t  prevGets;       // Goals reached plus items picked up, as of the last tick.
+    int32_t  lastGetTick;    // The tick that sum last rose (0: never).
     int32_t  strandedTicks;  // Alive with no way on foot back to the main graph component.
     int32_t  strandTick;     // The last tick counted as stranded.
     // Combat (A_IncurDamage hook and ammo deltas).
@@ -889,7 +892,7 @@ void BotDebug_PlayerHit(int victim, int attackerSprite, int picnum, int damage)
 }
 
 // What a bot that did not get anywhere this second was doing (STUCKBY_*).
-static int BotDebug_StuckWhy(int playerNum, int32_t seeTicks)
+static int BotDebug_StuckWhy(int playerNum, int32_t seeTicks, bool turned)
 {
     auto const bp = &botPaths[playerNum];
     if (seeTicks >= REALGAMETICSPERSEC / 4)
@@ -912,6 +915,11 @@ static int BotDebug_StuckWhy(int playerNum, int32_t seeTicks)
     if ((bp->dbgCtx & BOTPATH_CTX_ITEM) && ai->goalSprite >= 0 && sprite[ai->goalSprite].statnum != MAXSTATUS && (sprite[ai->goalSprite].cstat & 32768)
         && (!bp->valid || bp->cur >= bp->len - 1))
         return STUCKBY_WAIT;
+    // Got what it came for within the second and ran back the way it came (an
+    // item at a dead end, a goal in a corner): over half of the "dumb" path
+    // seconds were these, one second long each.
+    if (turned)
+        return STUCKBY_TURN;
     if (!bp->valid)
         return STUCKBY_NOPLAN;
     return STUCKBY_PATH;
@@ -1015,7 +1023,12 @@ static void BotDebug_UpdateMetrics(void)
             m->lifeTicks++;
         }
         if (g_player[i].isBot)
+        {
             Explore_Visit(i), Secrets_Visit(i, navTestElapsed), Strand_Visit(i);
+            int32_t const gets = botPaths[i].goalsReached + botAI[i].itemsPicked;
+            if (gets != m->prevGets)
+                m->prevGets = gets, m->lastGetTick = gameTick;
+        }
 
         int32_t const step = ldist(&m->lastPos, &p->pos);
         if (step < 2048)  // Bigger jumps are teleports/respawns.
@@ -1031,7 +1044,8 @@ static void BotDebug_UpdateMetrics(void)
                 m->stuckSeconds++;
                 if (g_player[i].isBot)
                 {
-                    int const why = BotDebug_StuckWhy(i, botAI[i].statSeeTicks - m->windowSee);
+                    int32_t const got = m->lastGetTick > 0 ? (int32_t)(gameTick - m->lastGetTick) : -1;
+                    int const     why = BotDebug_StuckWhy(i, botAI[i].statSeeTicks - m->windowSee, m->windowDist >= 512 && got >= 0 && got <= REALGAMETICSPERSEC);
                     m->stuckBy[why]++;
                     if (bot_debug && (why >= STUCKBY_NOPLAN || why == STUCKBY_DOOR))
                     {
@@ -1048,14 +1062,14 @@ static void BotDebug_UpdateMetrics(void)
                         OSD_Printf(
                         "STUCKW p%d %s pos %d %d %d sect %d ctx %d goal sect %d node %d valid %d wp %d/%d partial %d unreached %d noway %d "
                         "planned %d ago, failgoal %d for %d, detour %d, blast %d, roam %d, item %d hidden %d, player %d, confined %d, giveup %d, on %d pic %d floor "
-                        "%d, ground %d jet %d velz %d hold %d actorfloor %d link %d lsect %d moved %d\n",
+                        "%d, ground %d jet %d velz %d hold %d actorfloor %d link %d lsect %d moved %d got %d\n",
                         i, stuckByName[why], p->pos.x, p->pos.y, p->pos.z, p->cursectnum, bp->dbgCtx, bp->goalSect, bp->goalNode, bp->valid, bp->cur, bp->len,
                         bp->partial, bp->unreached, bp->noWay, gameTick - bp->planTick, bp->failGoalNode, max(bp->failUntil - gameTick, 0), bp->detourSwitch,
                         bp->blastSect, ai->roamNode, ai->goalSprite, ai->goalSprite >= 0 && (sprite[ai->goalSprite].cstat & 32768), ai->goalPlayer,
                         ai->confinedUntil > gameTick, bp->giveUpUntil > gameTick ? bp->giveUpSect : -1, on, on >= 0 ? (int)sprite[on].picnum : -1,
                         (unsigned)p->cursectnum < (unsigned)numsectors ? getflorzofslope(p->cursectnum, p->pos.x, p->pos.y) : 0, p->on_ground, p->jetpack_on,
                         p->vel.z, p->transporter_hold, (int32_t)actor[p->i].floorz, (bp->cur >= 0 && bp->cur < bp->len) ? bp->wp[bp->cur].linkType : -1,
-                        (bp->cur >= 0 && bp->cur < bp->len) ? bp->wp[bp->cur].linkSect : -1, m->windowDist);
+                        (bp->cur >= 0 && bp->cur < bp->len) ? bp->wp[bp->cur].linkSect : -1, m->windowDist, got);
                     }
                 }
             }
