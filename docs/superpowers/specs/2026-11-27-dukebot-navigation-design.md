@@ -2477,3 +2477,56 @@ The determinism review notes that the step-off test also runs in `BotNav_CanWalk
 
 Determinism: E1L1, E2L4, E4L2, E3L10, E2L11, E3L11, E3L7, E1L4, E2L7, E4L4; with the guard changes E1L1, E2L4, E4L2, E4L11, E2L7, E4L4, E4L8.
 
+### Drops that are none, and who has reached a node from above (2026-12-26, eighteenth batch)
+
+The two things left open by the seventeenth batch, and what it took to get them measured clean.
+
+1. **Drops that no player falls** (`Nav_TestMoveInner`'s tail). A walk that ends above its target became a drop when, going on the same way, the floor fell away within 512 units. Two kinds passed that are none. A node on a platform and the node under it at the same spot were a drop of no length (279 zero-length links on 13 maps, 167 of them drops). And a target under the walkway itself: a narrow getzrange (walldist 4) at the walk's end now has to see a floor more than 24 units down, or the target lies under what the player stands on (E4L9 347: 52 drops from the platform's top to the floor nodes under it; E2L4 51/52: 451, a platform of sprites 128 units up with the room's floor nodes under it). 1,100 of 100,566 drops and 59 crouch links went on 12 maps (E2L4 465, E1L3 148, E2L6 95, E4L6 88, E4L2 71, E2L8 63, E4L9 55, E1L1 45, E4L11 40); no node left the main component but one on E4L2. `bot_nav_why` prints the probe as `under:`.
+
+2. **A node on the sector's floor is not reached from a walkway of sprites** (`Path_AtNodeHeight`). The sector floor under the centre counted as the bot's height wherever it stood, which is right on a ledge's edge (the box rests on the ledge, the centre is past it) and wrong on a platform: from E4L11 399's platform 615, 628 units up, bots "reached" the floor nodes far below and ran about overhead. Now, more than 48 units over the sector floor, getzrange is asked what the bot stands on: a sector, and the old rule holds; a sprite, and it holds only where the graph has no floor at the bot's feet (no node within 24 units of its height and 320 of its spot, in its sector or the sprite's).
+
+   Five other rules were tried first and measured worse, each for a reason worth keeping:
+   - *Under 48 units over the sector floor, whatever is stood on*: a bot on a ledge's edge over a pocket (E4L9 453, the foot of two ledges in a corner) no longer reached the node below it.
+   - *Any sprite*: bots stand on things the graph has no floor on. On E4L2 a bot landed on the top of a fence (sprite 367, bars 64 units high: a wall sprite's top is a floor to getzrange) and danced there, since its waypoints were all on the floor (23 dumb seconds in two seeds); another player's head is the same.
+   - *Floor-aligned sprites only*: beside E4L9's platform the floor getzrange names is the top of the rail sprite 602 next to it, a wall sprite.
+   - *Nodes at the feet in the bot's own sector only*: past a platform's edge the centre is in the next sector while the box is still on the platform, and the bot "reached" the node at the platform's foot, turned back for the next one under the platform and never fell (E4L9 347: 48 dumb seconds).
+   - *A drop counts only once down, for every drop*: right for a deep one, but on a ledge 32 to 64 units high in a corner the bot crosses the pocket in a tick, is held up by the ledge beyond and stands over a node it now never reaches (drop stuck events 5 -> 21 on eight maps).
+
+3. **A drop off a floor of sprites is taken by walking on** (`dropPast` in `BotPath_MoveToInner`). On a sprite's edge nothing says "past the edge" until the box is clear, and a node at the platform's foot is within the box's reach of the edge: a bot stood over it, or fell a few units, steered back at it and was caught by the edge again (E4L9 343, off platform 347's east side, time after time). For a drop whose take-off node stands on a sprite the steer point is 256 units on past the node the way the link goes, while the floor under the bot is still more than 24 units over the node; arrived at that point with a floor still under it, the bot goes on with its plan. Off a ledge of sectors nothing changes.
+
+4. **A grate lying flat at the feet is no fan in the way** (`Path_BlockingFan`). The look-ahead clipmove uses the step height of a walk (20 units), under which a crouched eye (18 units up) is inside a floor sprite's band: in E2L7 294's vent tube a bot shot out its own floor grate 218, could not cross the hole and ran to and fro for 100 seconds.
+
+Results, 41 maps, seeds 1 and 2, against the seventeenth batch:
+
+| | seventeenth batch | eighteenth batch |
+|---|---|---|
+| stuck events / bot-min | 0.27 | 0.26 |
+| stuck s / bot-min | 3.16 | 3.23 |
+| dumb stuck s / bot-min | 0.54 | 0.52 |
+| of which path | 0.47 | 0.45 |
+| of which door (a fair stop) | 0.19 | 0.27 |
+| repaths / bot-min | 0.73 | 0.78 |
+| stranded s / bot-min | 0.28 | 0.30 |
+| rooms visited % | 83.7 | 83.3 |
+| items picked | 16,815 | 16,980 |
+| kills | 6,206 | 6,262 |
+| fall deaths | 20 | 14 |
+| suicides | 200 | 180 |
+| failed plans, same component | 112 | 113 |
+| path s / bot-min on E4L11 | 1.07 | 0.52 |
+| on E1L5 | 0.89 | 0.46 |
+| on E2L1 | 1.15 | 0.82 |
+| on E2L7 | 0.78 | 0.58 |
+| on E1L3 (below) | 0.63 | 1.04 |
+| on E2L2 (the train, 157) | 0.70 | 0.95 |
+| on E3L11 | 0.29 | 0.51 |
+
+A small gain in the numbers and a cleaner graph. What the sweep turned up, all of it there before and open:
+
+- **E1L3 306**: a swing "door" that is a slab of floor 512 by 1,024, 16 units over the room's, lying in front of the mouth of the secret crawl space 379 (28 units high) until it is turned away. The graph has nodes where the slab lies at rest (built with the door turned). A bot that is on the slab while it is shut pushes at the mouth for good: from 16 units up a crouched eye is over the crawl space's ceiling, and Use from there finds sector 379's tag, not the slab's. It has to step off, press Use at the slab and keep clear while it turns. 3 stuck events before, 15 now by the luck of the match.
+- **E4L1 335**: the dip switch 155 for the force fields 228 and 230 lies down a steep chute; its stand node is at the chute's top, from where the build's lowest Use probe touches the sprite's top edge and no press in the game does. A bot presses twice, misses, and waits out the detour's 30 seconds (78 "door" seconds in two seeds before, 197 now: most of the rise in door seconds).
+- **E2L4 285**: a bot on the reactor pit's rim, its centre over the pit, counts the drop's node on the pit's floor as reached and then "walks" the pit's floor from up on the rim, held by the ledge guard. A deep drop should count only once down; a low one in a pocket must not (above).
+- The idle player 0 of the test harness is stood on by bots now and then; with the "any sprite" rule that showed as a hot spot.
+
+Determinism: E1L1, E2L4, E4L2, E4L9, E4L11, E2L7, E1L3. The review found no hazard; it notes that during a final drop `waypointDist` is the distance to the point past the node, not to the goal.
+

@@ -2723,8 +2723,30 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
     // The bridge "dropped" to the nodes at the mouth, and bots stood on the
     // bridge's end against the wall, replanning, for ten seconds at a time).
     // Go on the same way for up to 512 units: the floor must fall away.
+    // And B must not lie under the walkway itself: a player falls where its
+    // box comes clear of the edge, which is past any spot the walkway covers
+    // (E4L9 347: from the top of the platform 600, 128 units up, "drops" to
+    // the nodes around the RPG under it; E4L11 399's platform 615). A narrow
+    // probe at the walk's end tells the two apart: under the box's rim it
+    // finds B's floor, under the walkway the walkway.
+    // (Least of all straight down: a node on a platform and the node under
+    // it at the same spot were a "drop" of no length, 279 of them on 13 maps.)
+    if (!swim && dist == 0 && b->pos.z - prevFloor > NAV_DROP_MIN)
+    {
+        info->fail = NAVFAIL_LAYER;
+        return false;
+    }
     if (!swim && dist > 0 && b->pos.z - prevFloor > NAV_DROP_MIN)
     {
+        int32_t ncz, nch, nfz, nfh;
+        getzrange(&pos, sect, &ncz, &nch, &nfz, &nfh, 4L, CLIPMASK0);
+        if (navVerbose)
+            OSD_Printf("    under: floor %d (hit %d) at %d,%d\n", nfz, nfh, pos.x, pos.y);
+        if (nfz - prevFloor <= NAV_DROP_MIN)
+        {
+            info->fail = NAVFAIL_LAYER;
+            return false;
+        }
         bool    off = false;
         vec3_t  on  = pos;
         int16_t os  = sect;

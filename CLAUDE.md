@@ -568,6 +568,21 @@ Things that will bite you:
   "reaches" floor nodes far under it (E4L11 399, E4L9 347; open, design doc, seventeenth batch). `p->spritebridge` is
   not set on every tick a player stands on a sprite's edge; compare `actor[].floorz` with `p->truefz` instead.
 - `bot_at` holds 16 commands; more are refused (`bot_at: queue full` in the log).
+- A drop needs a target that is not under the walkway it starts from: a narrow getzrange at the walk's end must see a floor
+  more than 24 units down (`under:` in `bot_nav_why`), and a drop of no length (a node on a platform, one under it at the
+  same spot) is none (`Nav_TestMoveInner`; 1,100 drops went, E2L4 51/52 and E4L9 347 most).
+- `Path_AtNodeHeight` now takes the sector floor under the centre only where the bot stands on a sector's floor (a ledge's
+  edge), under 48 units over it, or on a sprite the graph has no floor on (no node at its feet's height within 320 units in
+  its sector or the sprite's): a fence's top (a wall sprite's top is a floor to getzrange, E4L2 125), a prop, another
+  player's head (the harness's idle player 0 is stood on now and then). On a walkway of sprites a floor node below is not
+  reached. Five simpler rules failed (design doc, eighteenth batch); change this only with a full sweep.
+- A drop whose take-off node stands on a sprite is steered 256 units past its node while the floor under the bot is still
+  up (`dropPast` in `BotPath_MoveToInner`): the box rests on a sprite's edge until it is clear of it.
+- A floor-aligned sprite at the bot's feet is never a fan in its way (`Path_BlockingFan`; E2L7 294: a bot shot out the
+  floor grate of the vent tube it was crawling through).
+- Open spots with known causes: E1L3 306 (a swing door that is a slab of floor over a crawl mouth: a bot on it while shut
+  pushes for good), E4L1 335 (dip switch 155 down a chute, pressed from the top and missed: 30 s waits), E2L4 285 (a deep
+  drop "reached" from the pit's rim).
 - `EXTRA='bot_at 3440 "bot_mark a"'` gives `logsweep.sh` further autoexec lines. To see one bot tick by tick, replay the
   map and seed with `bot_at <tick> "bot_trace <player> tr.csv"` (and `bot_trace -1` to stop) in a `run.sh` folder of its own.
 - E1L4's water level (sectors 333, 45, 1, 334 and their underwater parts; SE31 with ACTIVATOR 110, dip switches in 116 and

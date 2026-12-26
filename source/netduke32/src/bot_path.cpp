@@ -808,6 +808,13 @@ static int32_t Path_BlockingFan(int playerNum, vec3_t const *target)
     if ((r & 49152) != 49152)
         return -1;
     int32_t const i = r & (MAXSPRITES - 1);
+    // A grate lying flat at our feet is the floor, not in the way: with this
+    // step height a crouched eye (18 units up) is inside a floor sprite's
+    // band, where the game on a sprite bridge clips with 4 (E2L7 294: a bot
+    // crawling through the vent tube shot out its floor grate 218, could not
+    // cross the hole and ran to and fro in the tube for 100 seconds).
+    if ((sprite[i].cstat & CSTAT_SPRITE_ALIGNMENT_MASK) == CSTAT_SPRITE_ALIGNMENT_FLOOR && sprite[i].z >= (int32_t)actor[p->i].floorz - (4 << 8))
+        return -1;
     return Path_IsFan(i) ? i : -1;
 }
 
@@ -1646,7 +1653,42 @@ static bool Path_AtNodeHeight(DukePlayer_t const *p, NavNode_t const *n, int32_t
 {
     if (n->flags & NNF_UNDERWATER)
         return klabs(p->pos.z - (n->pos.z - NAV_EYE_SWIM)) < (48 << 8);
-    return klabs(n->pos.z - Path_FeetZ(p)) < tolerance || (p->on_ground && klabs(n->pos.z - p->truefz) < tolerance);
+    if (klabs(n->pos.z - Path_FeetZ(p)) < tolerance)
+        return true;
+    // The sector floor under us too: on a ledge's edge the box rests on the
+    // ledge with the centre past it, and on something the graph has no floor
+    // on (a prop's top, a fence's, another player's head: E4L2 125) the way
+    // on is the floor's. But not on a walkway of sprites, one with nodes on
+    // it: from a platform high over the room a bot "reached" the floor nodes
+    // far below and ran about overhead (E4L11 399's platform 615, 628 units
+    // up: jumps onto a ledge of the room tried from the platform), and past
+    // a platform's edge with the box still on it, it turned back for a node
+    // under the platform and never fell (E4L9 347). The sprite is asked of
+    // getzrange, not p->spritebridge, which is not set on every tick a
+    // player stands on a sprite's edge.
+    if (!p->on_ground || p->cursectnum < 0 || klabs(n->pos.z - p->truefz) >= tolerance)
+        return false;
+    int32_t const feetZ = Path_FeetZ(p);
+    if (klabs(feetZ - p->truefz) < (48 << 8))
+        return true;
+    vec3_t  pos = p->pos;
+    int32_t cz, ch, fz, fh;
+    getzrange(&pos, p->cursectnum, &cz, &ch, &fz, &fh, PLAYER_WALLDIST - 1, CLIPMASK0);
+    if ((fh & 49152) != 49152)
+        return true;
+    int16_t const on[2] = { p->cursectnum, sprite[fh & (MAXSPRITES - 1)].sectnum };
+    for (int32_t k = 0; k < 2; k++)
+    {
+        if ((unsigned)on[k] >= (unsigned)numsectors || (k == 1 && on[1] == on[0]))
+            continue;
+        for (int32_t i = g_nav.sectFirstNode[on[k]], e = i + g_nav.sectNumNodes[on[k]]; i < e; i++)
+        {
+            auto const m = &g_nav.nodes[i];
+            if (klabs(m->pos.z - feetZ) < (24 << 8) && klabs(m->pos.x - p->pos.x) < 320 && klabs(m->pos.y - p->pos.y) < 320)
+                return false;
+        }
+    }
+    return true;
 }
 
 // Can a search leave node `node` now? A node in a wall's clip band may have
@@ -3483,6 +3525,32 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
         return (underwater && (n->flags & NNF_UNDERWATER)) ? klabs(p->pos.z - (n->pos.z - (24 << 8))) >> 8 : 0;
     };
 
+    // A drop off a floor of sprites (a platform, a grate bridge) is taken by
+    // falling: the box rests on the sprite's edge until it is clear of it,
+    // and the sector floor under the centre says nothing up there. Near the
+    // drop's node with a floor still under us well over it, the place to
+    // walk to is 256 units on past the node the way the link goes, and that
+    // until nearly down: a node at the platform's foot is within the box's
+    // reach of its edge, and a faller that steers back at it is caught by
+    // the edge again (E4L9 343: off platform 347's east edge and back onto
+    // it, time after time). Off a ledge of sectors the centre over the lower
+    // floor counts as there (Path_AtNodeHeight) and nothing changes.
+    auto const dropPast = [&](int32_t k, vec2_t *at) -> bool
+    {
+        if (k <= 0 || bp->wp[k].linkType != NL_DROP)
+            return false;
+        auto const    fn  = &g_nav.nodes[bp->wp[k - 1].node];
+        auto const    tn  = &g_nav.nodes[bp->wp[k].node];
+        int32_t const len = Path_Dist2D(tn->pos.x - fn->pos.x, tn->pos.y - fn->pos.y);
+        if ((tn->flags & NNF_UNDERWATER) || tn->pos.z - floorZ <= (24 << 8) || len <= 0)
+            return false;
+        if (getflorzofslope(fn->sect, fn->pos.x, fn->pos.y) - fn->pos.z <= (4 << 8))
+            return false;
+        at->x = tn->pos.x + ((tn->pos.x - fn->pos.x) * 256) / len;
+        at->y = tn->pos.y + ((tn->pos.y - fn->pos.y) * 256) / len;
+        return true;
+    };
+
     // Advance through waypoints we have reached.
     for (;;)
     {
@@ -3506,7 +3574,11 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
                 heightTol = min(heightTol, rise - (4 << 8));
         }
 
-        if (!(dist < radius && (swimOn || Path_AtNodeHeight(p, n, heightTol))))
+        // A drop we walked on past (dropPast) with a floor still under us
+        // at the far end: there is no falling here, so on with the plan.
+        vec2_t     past;
+        bool const walkedOn = p->on_ground && dropPast(bp->cur, &past) && Path_Dist2D(past.x - p->pos.x, past.y - p->pos.y) < 48;
+        if (!walkedOn && !(dist < radius && (swimOn || Path_AtNodeHeight(p, n, heightTol))))
             break;
 
         // A flight is over with ground under us at the ledge's height: level
@@ -3646,6 +3718,17 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
                 else if (wp->linkType == NL_DIVE)
                     warpGap = max(sector[wp->linkSect].floorz - floorZ, 0) >> 8;
             }
+        }
+    }
+
+    // A drop is taken by falling: see dropPast.
+    {
+        vec2_t past;
+        if (dist < 384 && steerNode == wp->node && dropPast(bp->cur, &past))
+        {
+            target.x = past.x;
+            target.y = past.y;
+            dist     = Path_Dist2D(target.x - p->pos.x, target.y - p->pos.y);
         }
     }
 
