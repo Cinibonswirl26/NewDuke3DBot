@@ -14,7 +14,8 @@
 #      odd-numbered bots fight with the baseline combat code, 2 = all do; summarize.py
 #      reports the current code's share of kills and damage), NETDUKE32_BIN (run
 #      another build, see basebuild.sh), RUN_TAG (prefix for the run folders, so
-#      two sweeps of the same map can run at once; mapab.sh sets it).
+#      two sweeps of the same map can run at once; mapab.sh sets it), EXTRA
+#      (further autoexec lines, e.g. 'bot_at 3440 "bot_mark a"').
 # Output: $LOGOUT/<map>.log and $LOGOUT/<map>.json.
 set -euo pipefail
 
@@ -58,6 +59,7 @@ run_map() {
         if [[ -n "${AB:-}" ]]; then echo "bot_ab $AB"; fi
         if [[ -n "${DUMP:-}" ]]; then echo "bot_nav_dump"; fi
         if [[ -n "${SPLITS:-}" ]]; then echo "bot_split_report"; fi
+        if [[ -n "${EXTRA:-}" ]]; then printf '%s\n' "$EXTRA"; fi
         echo "bot_navtest $ticks $name.json"
     } > "$dir/autoexec.cfg"
     BOTRUN_DIR="$dir" "$repo/tools/bottest/run.sh" --timeout 900 -- "-q$bots" -a "-v$v" "-l$l" > /dev/null 2>&1 || true

@@ -4521,6 +4521,11 @@ bool BotPath_LedgeGuard(int playerNum, int32_t *fvel, int32_t *svel, bool moment
         int32_t const t = bp->wp[bp->cur].linkType;
         if (t == NL_DROP || t == NL_TELEPORT || t == NL_DIVE)
             return false;
+        // A crouched walk out of a crawl space that ends in a fall with
+        // damage is a drop too (E4L11: out of window 405 over 399, a bot
+        // stood crouched in the window, braked, until its stuck check fired).
+        if (t == NL_CROUCH && (bp->wp[bp->cur].linkFlags & NLF_DAMAGE) && g_nav.nodes[bp->wp[bp->cur].node].pos.z - Path_FeetZ(p) > (64 << 8))
+            return false;
         if (t == NL_JUMP)
         {
             auto const from = &g_nav.nodes[bp->wp[max(bp->cur - 1, 0)].node];
@@ -4547,10 +4552,15 @@ bool BotPath_LedgeGuard(int playerNum, int32_t *fvel, int32_t *svel, bool moment
     if (!p->on_ground)
     {
         // Airborne over a deadly drop (combat hop, knock-back): air control is
-        // total in Duke, so steer back to the last safe ground.
-        if (Path_DangerAt(p, p->pos.x, p->pos.y, myFloor, boots, planHurt) && gameTick - bp->safeTick < 3 * REALGAMETICSPERSEC)
+        // total in Duke, so steer back to the last safe ground. Only ground
+        // that is near: after a fall through a warp the last safe ground is
+        // where the fall began (E4L11: out of 399's sky over the platform, a
+        // bot whose plan changed on the way down steered "back" toward the
+        // door 14,000 units west, off the platform, and fell 1,300 units).
+        int32_t const dx = bp->safePos.x - p->pos.x, dy = bp->safePos.y - p->pos.y;
+        if (klabs(dx) < 1024 && klabs(dy) < 1024 && Path_DangerAt(p, p->pos.x, p->pos.y, myFloor, boots, planHurt)
+            && gameTick - bp->safeTick < 3 * REALGAMETICSPERSEC)
         {
-            int32_t const dx = bp->safePos.x - p->pos.x, dy = bp->safePos.y - p->pos.y;
             int32_t const d = max(Path_Dist2D(dx, dy), 1);
             *fvel           = (dx * BOTPATH_MAXINPUT) / d;
             *svel           = (dy * BOTPATH_MAXINPUT) / d;
@@ -4584,6 +4594,30 @@ bool BotPath_LedgeGuard(int playerNum, int32_t *fvel, int32_t *svel, bool moment
         return (dx * sdx + dy * sdy > 0) ? 0 : 96;
     };
 
+    // Ground the plan vouches for: the last stretch to the waypoint of a
+    // planned walk at our own height. The build stood a player on that node
+    // with the game's own box (163 units), which rests on a floor sprite up
+    // to that far past its edge; the probe here is 32 wide and sees the drop,
+    // so a probe on the line to the node and within the box's reach of it is
+    // no danger. (Further back the straight line is not the plan's.) On
+    // E4L11's platform 615, 628 units up, the take-off nodes for the jump
+    // into window 405 stand 96 units past the sprite's edge: bots were
+    // braked 170 units short of them and hopped on the spot.
+    int32_t wdx = 0, wdy = 0, wlen = 0;
+    if (bp->valid && bp->cur < bp->len && (bp->wp[bp->cur].linkType == NL_WALK || bp->wp[bp->cur].linkType == NL_CROUCH))
+    {
+        auto const n = &g_nav.nodes[bp->wp[bp->cur].node];
+        if (klabs(n->pos.z - myFloor) < (24 << 8))
+            wdx = n->pos.x - p->pos.x, wdy = n->pos.y - p->pos.y, wlen = Path_Dist2D(wdx, wdy);
+    }
+    auto const planned = [&](int32_t ox, int32_t oy) -> bool
+    {
+        if (wlen <= 0 || wlen > 4096)
+            return false;
+        int32_t const along = (ox * wdx + oy * wdy) / wlen, across = klabs(ox * wdy - oy * wdx) / wlen;
+        return along >= 0 && along <= wlen && wlen - along < PLAYER_WALLDIST && across < 64;
+    };
+
     // 1. Momentum: Duke slides a long way. If danger lies within our stopping
     //    distance along the current velocity, brake hard.
     int32_t const vx = p->vel.x >> 14, vy = p->vel.y >> 14;
@@ -4593,7 +4627,8 @@ bool BotPath_LedgeGuard(int playerNum, int32_t *fvel, int32_t *svel, bool moment
     {
         int32_t const stopDist = max(min(speed * 3 + 96, 640), firstV);
         for (int32_t ahead = firstV; ahead <= stopDist; ahead += 96)
-            if (Path_DangerAt(p, p->pos.x + (vx * ahead) / speed, p->pos.y + (vy * ahead) / speed, myFloor, boots, planHurt))
+            if (!planned((vx * ahead) / speed, (vy * ahead) / speed)
+                && Path_DangerAt(p, p->pos.x + (vx * ahead) / speed, p->pos.y + (vy * ahead) / speed, myFloor, boots, planHurt))
             {
                 *fvel = -(vx * BOTPATH_MAXINPUT) / speed;
                 *svel = -(vy * BOTPATH_MAXINPUT) / speed;
@@ -4606,7 +4641,8 @@ bool BotPath_LedgeGuard(int playerNum, int32_t *fvel, int32_t *svel, bool moment
     int32_t const firstR = firstProbe(*fvel, *svel);
     if (len > 0 && !momentumOnly && firstR > 0)
         for (int32_t ahead = firstR; ahead <= 288; ahead += 96)
-            if (Path_DangerAt(p, p->pos.x + (*fvel * ahead) / len, p->pos.y + (*svel * ahead) / len, myFloor, boots, planHurt))
+            if (!planned((*fvel * ahead) / len, (*svel * ahead) / len)
+                && Path_DangerAt(p, p->pos.x + (*fvel * ahead) / len, p->pos.y + (*svel * ahead) / len, myFloor, boots, planHurt))
             {
                 *fvel = *svel = 0;
                 return true;

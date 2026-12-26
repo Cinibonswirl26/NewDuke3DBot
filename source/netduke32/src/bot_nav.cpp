@@ -1344,6 +1344,13 @@ bool BotNav_IsBreakProp(int32_t i)
     if ((s->statnum != STAT_ACTOR && s->statnum != STAT_ZOMBIEACTOR && s->statnum != STAT_STANDABLE)
         || (s->cstat & (CSTAT_SPRITE_BLOCK | CSTAT_SPRITE_ALIGNMENT_MASK)) != CSTAT_SPRITE_BLOCK || s->picnum == APLAYER || A_CheckEnemySprite(s))
         return false;
+    // The cans with something in them are no script actors: the game's own
+    // code breaks one at any hit (E3L11 200: two trash cans, 31 units high
+    // and 968 across to getzrange, carried 24 nodes with tall jumps from
+    // their tops onto the ledge 202; the first stray shot left the nodes in
+    // the air, and bots pushed at the wall under the ledge).
+    if (s->picnum == CANWITHSOMETHING || s->picnum == CANWITHSOMETHING2 || s->picnum == CANWITHSOMETHING3 || s->picnum == CANWITHSOMETHING4)
+        return true;
     int32_t const strength = G_DefaultActorHealthForTile(s->picnum);
     return strength >= 1 && strength <= 10;
 }
@@ -1568,9 +1575,30 @@ static bool Nav_SectorsTouch(int16_t a, int16_t b)
 // Sectors may overlap at the same height (E3L10: several copies of one area,
 // 94 over 55, 53 over 72); a sweep in one never reaches the other, though
 // the floor heights match. A sector that only lies near b's spot is fine.
+// The copy of b's spot can also be in a sector beside s: a test that ends
+// within its arrival radius of b, one sector short of the spot (E3L10: the
+// corridors round the four arenas lie over each other, and 1,900 jumps from
+// an arena onto its corridor "landed" on nodes of the other three; a bot then
+// followed a path through an arena it was not in). Not when b's sector is
+// within two portals of s: then it is the same place.
 static bool Nav_OverlapsNode(int16_t s, NavNode_t const *b)
 {
-    return s != b->sect && !Nav_SectorsTouch(s, b->sect) && inside(b->pos.x, b->pos.y, s) == 1;
+    if (s == b->sect || Nav_SectorsTouch(s, b->sect))
+        return false;
+    if (inside(b->pos.x, b->pos.y, s) == 1)
+        return true;
+    bool copy = false;
+    for (int32_t w = sector[s].wallptr, we = w + sector[s].wallnum; w < we; w++)
+    {
+        int16_t const ns = wall[w].nextsector;
+        if (ns < 0)
+            continue;
+        if (Nav_SectorsTouch(ns, b->sect))
+            return false;
+        if (!copy && inside(b->pos.x, b->pos.y, ns) == 1)
+            copy = true;
+    }
+    return copy;
 }
 
 // Solid props (pods, chairs, hydrants, vases, door shocks): blocking face
@@ -2575,6 +2603,35 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
         if (navVerbose)
             OSD_Printf("    zrange ceil %d (hit %d) floor %d (hit %d) headroom %d\n", ceilZ, ceilHit, floorZ, floorHit, (floorZ - ceilZ) >> 8);
 
+        // A hole of no width in a walkway of sprites: from a point exactly on
+        // the line between two sectors getzrange can miss a floor sprite that
+        // lies across it, and steps between nodes on a grid land on such lines
+        // (E2L7: the grate bridge from 402 into 403 at y 16896; the sweep fell
+        // through, walked on under the bridge and made a "drop" that a player,
+        // who is across the line within a tick, never falls). Look again a few
+        // units on and to each side.
+        if (onWalkway && !swim && dist > 0 && floorZ > prevFloor + NAV_DROP_MIN)
+        {
+            int32_t const ox[3] = { (dx * 8) / dist, -(dy * 8) / dist, (dy * 8) / dist };
+            int32_t const oy[3] = { (dy * 8) / dist, (dx * 8) / dist, -(dx * 8) / dist };
+            for (int k = 0; k < 3; k++)
+            {
+                vec3_t  at = { pos.x + ox[k], pos.y + oy[k], pos.z };
+                int16_t as = sect;
+                updatesector(at.x, at.y, &as);
+                if (as < 0)
+                    continue;
+                int32_t cz, ch, fz, fh;
+                getzrange(&at, as, &cz, &ch, &fz, &fh, 163L, CLIPMASK0);
+                if (klabs(fz - prevFloor) > (1 << 8) || (fh & 49152) != 49152)
+                    continue;
+                if (navVerbose)
+                    OSD_Printf("    seam: floor %d (hit %d) at %d,%d\n", fz, fh, at.x, at.y);
+                ceilZ = cz, ceilHit = ch, floorZ = fz, floorHit = fh;
+                break;
+            }
+        }
+
         if (floorZ - ceilZ < ((crouch || navStoop) ? NAV_HEADROOM_CROUCH : NAV_HEADROOM_STAND) && !swim)
         {
             info->fail     = NAVFAIL_HEADROOM;
@@ -2659,6 +2716,35 @@ static bool Nav_TestMoveInner(NavNode_t const *a, NavNode_t const *b, bool crouc
     // the balconies 240 and 284 "walked" to nodes 1,448 units down in the
     // reactor pit; bots spawned up there stood at the edge, held by the ledge
     // guard, for as long as they lived).
+    // That takes a way on to step off by. Under an overhang that ends at a
+    // wall there is none (E2L7 403: the end of the grate bridge, level with
+    // the floor of room 132 beside it, so getzrange names the room and not
+    // the grate; under it, 96 units down, the mouth of the crawl space 404.
+    // The bridge "dropped" to the nodes at the mouth, and bots stood on the
+    // bridge's end against the wall, replanning, for ten seconds at a time).
+    // Go on the same way for up to 512 units: the floor must fall away.
+    if (!swim && dist > 0 && b->pos.z - prevFloor > NAV_DROP_MIN)
+    {
+        bool    off = false;
+        vec3_t  on  = pos;
+        int16_t os  = sect;
+        for (int32_t k = 0; k < 4 && !off; k++)
+        {
+            clipmove(&on, &os, ((dx * 128) / dist) << 14, ((dy * 128) / dist) << 14, PLAYER_WALLDIST, PMINHEIGHT, PLAYER_STEP_HEIGHT, CLIPMASK0);
+            if (os < 0)
+                break;
+            int32_t cz, ch, fz, fh;
+            getzrange(&on, os, &cz, &ch, &fz, &fh, 163L, CLIPMASK0);
+            off = fz - prevFloor > NAV_DROP_MIN;
+            if (navVerbose)
+                OSD_Printf("    on %d: pos %d,%d sect %d floor %d (hit %d)\n", k, on.x, on.y, os, fz, fh);
+        }
+        if (!off)
+        {
+            info->fail = NAVFAIL_LAYER;
+            return false;
+        }
+    }
     if (!swim)
         info->maxDrop = max(info->maxDrop, b->pos.z - prevFloor);
     if ((sect == b->sect) || (klabs(prevFloor - b->pos.z) <= (8 << 8) && !Nav_OverlapsNode(sect, b)))
@@ -3517,11 +3603,25 @@ static void Nav_BuildTransportLinks(void)
                 // from below it, so probe from the swimmer's height at the
                 // node, where it starts to rise. The radius has room for a
                 // bot a little off the node.
+                // Nor from above its floor: a tunnel that opens into the side
+                // of a deeper pool is out of sight from the pool's bottom and
+                // holds the swimmer on its way up (E3L7 143: the pool's floor
+                // slopes down from the mouth of tunnel 147, whose ceiling is
+                // 32 units under the pool's; bots rose beside the mouth and
+                // hung there with the jump key down). So probe all the way up.
                 int32_t const trueCeil = getceilzofslope(srcSect, a->pos.x, a->pos.y);
                 vec3_t        probe    = { a->pos.x, a->pos.y, max(a->pos.z - NAV_EYE_SWIM, trueCeil + (8 << 8)) };
-                int32_t       cz, ch, fz, fh;
-                getzrange(&probe, srcSect, &cz, &ch, &fz, &fh, 163L + 32, CLIPMASK0);
-                if (cz != trueCeil && cz + PMINHEIGHT >= trueCeil + 1080)
+                bool          held     = false;
+                for (; !held; probe.z -= (8 << 8))
+                {
+                    int32_t cz, ch, fz, fh;
+                    probe.z = max(probe.z, trueCeil + (8 << 8));
+                    getzrange(&probe, srcSect, &cz, &ch, &fz, &fh, 163L + 32, CLIPMASK0);
+                    held = cz != trueCeil && cz + PMINHEIGHT >= trueCeil + 1080;
+                    if (probe.z <= trueCeil + (8 << 8))
+                        break;
+                }
+                if (held)
                     continue;
                 type = NL_SURFACE, flags = NLF_PRESSJUMP;
                 to = Nav_NearestInSector(a->pos.x + offX, a->pos.y + offY, sector[dstSect].floorz, dstSect, 512);
@@ -6253,7 +6353,7 @@ static void Nav_ComputeTraps(void)
                     if (g_nav.nodeShutBy[i] == s)
                         count++, gate = g_nav.nodeShutGate[i];
                 if (count)
-                    OSD_Printf("nav: %d nodes shut in behind sect %d (lotag %d), a gate node %d in sect %d\n", count, s, sector[s].lotag, gate,
+                    OSD_Printf("nav: %d nodes shut in behind sect %d (lotag %d), a gate node %d in sect %d\n", count, s, (int)sector[s].lotag, gate,
                                gate >= 0 ? g_nav.nodes[gate].sect : -1);
             }
     }

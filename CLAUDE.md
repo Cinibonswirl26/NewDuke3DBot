@@ -128,6 +128,8 @@ python3 -I tools/bottest/dipswitch.py $DUKE3D_GRP [E4L3]                 # switc
 python3 -I tools/bottest/puzzles.py $DUKE3D_GRP [E3L2] [--all]            # dials (4-position switches), doors with several activator lotags, activator lotags nothing known fires
 python3 -I tools/bottest/navquery.py navdump.txt sect 201 | comp 51 | node 123 | split | png 201 out.png  # graph around a spot / how a map falls apart; links show their door as walk[door]@176
 python3 -I tools/bottest/navquery.py old.nav diff new.nav   # two builds of one map: sectors that left/joined the main part, link changes
+python3 -I tools/bottest/overlaplinks.py navdump.txt [--hops 3] [--examples 5]   # links between sectors many portals apart (overlapping rooms)
+python3 -I tools/bottest/twostate.py $DUKE3D_GRP [E1L4] [--all]   # floors and ceilings an activator moves between two states (standing room in both: no door)
 python3 -I tools/bottest/clipsprites.py $DUKE3D_GRP tools/bottest/logs-s1   # which sprites block bots (STUCKC), by type and worst sprites
 python3 -I tools/bottest/plancut.py tools/bottest/logs-s1 [--maps E1L2,E4L7] [--across]   # why plans fail (PLANCUT lines: the cut links by reason; --across: plans between components)
 python3 -I tools/bottest/stuckwhy.py tools/bottest/logs-s1 tools/bottest/logs-s2 [--maps E2L6] [--top 6] [--door]   # what the dumb stuck seconds are (STUCKW lines), by group, map and sector; --door: the door seconds, by detour
@@ -538,6 +540,38 @@ Things that will bite you:
 - `mv.arrived` from `BotPath_MoveTo` can be the end of a detour (a switch's stand node), not the goal: check the distance before
   acting on it.
 - Offline probes such as `bot_simwalk` need the map loaded: queue them with `bot_at <tick> "<command>"`.
+- Overlapping rooms (E3L10, E2L11: several sectors at one spot and one height): a walk or jump that ends at a node's spot
+  one sector short of it has not arrived when a copy of the spot lies in that sector or one beside it and the node's own
+  sector is more than two portals away (`Nav_OverlapsNode`; E3L10 had 1,900 jump links into a room's copy).
+  `overlaplinks.py NAVDUMP [--hops N]` lists walk, crouch, drop and jump links whose sectors are far apart.
+- Trash cans with something in them (`CANWITHSOMETHING` 1-4) break at any hit and are props to the build like barrels
+  (`BotNav_IsBreakProp`): their tops, 31 units up and about 970 across to getzrange, held nodes that float once one is
+  shot (E3L11 200).
+- A swimmer is held 4 units under the lowest ceiling getzrange reports, and a tunnel or window beside a pool counts while
+  the eye is between its floor and ceiling: beside one a swimmer never gets within reach of the surface. A surface link
+  is made only where no such ceiling is in the way at any height from the node up (E3L7 143/147: bots pinned for good
+  with jump held; `Nav_BuildTransportLinks`).
+- A RESPAWNMARKER is no goal: a taken thing worth waiting for is waited for by its own (invisible) sprite
+  (`DukeBot_RespawnSlack`); the marker stands where a player often cannot (E2L1's atomic health, 64 units from a wall).
+- From a point exactly on the line between two sectors getzrange can miss a floor sprite lying across it, and walk tests
+  between grid nodes step onto such lines: on a sprite walkway the sweep looks again 8 units on and to each side before
+  it believes a hole (E2L7's grate bridge 402/403: a "drop" through the bridge that no player falls).
+- A drop needs somewhere to step off: a walk that ends over its target on an overhang (a bridge's end at a wall, a
+  platform sprite wider than its sector) is a drop only if going on the same way for up to 512 units the floor falls away
+  (`NAVFAIL_LAYER` otherwise; E2L7 403, E4L4's platform 174, about 4,000 drops onto nodes under platforms).
+- The ledge guard's airborne steer-back (`BotPath_LedgeGuard`) goes to the last safe ground only within 1,024 units:
+  after a fall through a warp that ground is where the fall began (E4L11 399's sky: bots steered off the platform).
+- The guard's probes are 32 wide, the game's box 163: a probe on the last stretch to a planned walk's waypoint (within
+  the box's reach of the node, at the bot's height) is no danger (`planned` in `BotPath_LedgeGuard`; E4L11's platform
+  615). A crouch link with damage that ends over 64 units down is a drop to the guard (window 405).
+- `Path_AtNodeHeight` takes the sector floor (`p->truefz`) for the bot's height too, so on a platform of sprites a bot
+  "reaches" floor nodes far under it (E4L11 399, E4L9 347; open, design doc, seventeenth batch). `p->spritebridge` is
+  not set on every tick a player stands on a sprite's edge; compare `actor[].floorz` with `p->truefz` instead.
+- `bot_at` holds 16 commands; more are refused (`bot_at: queue full` in the log).
+- `EXTRA='bot_at 3440 "bot_mark a"'` gives `logsweep.sh` further autoexec lines. To see one bot tick by tick, replay the
+  map and seed with `bot_at <tick> "bot_trace <player> tr.csv"` (and `bot_trace -1` to stop) in a `run.sh` folder of its own.
+- E1L4's water level (sectors 333, 45, 1, 334 and their underwater parts; SE31 with ACTIVATOR 110, dip switches in 116 and
+  303) has two states and the graph is built at the low one: once raised, bots wade 136 units over their nodes (open).
 - Windows headers define `near` and `far` as macros: don't use them as names (the Windows
   CI build catches this).
 

@@ -2427,3 +2427,53 @@ Failed plans went up because a shrunk bot's plan to anything higher now fails, w
 Open: a shrunk bot should keep away from enemies (it is stepped on); its remaining dumb seconds (51) are mostly plans that fail; the drop link into E2L4's reactor pit should not be there or should be deadly; `NOTAKE` (`bot_debug 1`) lists what bots give up on (263 in 82 matches: a third respawn markers, the rest out of sight or under a walkway).
 
 Determinism: E1L1, E2L4, E4L2, E3L2, E4L4, E2L9, E2L7.
+
+### Rooms drawn over each other, swimmers under a side tunnel, a hole of no width (2026-12-26, seventeenth batch)
+
+Where the sixteenth batch's 0.57 dumb seconds were: the worst sectors were E3L10 95 and 55, E2L1 4, E3L7 143, E3L11 200 and E2L7 403. Nine causes, six from those sectors and three that the batch's own sweep showed.
+
+1. **Links into a copy of the room** (`Nav_OverlapsNode`). E3L10 and E2L11 draw several rooms at one spot and one height. A jump test that came down within its arrival radius of node B, one sector short of B's spot, had "landed" on B though B stands in another room's copy: 1,900 jump links on E3L10, 150 on E2L11, 1 on E4L2. Bots followed paths through a room they were not in and replanned twice a second. The test for "this is a copy, not the place" looked only at the sector the move ended in; the copy of B's spot can be in the sector beside it. Now: B's spot lies in the end sector or one of its wall neighbours, and B's own sector is not within two portals of the end sector. `tools/bottest/overlaplinks.py` lists such links in a dump.
+2. **Trash cans with something in them** (`CANWITHSOMETHING` 1-4) have no CON actor: the game's own code breaks them at any hit. Their tops (31 units up, about 970 units across to getzrange) held nodes, which float once a can is shot (E3L11 200: 24 nodes with tall jumps onto ledge 202). They are break props now, hidden for the build and shot when in the way. One item on E3L11 that was "reached" only over a can's top no longer is.
+3. **Swimmers held under a side tunnel's ceiling.** A swimmer is held 4 units under the lowest ceiling getzrange reports, and a wall neighbour counts while the eye is between its floor and ceiling: beside a tunnel or window with a lower ceiling a swimmer rising for the surface is pinned short of it for good (E3L7 143/147: bots at the same height with jump held until they drowned or were shot). The surface link's test probed once, at the node's swim height, which on a pool's floor is under the tunnel. It probes every 8 units up to the surface now; 407 surface links went on ten maps (E1L4 94, E4L9 105), and on E1L4 53 nodes left the main part (the strip under the windows 57-59), no spawn or item with them.
+4. **Respawn markers are no goal.** The original scoring gave `RESPAWNMARKERGREEN` a point, so a bot went to stand at the marker of a thing it had seen taken, and a marker can stand where a player cannot (E2L1's atomic health, 64 units from a wall). A thing worth waiting for is waited for by its own sprite (`DukeBot_RespawnSlack`).
+5. **A hole of no width in a sprite walkway.** From a point exactly on the line between two sectors getzrange can miss a floor sprite that lies across the line, and walk tests between nodes on a grid step onto such lines. On E2L7's grate bridge (402 into 403 at y 16896) the sweep fell through, walked on under the bridge and made a "drop" link. A player is across the line within a tick and never falls: bots ran along the bridge to the far end for the item below, "reached" the floor nodes from above (`Path_AtNodeHeight` takes the sector floor as well as the floor stood on) and ran back. On a walkway the sweep now looks again 8 units on and to each side before it believes a hole. 133 drops went (E2L7 104, E1L5 28).
+6. **A drop needs somewhere to step off.** A walk that ends over its target, in the target's sector, is a drop (twelfth batch). Under an overhang that ends at a wall, or on a platform sprite wider than its sector, there is nowhere to fall: the walk goes on the same way for up to 512 units, and when the floor never falls away it is no link (`NAVFAIL_LAYER`). About 4,000 drops onto nodes under platforms went (E2L4 818, E4L2 408, E4L6 269). E4L4's platform 174 (a floor sprite about 2,200 units across on a pillar) is now what it is: reached by jetpack only, with no way down in the graph.
+7. **The ledge guard's steer-back after a warp.** In the air over a deadly drop the guard steers back to the last safe ground (within three seconds of standing on it). After a fall through a sky warp that ground is where the fall began. With a teleport link as its waypoint the guard is off, but a bot whose plan changed on the way down got it: out of E4L11 399's sky over the platform 615 it steered "back" toward door 7, 14,000 units west, off the platform, and fell 1,300 units (five deaths in two seeds once the changed drop links made such changes of plan more frequent; one in the sweeps before). The steer-back now needs the safe ground within 1,024 units.
+8. **The ledge guard on the last stretch to a node past a sprite's edge.** The build stands a player on a node with the game's own box (163 units), which rests on a floor sprite up to that far past its edge; the guard's probe is 32 wide and sees the drop. On E4L11's platform 615 the take-off nodes for the jump into window 405 stand 96 units past the sprite's edge: bots that now lived to stand there were braked 170 units short and hopped on the spot (62 dumb seconds in two seeds). A probe on the line to a planned walk's waypoint at the bot's own height, within the box's reach of the node and under 64 units off the line, is no danger. Only that last stretch: further back the straight line from where the bot stands is not the plan's.
+9. **A crouched walk out of a window with a fall.** A crouch link that carries damage and ends more than 64 units under the bot's feet is a drop to the guard (E4L11: out of window 405 over 399, a bot stood crouched in the window, braked, until its stuck check fired).
+
+Tried and not kept: in `Path_AtNodeHeight`, not taking the sector floor for the bot's height while it stands on a sprite (`p->spritebridge`). Dumb seconds on E2L7 went from 147 to 236 and on E4L9 from 78 to 174 in four seeds: on walkways and tables the follower relies on that clause.
+ A second try, the sector floor only where the bot stands under 48 units over it, by the floor it stands on (`p->spritebridge` is not set on every tick a player stands on a sprite's edge): E4L11 399 went from 50 to 26 dumb seconds in one seed and E4L9 347 from 0 to 82. There a path leads over the top of a platform (sprites 600 and 601, 128 units up) by a drop to a floor node under it; counted as reached from on top, the bot goes on overhead to the item under the platform, does not get it and leaves; not counted, it stands over the node for good. Open: a drop whose target lies under the walkway it starts from is no drop (a narrow probe at the walk's end), and the follower must go on past a drop's target until it falls.
+
+All 41 maps, seeds 1 and 2, 9,000 ticks, 8 players:
+
+| | sixteenth batch | seventeenth batch |
+|---|---|---|
+| stuck events / bot-min | 0.30 | 0.27 |
+| stuck s / bot-min | 3.12 | 3.16 |
+| dumb stuck s / bot-min | 0.57 | 0.54 |
+| of which path | 0.50 | 0.47 |
+| of which door (a fair stop) | 0.15 | 0.19 |
+| repaths / bot-min | 0.88 | 0.73 |
+| stranded s / bot-min | 0.30 | 0.28 |
+| rooms visited % | 83.2 | 83.7 |
+| items picked | 16,772 | 16,815 |
+| kills | 6,252 | 6,206 |
+| fall deaths | 19 | 20 |
+| failed plans, same component | 124 | 112 |
+| path s / bot-min on E3L10 | 1.20 | 0.46 |
+| on E3L7 | 1.01 | 0.30 |
+| on E3L11 | 0.92 | 0.29 |
+| on E2L11 | 0.55 | 0.25 |
+| on E1L4 (the water level, below) | 0.44 | 1.25 |
+| on E4L11 (platform 615, above) | 0.56 | 1.07 |
+| on E1L5 | 0.38 | 0.89 |
+
+Before the guard's steer-back fix the same sweep had 28 fall deaths (E4L11 12). On E1L5 one bot in one seed spent 25 seconds under an 84-unit jump in 378 (the most a player can jump); on E2L9, E4L9, E4L8 and E2L6 the path seconds are up by 0.2 to 0.35 with no one sector behind it. Drop links went from 326,902 to 322,745; the main component changed on four maps (E4L4 -41 nodes: platform 174; E4L11 +25; E3L2 -4; E3L4 -1).
+
+Not in these numbers' favour: on E1L4 in seed 2 a shot in an underwater fight in 303 flipped a dip switch for the water level (SE31 with ACTIVATOR 110 in the dock's water sectors 333, 45, 1, 334 and their underwater parts). The graph is built at the low level; with the water 136 units higher bots waded over their nodes for the rest of the match, 88 dumb seconds. A player flips that switch on purpose. `tools/bottest/twostate.py` lists floors and ceilings an activator moves between two states with standing room in both: 44 groups on 24 maps (E1L4's water, E1L5's raised stairs, E1L6's 35 sectors, E4L11's 18). Links that depend on the state are the next larger piece of work.
+
+The determinism review notes that the step-off test also runs in `BotNav_CanWalkTo` at run time, where a player standing in the way of its four steps makes a drop "no link" while there; the same on every peer.
+
+Determinism: E1L1, E2L4, E4L2, E3L10, E2L11, E3L11, E3L7, E1L4, E2L7, E4L4; with the guard changes E1L1, E2L4, E4L2, E4L11, E2L7, E4L4, E4L8.
+

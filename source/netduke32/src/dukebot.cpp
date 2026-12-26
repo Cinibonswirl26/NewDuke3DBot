@@ -225,7 +225,11 @@ static int DukeBot_GetSpriteScore(int pNum, int32_t spriteNum)
             if (p->inv_amount[GET_HOLODUKE] < 2400)
                 score = 5;
             break;
-        case RESPAWNMARKERGREEN__: score = 1; break;
+            // (The original code went to stand at a green respawn marker. A
+            // taken thing worth waiting for is waited for by its own sprite, see
+            // DukeBot_RespawnSlack; a marker is never taken, so a bot with
+            // nothing better in reach stood at one until it gave up: E2L1's
+            // start corridor, an atomic health 64 units from a wall.)
     }
 
     return X_OnEventWithReturn(EVENT_BOTGETSPRITESCORE, spriteNum, pNum, score);
