@@ -33,8 +33,11 @@ them in parallel: neither needs the other.
      commit around it.
 4. **Docs.** If behaviour or measured results changed, update
    `docs/superpowers/specs/2026-11-27-dukebot-navigation-design.md`: the session section,
-   its results table, and the determinism maps checked. If a file, hook point, console
-   command or tool was added, update `CLAUDE.md` (code map, hook points, testing commands).
+   its results table, and the determinism maps checked; and its last section, "Where things
+   stand", when the headline numbers or the open list moved. A fact about the engine, a map
+   or one of the bot's rules goes into `docs/bot-field-notes.md` under its topic. If a file,
+   hook point, console command, log line or tool was added, update `CLAUDE.md` (code map,
+   hook points, commands, testing). Keep `CLAUDE.md` short: it is loaded into every session.
 5. **Commit.**
    - Stage files by name: never `git add -A` blindly, and never `git add -f`.
    - Message: a summary line, then the why and the measured effect.

@@ -1,5 +1,7 @@
 # Navigation roadmap: from good to near-perfect (2026-12-08)
 
+> This is the roadmap as written on 2026-12-08, kept as the baseline. Most of it has been worked through since. The current numbers and open list are in the last section of `docs/superpowers/specs/2026-11-27-dukebot-navigation-design.md`.
+
 How this was made:
 - A fresh baseline sweep of HEAD (`ab85b02`): 2 seeds, 41 maps, 8 bots, 5 min, monsters off.
 - Five code investigations: graph coverage, link execution, the dynamic world, recovery, measurement.

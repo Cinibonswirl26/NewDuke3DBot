@@ -17,13 +17,16 @@ with `mapinfo.py`.
    `/root/gamedata/**/duke3d.grp`), and `make netduke32 -j4` if `source/` is newer than
    `./netduke32`. Never pipe `make` into `head`: that cuts the link and leaves an empty
    binary.
-2. **Map data.**
+2. **What is already known.** `grep -n "<MAP>\|<the mechanic>" docs/bot-field-notes.md`
+   (doors, water, sprite walkways, the ledge guard, ...): the spot or its mechanic may
+   have a note, and the design doc a dated section on what was tried there.
+3. **Map data.**
    `python3 -I tools/bottest/mapinfo.py $DUKE3D_GRP <MAP> sect <S> [<neighbours>...]`.
    Read the lotags (doors, lifts, ST18 elevators, exits 65534/65535), the SEs (SE7
    transports, SE13 breakables, SE31/32 movers), ACTIVATOR/MASTERSWITCH/TOUCHPLATE
    lotags, and the heights. To find a trigger, search walls and sprites for the same
    lotag (see the small Python snippet pattern in `mapinfo.py`'s `parse_map`).
-3. **Short run with probes.** Make a folder in the scratchpad, write `autoexec.cfg`:
+4. **Short run with probes.** Make a folder in the scratchpad, write `autoexec.cfg`:
    ```
    r_maxfps 0
    bot_turbo 16
@@ -37,7 +40,7 @@ with `mapinfo.py`.
    Remember: `autoexec.cfg` runs before the map loads (the probes are queued until the
    graph is built); `bot_nav_why`, `bot_goto`, `bot_at` and `bot_seed` are offline only.
    Add `bot_debug 1` for STUCK/PLANFAIL/DEATH lines in `netduke32.log`.
-4. **Graph around the spot.**
+5. **Graph around the spot.**
    - `python3 -I tools/bottest/navquery.py <folder>/navdump.txt sect <S> [<T>...]` gives,
      per sector: node heights and components, links in and out by type, and the
      neighbours' components.
@@ -48,7 +51,7 @@ with `mapinfo.py`.
    - `navquery.py ... png <S> out.png [--pad 1536]` renders the area. Look at it with the
      Read tool (green: main component, magenta: other components, red: orphans, yellow:
      spawns).
-5. **Explain.** Say in a few sentences which link is missing or wrong and why, from:
+6. **Explain.** Say in a few sentences which link is missing or wrong and why, from:
    - the `bot_nav_why` reason (blocked, headroom, step, far, layer, void);
    - node-less sectors (too narrow to sample);
    - lift levels;
@@ -58,7 +61,7 @@ with `mapinfo.py`.
 
    For a puzzle (a switch combination, an odd lift, a touchplate), ask the user one
    concrete question (map, sector, what the bots do). They know the maps well.
-6. **Fix and check.** A fix that is general is better than a per-map one. Check it with
+7. **Fix and check.** A fix that is general is better than a per-map one. Check it with
    the same probes, then on the map itself against the last commit, four seeds at once
    (one map's numbers swing a lot between seeds):
    `OUT=<scratch>/m tools/bottest/mapab.sh HEAD <ticks> 8 <MAP> -- --count '<regex>'`

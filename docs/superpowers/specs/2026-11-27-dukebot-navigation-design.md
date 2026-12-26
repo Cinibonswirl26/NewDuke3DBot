@@ -2,6 +2,8 @@
 
 Status: approved 2026-11-27. This is the living design doc; measured constants are filled in as milestones land.
 
+The document has grown into a dated log: the design and the measured constants first, then one section for every batch of fixes with what was measured and what was tried and dropped. **For where the work stands now, what is open and how to pick it up, read the last section, "Where things stand".** Engine and map facts, sorted by topic, are in `docs/bot-field-notes.md`.
+
 ## Context
 
 Goal: a Duke Nukem 3D Atomic Edition deathmatch opponent running in **NetDuke32**. This phase is **navigation only**; combat comes later.
@@ -2651,3 +2653,76 @@ Now a walk whose waypoint is itself over the drop to the probe, planned at the b
 E2L4 (the reactor pit's rim, 286) and E4L8 (the slime pool's rim) play exactly as before: no bot there walks from a rim to a rim node.
 
 Determinism: E1L1, E2L4, E4L2, E4L11.
+
+## Where things stand (2026-12-26)
+
+Read this section first. The dated sections above are the record of how the bot got here; this one says where it is, what is open and how to pick the work up. Replace it, rather than adding another, when the picture changes.
+
+**The goal.** A bot that plays all 41 Atomic maps (Dukematch, items respawn, monsters off) without visible dumb moments: stuck, stranded, drowning, indecision. Navigation first, combat second. Each fix is measured, checked for determinism, committed and pushed. The user set the direction on 2026-12-08 ("keep iterating until you think it's competent enough") and on 2026-12-25 left the choice of goal and of the next step to the agent; they are asked only for map knowledge, clip reviews and, at the end, the netgame test on their PC.
+
+**The code.** Head is `85bf331` on `ccr-47917a30-pss4h1`; the Windows build passes. The work was paused by the user on 2026-12-26 with a clean tree.
+
+**The numbers.** 41 maps, 8 players, 5 minutes a map, seeds 1 and 2, mean of the two (the code of `85bf331`):
+
+| metric | value |
+|---|---|
+| stuck events / bot-min | 0.22 |
+| stuck s / bot-min | 3.03 |
+| of which fair stops: fight 1.05, wait 0.76, turn 0.32, lift 0.19, door 0.18, blast 0.04 | 2.54 |
+| of which dumb: path 0.42, noplan 0.07, noway 0.00 | 0.49 |
+| repaths / bot-min | 0.69 |
+| stranded s / bot-min | 0.29 |
+| rooms visited | 83.2 % |
+| items a bot can reach | 84.0 % |
+| fall deaths, a seed | 20 |
+| kills / bot-min | 5.26 |
+| suicides, a seed (of 6,508 deaths) | 191 |
+| pistol's share of the damage dealt | 72 % |
+| enemy in sight with boot or pistol in hand | 78.8 % |
+| lives that get a real gun | 31.8 % |
+| errors | 0 |
+
+For scale: the dumb figure was 2.19 for path following alone on 2026-12-09. The definitions changed twice since (falls and dives are movement since 2026-12-25; `wait` and `turn` are classes of their own), so only reports made with the same test compare.
+
+**What the dumb seconds are now.** 1,194 in the two seeds, about 0.7 % of the bots' time, and spread flat: path following 947 (no spot over 15), no plan 159 (no spot over 3), partial plans 79. The largest spots, in seconds over both seeds: E2L4 286 15, E3L1 241 15, E1L2 155 12, E2L1 20 12, E4L11 208 11, E2L9 60 10, E4L3 187 10, E2L6 307 9, E3L5 57 9, E4L8 176 9, E1L3 210 9, E2L1 13 8, E4L2 181 8, E4L9 617 8, E3L2 85 7.
+
+What follows from that: no single spot is worth more than about a hundredth of the dumb time, so spot fixes pay less each time. The classes the stuck figure does not show weigh more now:
+- indecision (`FLIP` and `DITHER` with `bot_debug 2`; the user ranks visible indecision as high as stuck time), not yet measured across the maps;
+- stranded time (0.29 s per bot-minute) and bots that drown or sit in a trap pool;
+- combat: the pistol does 72 % of the damage and only a third of lives get a real gun;
+- a fresh batch of clips for the user to review, since the last review was on 2026-12-10.
+
+**In progress: E3L1 241 (task open, no code changed).** Sector 241 is shallow water with a flat floor at z 10240. Its east wall at x 27136 borders the sloped banks 309 and 221. A column of 241's nodes stands at x 26976, 160 units from that wall, at heights from 8 to 76 units over the water's floor: getzrange's box reaches the bank from there, so the nodes took the bank's height. Every dumb second in 241 has the bot at x 26971, 165 from the wall, with one of those nodes as its waypoint, a few units away and 29 to 63 units higher. `bot_nav_why n11725 n11992` passes both the walk and the jump from a water node to a bank-height node. This looks like the shallow-water case of 2026-12-09 (pushmove holds a wader off a ledge more than a curb high, the walk sweep does not, and getzrange gives the ledge's floor from the water), in a place where the hop at a pool's rim does not get the bot up. Not yet confirmed: no bot has been traced tick by tick there. Do that first (`bot_trace` on a bot from a `STUCKW` line in 241).
+
+**Open spots**, none over 15 dumb seconds in two seeds:
+- E2L4 286/285: the reactor pit's rim, and plans that run through the pit. Counting the pit as reached only once down sent bots in (eighteenth batch).
+- E1L2 155/185/84. E2L1 20/275/13 and falls in 307. E4L11 208/483. E2L9 60. E4L3 187. E2L6 307/16/287. E3L5 57. E4L8 176. E1L3 210/55. E4L2 181. E4L9 617. E1L5 186/378/256. E3L2 85. E3L10 77/64. E4L6 328. E4L5 492. E2L2 241 and its bridge detours that fail to plan. E2L8 539/438. E4L1 152. E1L6 7/5. E1L4 509. E4L4 100/155/119/208.
+- E3L11 62/218, and a bot that dives from 65 into 67 and is back in 65 two ticks later (seen once, not looked into).
+- E4L4's booth counters: a bot that jumps onto the lip in a fight is pinned there.
+- E4L8's slime pool 171: a trap; bots that fall in swim until the slime kills them.
+- E3L1 64: bots confined. E4L2: the secret behind cage 68. E3L3: detours for card switches.
+- E1L5 cave 409: links that exist only with a bridge turned or stairs raised.
+- Bots that fail every plan from where they stand: E3L3 91, E3L2 91, E4L3 57/255/199/283.
+- E2L5's stretch bridge: no start node on the bridge when it is out. Track sectors under a train parked at the build are not sampled.
+- `AIRTANK` is scored while the scuba gear is full. A shrunk bot does not keep away from enemies.
+
+**Open features** (the user's list of 2026-12-09, and what came up since):
+- Puzzle solving: combinations, dials, switches on risers, swim switches, fence doors and shut-in players are done. Left: the E1L5 cave, card-switch detours.
+- Route diversity: done.
+- Jetpack usage: partly there, never measured. A bot goes for a jetpack as an item, A* plans through jetpack links while the fuel lasts (with a reserve), and a bot in a trap region with fuel for the flight out takes it. Open: how often any of that happens in a match, and using it to break a fall or in a fight.
+- Weapon diversity: started; see the numbers above.
+- Item usage (medkit, steroids, holoduke, boots, scuba, night vision): not started.
+- Air-aware swimming (surface before drowning): not started.
+- Exploring bots that aim for rooms no bot has entered: not started.
+- Shatter frozen enemies: written, not measured, not committed. The change is small: a frozen player (no health, palette 1, visible) stays a target, and a bot with anything but a pistol, shotgun or chaingun in hand runs in for the kick. It needs `/abtest`.
+
+**Not tested here.** A real netgame: the sandbox has no IPv6. Lockstep safety rests on the determinism script and the reviewer; the user tests sync on their PC when the bot is finished.
+
+**Asked of the user, not blocking:** whether E4L8's slime pool with the turning arms has a way out, and how the secret behind E4L2's dog cages opens.
+
+**How to pick the work up.**
+1. `git log --oneline | head` and this section. Check that `/root/gamedata/extract/duke3d.grp` is there (`CLAUDE.md`, "Game data").
+2. Build, then make the baseline the next change is measured against: `SEEDS="1 2" JOBS=4 tools/bottest/logsweep.sh 9000 8` into a fresh `LOGOUT`, and keep a copy of the binary. Scratch folders from earlier sessions are gone.
+3. `python3 -I tools/bottest/stuckwhy.py <s1> <s2> --top 15` for the spots; `clipfind.py` for moments worth filming.
+4. One spot or one class at a time: read the field notes for its mechanic (`docs/bot-field-notes.md`), replay with a per-tick trace before changing anything, measure with `mapab.sh` on the map and a two-seed sweep of all maps, then `/botcommit`.
+5. Write what was learned: a dated section here, a note under its topic in the field notes, and this section's numbers and lists.
