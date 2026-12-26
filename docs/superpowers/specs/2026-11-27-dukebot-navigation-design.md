@@ -2564,3 +2564,27 @@ The links stay as built. What the other state opens is not known (the dock's led
 
 Determinism: E1L1, E2L4, E4L2, E1L4 (seed 2, the water rises at tick 300), E1L5.
 
+### A train that stands on its track's nodes, and a platform that has yet to come down (2026-12-26, twentieth batch)
+
+**E2L2's shuttle (car 157).** The top dumb spot after the nineteenth batch: 27 seconds in two matches, bots in the car pushing at a pillar. The car's touchplate fires once, so the train makes one ride and then stands at the far station for good, on top of the track's own nodes (sector 184, sampled with the car away). A bot in the car is 8 units over those nodes, near enough to start from them, and their links know nothing of the car: its long sides are blocking window walls, and it is open only at the front, between two pillars. The first idea, that the run-time pairs between car nodes and fixed nodes went through the walls, was wrong (a wall test there changed nothing): the bots never used the car's nodes at all.
+
+Now a train's walls count for the fixed nodes around it (`BotNav_TrainBlocks`): a fixed node within a player's clip distance of a wall of the car that a player cannot pass (solid, or blocking) is out of use while the train is there, as a start node (`BotNav_NearestNodesEx`), as a link's end and as a partner across the car's edge, and a stored link between two fixed nodes is refused while such a wall lies between its ends (`Path_FrameLinkOk`). The nodes under the car that are clear of its walls stay: they are places inside the car, and the way out of its front onto the platform 255 runs over them. Pairs across the car's edge and the stops the trap search pairs at get the same wall test (`BotNav_FrameWallBetween`). Turning sectors are left alone.
+
+**E3L6's platform 68.** The sweep for the above showed one bot jumping at the platform from the track for 27 seconds. The platform is a one-shot room: it stands 128 units over the track until touchplate 5534 lowers it, and the graph is built with it down. The 457 jump links onto it carry it as their door and are shut until then, but 36 more pass the C-9 wall 81 on their way, kept that as their one door, and were open as soon as 81 was. A link that ends in a one-shot room which has yet to arrive is now shut whatever door it carries (`Path_LinkUsable`).
+
+41 maps, two seeds, against the nineteenth batch: only these two maps play differently.
+
+| | before | after |
+|---|---|---|
+| dumb stuck s / bot-min, all maps | 0.50 | 0.48 |
+| stuck events / bot-min, all maps | 0.24 | 0.23 |
+| repaths / bot-min, all maps | 0.77 | 0.72 |
+| E2L2: stuck events / bot-min | 0.49 | 0.10 |
+| E2L2: dumb stuck s / bot-min | 1.05 | 0.57 |
+| E2L2: dumb seconds in the car (4 seeds) | 16 | 0 |
+| E3L6: stuck events / bot-min | 0.68 | 0.48 |
+
+E2L2's items picked fell by about 5 % over four seeds (1,059 to 1,007): bots held up in the car had been taking its ammo and cola at every respawn.
+
+Determinism: E1L1, E2L4, E4L2, E2L2, E3L6.
+

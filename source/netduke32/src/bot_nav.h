@@ -421,6 +421,13 @@ void BotNav_ForEachFramePartner(int32_t node, int32_t maxDist, int32_t ahead, F 
             BotNav_ForEachFramePartnerIn(fi, node, maxDist, ahead, fn);
 }
 
+// Whether a wall of train fi's sector that a player cannot pass (solid, or
+// blocking) lies between two points.
+bool BotNav_FrameWallBetween(int32_t fi, int32_t x1, int32_t y1, int32_t x2, int32_t y2);
+// Whether fixed node `to` is in the clip band of a wall of a train standing
+// there, or the way to it from fixed node `from` (-1: none) crosses one.
+bool BotNav_TrainBlocks(int32_t from, int32_t to);
+
 template <typename F>
 void BotNav_ForEachFramePartnerIn(int32_t fi, int32_t node, int32_t maxDist, int32_t ahead, F fn)
 {
@@ -457,7 +464,7 @@ void BotNav_ForEachFramePartnerIn(int32_t fi, int32_t node, int32_t maxDist, int
                 if (klabs(dx) > maxDist || klabs(dy) > maxDist || klabs(m->pos.z - n->pos.z) > (20 << 8))
                     continue;
                 int32_t const d = ksqrt((uint32_t)(dx * dx + dy * dy));
-                if (d <= maxDist)
+                if (d <= maxDist && !BotNav_FrameWallBetween(fi, n->pos.x, n->pos.y, m->pos.x, m->pos.y) && !BotNav_TrainBlocks(-1, inside ? list[e] : node))
                     fn(list[e], d);
             }
         }

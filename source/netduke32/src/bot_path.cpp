@@ -1217,6 +1217,18 @@ static bool Path_LinkUsable(NavLink_t const *l, int32_t from)
     if (l->type == NL_JETPACK)
         return astarFuel >= l->damage + NAV_JETPACK_RESERVE;
 
+    // A link keeps one door. One that ends in a room its movers have yet to
+    // bring (a one-shot room) and carries another door, a breakable wall on
+    // its way, is as shut as the links that carry the room: E3L6's platform
+    // 68 stands 128 units over the track until a touchplate lowers it, and
+    // 36 jumps onto it past the C-9 wall 81 were open (bots jumped at it for
+    // 27 seconds of a match).
+    {
+        int16_t const ts = g_nav.nodes[l->to].sect;
+        if (ts != l->sect && BotNav_IsOneShot(ts) && Path_SectorLockedShut(ts) && !(from == astarStart && ts == astarStartSect))
+            return false;
+    }
+
     // An open (or turning) swing-door panel or a turned-out bridge stands
     // across it. A bridge that its switch turns back is like a locked door:
     // not on the way to a switch, nor where this bot gave up on it.
@@ -1432,7 +1444,7 @@ static inline bool Path_FrameLinkOk(int32_t from, int32_t to)
         return true;
     int32_t const fa = BotNav_NodeFrame(from), fb = BotNav_NodeFrame(to);
     if (fa == fb)
-        return true;
+        return fa >= 0 || !BotNav_TrainBlocks(from, to);  // Fixed nodes under a train that stands there: its walls count.
     vec3_t const  a0 = BotNav_NodeBuildPos(from), b0 = BotNav_NodeBuildPos(to);
     auto const    a = &g_nav.nodes[from].pos, b = &g_nav.nodes[to].pos;
     int32_t const d0 = Path_Dist2D(b0.x - a0.x, b0.y - a0.y);
@@ -1882,6 +1894,8 @@ static void Path_DebugPlanCut(int playerNum, int32_t start)
             }
             else if (l->type == NL_JETPACK && astarFuel < l->damage + NAV_JETPACK_RESERVE)
                 why = "fuel";
+            else if (g_nav.nodes[l->to].sect != l->sect && BotNav_IsOneShot(g_nav.nodes[l->to].sect) && Path_SectorLockedShut(g_nav.nodes[l->to].sect))
+                why = "oneshot", sect = g_nav.nodes[l->to].sect;
             else if (panel >= 0 && BotNav_SwingInWay(panel) && !Path_LinkUsable(l, i))
                 why = BotNav_BridgeSE(panel) >= 0 ? (Path_BridgeSwitchable(panel) ? "bridge-detour" : "bridge") : "swing", sect = panel;
             else if (Path_StillLocked(l))

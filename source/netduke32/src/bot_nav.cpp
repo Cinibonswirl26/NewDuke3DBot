@@ -4591,6 +4591,8 @@ int32_t BotNav_NearestNodesEx(vec3_t const *pos, int16_t sect, int32_t maxDist, 
             int32_t const d = Nav_Dist2D(n->pos.x - pos->x, n->pos.y - pos->y);
             if (d > maxDist)
                 continue;
+            if (g_nav.numFrames && g_nav.sectFrame[s] < 0 && BotNav_TrainBlocks(-1, i))
+                continue;  // In the clip band of a train that stands there.
 
             int32_t sc;
             if (standing)
@@ -5932,6 +5934,83 @@ static void Nav_IndexFrames(void)
     LOG_F(INFO, "BotNav: %d moving sectors", g_nav.numFrames);
 }
 
+// A train's nodes step out onto any fixed node beside them wherever it
+// stops, but a car has sides: E2L2's shuttle 157 is open only at its front
+// end, between two pillars, and its long sides are blocking window walls.
+// Paired through those, bots stood in the car at the far station and pushed
+// at a pillar for the platform beside it (27 dumb seconds in two matches).
+// No pair across a wall of the car that a player cannot pass. Not for
+// turning sectors: their pairs come from links the build tested.
+bool BotNav_FrameWallBetween(int32_t fi, int32_t x1, int32_t y1, int32_t x2, int32_t y2)
+{
+    auto const f = &g_nav.frames[fi];
+    if (sprite[f->sprite].lotag == SE_0_ROTATING_SECTOR)
+        return false;
+    auto const sec = &sector[f->sect];
+    for (int32_t w = sec->wallptr, e = w + sec->wallnum; w < e; w++)
+    {
+        if (wall[w].nextsector >= 0 && !(wall[w].cstat & 1))
+            continue;
+        int64_t const ax = wall[w].x, ay = wall[w].y, bx = wall[wall[w].point2].x, by = wall[wall[w].point2].y;
+        int64_t const d1 = (bx - ax) * (y1 - ay) - (by - ay) * (x1 - ax);
+        int64_t const d2 = (bx - ax) * (y2 - ay) - (by - ay) * (x2 - ax);
+        int64_t const d3 = ((int64_t)x2 - x1) * (ay - y1) - ((int64_t)y2 - y1) * (ax - x1);
+        int64_t const d4 = ((int64_t)x2 - x1) * (by - y1) - ((int64_t)y2 - y1) * (bx - x1);
+        if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 >= 0 && d4 <= 0) || (d3 <= 0 && d4 >= 0)))
+            return true;
+    }
+    return false;
+}
+
+// Where a train stands, the fixed nodes of its track are inside the car:
+// good places to stand (the car's floor is there now), but the car's walls
+// are between them. Whether a fixed node `to` is out of use because of a
+// train (inside the clip distance of a wall of the car that a player cannot
+// pass), or the way to it from the fixed node `from` (-1: none) crosses
+// such a wall. E2L2's shuttle rides once and then stands at the far station
+// for good: bots in it started from the track's nodes under it and pushed
+// at its pillars and window walls.
+bool BotNav_TrainBlocks(int32_t from, int32_t to)
+{
+    auto const b = &g_nav.nodes[to];
+    for (int32_t fi = 0; fi < g_nav.numFrames; fi++)
+    {
+        auto const f = &g_nav.frames[fi];
+        if (sprite[f->sprite].lotag == SE_0_ROTATING_SECTOR || !f->numInner)
+            continue;
+        int32_t const margin = 640;
+        if (b->pos.x < f->bx0 - margin || b->pos.x > f->bx1 + margin || b->pos.y < f->by0 - margin || b->pos.y > f->by1 + margin)
+            continue;
+        auto const sec = &sector[f->sect];
+        if (b->pos.z <= sec->ceilingz || b->pos.z > sec->floorz + (64 << 8))
+            continue;  // Over the car's roof, or on another level under the track.
+        if (from >= 0 && BotNav_FrameWallBetween(fi, g_nav.nodes[from].pos.x, g_nav.nodes[from].pos.y, b->pos.x, b->pos.y))
+            return true;
+        for (int32_t w = sec->wallptr, e = w + sec->wallnum; w < e; w++)
+        {
+            if (wall[w].nextsector >= 0 && !(wall[w].cstat & 1))
+                continue;
+            int64_t const ax = wall[w].x, ay = wall[w].y, vx = wall[wall[w].point2].x - ax, vy = wall[wall[w].point2].y - ay;
+            int64_t const wx = b->pos.x - ax, wy = b->pos.y - ay;
+            int64_t const c1 = vx * wx + vy * wy, c2 = vx * vx + vy * vy;
+            int64_t const r2 = (int64_t)PLAYER_WALLDIST * PLAYER_WALLDIST;
+            bool          close;
+            if (c1 <= 0)
+                close = wx * wx + wy * wy < r2;
+            else if (c1 >= c2)
+                close = (wx - vx) * (wx - vx) + (wy - vy) * (wy - vy) < r2;
+            else
+            {
+                int64_t const cr = vx * wy - vy * wx;
+                close            = cr * cr < r2 * c2;
+            }
+            if (close)
+                return true;
+        }
+    }
+    return false;
+}
+
 bool BotNav_FrameMoving(int32_t f)
 {
     return (unsigned)f < (unsigned)g_nav.numFrames && (g_nav.frames[f].omega || g_nav.frames[f].vx || g_nav.frames[f].vy);
@@ -6194,7 +6273,8 @@ static void Nav_ComputeTraps(void)
                                 if (g_nav.sectFrame[m->sect] >= 0 || klabs(m->pos.z - ni->pos.z) > (20 << 8))
                                     continue;
                                 int32_t const dx = m->pos.x - qx, dy = m->pos.y - qy;
-                                if (klabs(dx) <= 224 && klabs(dy) <= 224 && Nav_Dist2D(dx, dy) <= 224)  // BOTPATH_FRAME_LINK
+                                if (klabs(dx) <= 224 && klabs(dy) <= 224 && Nav_Dist2D(dx, dy) <= 224  // BOTPATH_FRAME_LINK
+                                    && !BotNav_FrameWallBetween(fi, ni->pos.x, ni->pos.y, m->pos.x - offX, m->pos.y - offY))
                                     fn(i, o);
                             }
                 }

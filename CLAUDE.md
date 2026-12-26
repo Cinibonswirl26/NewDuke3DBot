@@ -190,7 +190,7 @@ Things that will bite you:
   `BLAST` (breakable-wall detours), `FAN` (shooting a fan in the way), `AIM`, `BREAKABLE`, `DEATH`, `AVOID` (feelers),
   `STUCKW` (each stuck second counted as noplan, noway, path or door: the bot's goal and plan state, for stuckwhy.py),
   `PLANCUT` (after every `PLANFAIL`: which links A* refused at the edge of what it
-  reached, and why: locked, swing, bridge, break, pad, trap), `CONFINED` (a bot shut in
+  reached, and why: locked, swing, bridge, break, pad, trap, oneshot), `CONFINED` (a bot shut in
   behind locked doors picks a patrol spot among the nodes it can reach), `BLASTNONE` (a breakable with nowhere to shoot
   a trigger from: each trigger, nodes in range the bot reaches, and how many see it), `DETOUR-OPEN` (a switch
   detour whose door opened, by Use or by a shot), `SHOOTSW` (shooting a switch Use cannot reach), `behind locked`
@@ -596,6 +596,13 @@ Things that will bite you:
   one place the graph changes after the build. The links stay as built: ways the other state opens are not in the graph.
   Not for a floor a MASTERSWITCH moves once (E3L9's pit 7: level with the arena, its nodes would be start nodes with no
   way out but jetpack links).
+- A train's walls count for the fixed nodes around it (`BotNav_TrainBlocks`, `BotNav_FrameWallBetween`): E2L2's shuttle
+  157 rides once (its touchplate fires a single time) and then stands at the far station on the track's own nodes. A
+  fixed node in the clip band of a solid or blocking wall of the car is out of use (start node, link end, partner), and a
+  stored link between fixed nodes with such a wall between its ends is refused (`Path_FrameLinkOk`). The track nodes under
+  the car clear of its walls stay: the way out of its open front runs over them. Not for turning sectors (SE0).
+- A link that ends in a one-shot room which has yet to arrive is shut whatever door it carries (`Path_LinkUsable`;
+  E3L6's platform 68, 128 units up until touchplate 5534 lowers it: 36 jumps onto it carried the C-9 wall 81 instead).
 - Windows headers define `near` and `far` as macros: don't use them as names (the Windows
   CI build catches this).
 
