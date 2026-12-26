@@ -4112,7 +4112,14 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
                     }
                 }
                 int32_t const offDist = Path_Dist2D(offX - p->pos.x, offY - p->pos.y);
-                bool const    tall    = wide || shore || (upward && dry && from->pos.z - to->pos.z >= NAV_TALL_JUMP);
+                // Up from a steep floor (E1L5's ramp 282, 7 in 8, jumps of 69
+                // to 75 units onto the rim 256): every 16 units down the
+                // slope make the jump a unit higher, and a take-off at a run
+                // downhill is no jump at all (the game takes its falling
+                // branch; the key, still held, jumps again from where the
+                // bot lands, far down the ramp). From the node, standing.
+                bool const steep = upward && dry && !wide && !shore && from->pos.z - to->pos.z >= (48 << 8) && BotNav_SteepFloor(from->sect);
+                bool const tall  = wide || shore || steep || (upward && dry && from->pos.z - to->pos.z >= NAV_TALL_JUMP);
                 if (tall)
                 {
                     if (p->on_ground && p->jumping_counter == 0 && bp->jumpHold <= 0)
@@ -4139,9 +4146,10 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
                             out->fvel        = ((ax - p->pos.x) * BOTPATH_MAXINPUT) / ad;
                             out->svel        = ((ay - p->pos.y) * BOTPATH_MAXINPUT) / ad;
                         }
-                        else if (offDist < (wide ? 20 : 48))
+                        else if (offDist < (wide ? 20 : steep ? 24 : 48))
                         {
-                            if (p->pos.z <= Path_FeetZ(p) - NAV_EYE_STAND + (2 << 8) && (!wide || (klabs(p->vel.x) < (4 << 14) && klabs(p->vel.y) < (4 << 14))))
+                            if (p->pos.z <= Path_FeetZ(p) - NAV_EYE_STAND + (2 << 8)
+                                && (!(wide || steep) || (klabs(p->vel.x) < (4 << 14) && klabs(p->vel.y) < (4 << 14))))
                             {
                                 bp->jumpHold = 10;
                                 if (bot_debug && wide)
@@ -4151,7 +4159,7 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
                             else
                                 out->fvel = out->svel = 0;
                         }
-                        else if (Path_AtNodeHeight(p, from, 16 << 8) && (!wide || fromDist < dist))
+                        else if ((Path_AtNodeHeight(p, from, 16 << 8) || (steep && p->cursectnum == from->sect)) && (!wide || fromDist < dist))
                         {
                             int32_t const speed = clamp((BOTPATH_MAXINPUT * offDist) / 512, BOTPATH_MAXINPUT / (wide ? 32 : 8), BOTPATH_MAXINPUT);
                             out->fvel           = ((offX - p->pos.x) * speed) / offDist;

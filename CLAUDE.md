@@ -603,6 +603,10 @@ Things that will bite you:
   the car clear of its walls stay: the way out of its open front runs over them. Not for turning sectors (SE0).
 - A link that ends in a one-shot room which has yet to arrive is shut whatever door it carries (`Path_LinkUsable`;
   E3L6's platform 68, 128 units up until touchplate 5534 lowers it: 36 jumps onto it carried the C-9 wall 81 instead).
+- A take-off at a run down a steep floor is no jump (the game's falling branch), and every 16 units down a 45-degree
+  slope make a jump up a unit higher. An upward jump of 48 units or more from a node on a steep floor
+  (`BotNav_SteepFloor`) is taken like a tall one: within 24 units of the node, nearly standing still (`steep` in
+  `case NL_JUMP`; E1L5's ramp 282).
 - Windows headers define `near` and `far` as macros: don't use them as names (the Windows
   CI build catches this).
 

@@ -330,6 +330,7 @@ bool   BotNav_MoversMoving(int16_t sect);
 // heights, and whether it is on its way there (movers running, or its
 // MASTERSWITCH counting down).
 bool BotNav_IsOneShot(int16_t sect);
+bool BotNav_SteepFloor(int16_t sect);
 void BotNav_UpdateFloats(void);
 bool BotNav_OneShotDone(int16_t sect);
 bool BotNav_OneShotMoving(int16_t sect);

@@ -2588,3 +2588,23 @@ E2L2's items picked fell by about 5 % over four seeds (1,059 to 1,007): bots hel
 
 Determinism: E1L1, E2L4, E4L2, E2L2, E3L6.
 
+
+### Jumps up from a steep ramp (2026-12-26, twenty-first batch)
+
+**E1L5's ramp 282.** The top dumb spot after the twentieth batch (15 seconds in two matches): bots jumping again and again at the rim 256 beside a ramp that falls 7 in 8, far down the ramp from where their jump link begins. The links are sound (69 to 75 units up, proven from the node), but a trace showed what a bot made of one: it reached the take-off node at a run, pressed jump on the spot, and went on downhill. A take-off while running down a slope is no jump (the game takes its falling branch), so the bot dropped along the ramp with the key held, landed 320 units on, 21 units lower, and jumped from there: 38 units short. Then again from where it stalled at the wall.
+
+Now an upward jump of 48 units or more from a node on a steep floor (`BotNav_SteepFloor`: a slope of 1 in 4 or more) is taken as tall jumps are: from within 24 units of the node, nearly standing still, the eye at rest, and a bot elsewhere in the node's sector walks back to it (`steep` in `case NL_JUMP`).
+
+Tried on the way and dropped: testing such jumps at the build from the lowest spot 24 units around the node. On a slope 24 units of ground are a unit and a half of height, so it removed 18 links on 7 maps and nothing else; and the rule with no lower bound on the jump's height, which made bots stop before every hop off a ramp (23 maps played differently, no gain).
+
+| | before | after |
+|---|---|---|
+| E1L5: stuck jumps off ramp 282 (`STUCKJ`, 4 seeds) | 12 | 0 |
+| E1L5: stuck events / bot-min (4 seeds) | 0.20 | 0.14 |
+| stuck jumps from steep floors, all maps (2 seeds) | 16 | 9 |
+| dumb stuck s / bot-min, all maps | 0.48 | 0.51 |
+| stuck events / bot-min, all maps | 0.23 | 0.24 |
+
+17 maps play differently and the all-maps figures are within their noise: the rise is two old open spots that got more of the luck this time (E4L11's sky platform 399, 27 seconds; E3L11's teleporter links out of 167, 10 to 25 seconds), neither on a ramp.
+
+Determinism: E1L1, E2L4, E4L2, E1L5.

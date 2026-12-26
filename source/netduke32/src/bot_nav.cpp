@@ -170,6 +170,13 @@ bool BotNav_SEDoorMoving(int16_t sect)
     return GetAnimationGoal(sect, SECTANIM_FLOOR) != -1;
 }
 
+// A floor that rises or falls a unit in four or less: where a jump off it
+// begins decides how high it is.
+bool BotNav_SteepFloor(int16_t sect)
+{
+    return (unsigned)sect < (unsigned)numsectors && (sector[sect].floorstat & 2) && klabs(sector[sect].floorheinum) >= 1024;
+}
+
 bool BotNav_IsOneShot(int16_t sect)
 {
     return g_nav.sectOneShot && (unsigned)sect < (unsigned)numsectors && g_nav.sectOneShot[sect];
