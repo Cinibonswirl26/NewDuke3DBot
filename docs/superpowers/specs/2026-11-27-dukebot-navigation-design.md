@@ -2530,3 +2530,14 @@ A small gain in the numbers and a cleaner graph. What the sweep turned up, all o
 
 Determinism: E1L1, E2L4, E4L2, E4L9, E4L11, E2L7, E1L3. The review found no hazard; it notes that during a final drop `waypointDist` is the distance to the point past the node, not to the goal.
 
+#### Two of those spots, fixed the same day
+
+- **E4L1's buried switch.** Dip switch 155 (force fields 228 and 230) ends level with the top of the low pad 335 it is sunk in: its top is 2 units over the floor of the one node whose height made a crouched player's lowest Use probe (2 units up) touch its top edge, so `Nav_SpriteUseReach` called it in reach and the stand node was taken without a Use test. No press from there lands (the pad slopes and the bot rests higher). A top under 3 units over the floor is now in the floor (`Nav_SpriteUseReach`, `Path_SwitchUseReach`); the far search then finds node 9480 in the corridor 225, 574 units off and lower, from where one crouched press works. It is the only switch of all 41 maps whose stand node changed.
+- **E1L3's slab.** Every walk link onto the slab's place carries the door, so a bot opens it from outside before it walks on; a bot is on top of it only when someone shut it under way, or it came down on it. Use works a swing door only from outside its sector (P_CheckSectors takes the player's own sector only for lifts), and the panel does not turn with a player at its walls. A bot in a shut swing door's sector whose link ends lower than the panel's floor steps off away from where the link leads, facing it, and presses once outside. Not in a pen that is a swing door (E3L7 62/63: the floor inside is the lower one, and the way out is over the rim).
+
+41 maps, two seeds: 39 maps play tick for tick as before. On the two: door seconds 1.78 -> 0.10 per bot-minute, dumb seconds 0.82 -> 0.59, stuck events on the slab 15 -> 2, one more secret found on E1L3. Over all maps door seconds 0.27 -> 0.19, dumb 0.52 -> 0.51.
+
+**Tried and not kept: a pit is reached only once down.** For E2L4 285: on a sector's ledge more than 96 units over the floor under the centre, `Path_AtNodeHeight` said no, and `dropPast` steered such drops on past their node. Without the steering, drop stuck events went 51 -> 303 (a node at the foot of a wall is within the box's reach of the rim, so the bot stops over it and never falls: the reason the lenient rule exists). With it they went to 34, but fall deaths rose 14 -> 24 and stranded seconds on E1L2, E3L1 and E2L4, and dumb seconds did not move. On E2L4 the bots held on the rim before were on a plan through the reactor pit (its floor hurts, and 900 units down): with the rule they went in. The fault there is the plan, not the arrival.
+
+Determinism: E1L1, E2L4, E4L2, E1L3, E4L1.
+

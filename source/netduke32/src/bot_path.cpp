@@ -429,7 +429,7 @@ static int32_t Path_SwitchUseReach(NavSwitch_t const *sw, int32_t fz)
     Path_SpriteSpanZ(sw->spriteNum, &top, &bottom);
     // Over a standing eye, or under the floor (E4L11 sprite 514, buried
     // under a crater's raised floor until its C-9 charges go off).
-    if (bottom < fz - NAV_EYE_STAND || top > fz - (2 << 8))
+    if (bottom < fz - NAV_EYE_STAND || top > fz - (3 << 8))
         return 0;
     return top <= fz - NAV_EYE_STAND + (16 << 8) ? 1 : 2;
 }
@@ -4285,6 +4285,29 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
         {
             if (!Path_IsSwingDoor(wp->linkSect))
                 bp->progressTick = gameTick;  // Waiting for it to open is not being stuck (swing doors: below).
+        }
+        else if (Path_IsSwingDoor(wp->linkSect) && p->cursectnum == wp->linkSect && g_nav.nodes[wp->node].sect != wp->linkSect
+                 && sector[wp->linkSect].floorz < g_nav.nodes[wp->node].pos.z - (8 << 8))
+        {
+            // We stand on the shut panel itself: a swing "door" can be a slab
+            // of floor a step high that lies over the way until it is turned
+            // off it (E1L3 306, 16 units up in front of the crawl space 379:
+            // from on top a crouched eye is over the mouth's ceiling). Use
+            // works a swing door only from outside its sector (P_CheckSectors
+            // takes the player's own sector only for lifts), and the panel
+            // does not turn with a player at its walls. Step off, away from
+            // where the link leads, facing it; the press comes once outside.
+            // (Only on a panel higher than where the link ends: in a pen that
+            // is a swing door, E3L7 62/63, the way out is over its rim.)
+            auto const    tn  = &g_nav.nodes[wp->node];
+            int32_t const off = max(Path_Dist2D(p->pos.x - tn->pos.x, p->pos.y - tn->pos.y), 1);
+            out->fvel         = ((p->pos.x - tn->pos.x) * BOTPATH_MAXINPUT) / off;
+            out->svel         = ((p->pos.y - tn->pos.y) * BOTPATH_MAXINPUT) / off;
+            out->bits &= ~(BIT(SK_CROUCH) | BIT(SK_JUMP));
+            out->faceAngle  = getangle(tn->pos.x - p->pos.x, tn->pos.y - p->pos.y);
+            out->faceUse    = 1;
+            bp->useCooldown = 0;
+            bp->jumpHold    = 0;
         }
         else if (bp->useCooldown <= 0 && !BotNav_IsRemoteDoor(wp->linkSect) && !(sector[wp->linkSect].lotag & 16384))
         {

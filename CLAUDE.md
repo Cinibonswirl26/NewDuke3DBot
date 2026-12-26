@@ -580,9 +580,14 @@ Things that will bite you:
   up (`dropPast` in `BotPath_MoveToInner`): the box rests on a sprite's edge until it is clear of it.
 - A floor-aligned sprite at the bot's feet is never a fan in its way (`Path_BlockingFan`; E2L7 294: a bot shot out the
   floor grate of the vent tube it was crawling through).
-- Open spots with known causes: E1L3 306 (a swing door that is a slab of floor over a crawl mouth: a bot on it while shut
-  pushes for good), E4L1 335 (dip switch 155 down a chute, pressed from the top and missed: 30 s waits), E2L4 285 (a deep
-  drop "reached" from the pit's rim).
+- A sprite switch whose top is under 3 units over the floor is in the floor (`Nav_SpriteUseReach`, `Path_SwitchUseReach`):
+  a crouched player's lowest Use probe runs 2 units up (E4L1's dip switch 155, level with the pad it is sunk in; now
+  pressed crouched from the corridor 574 units off).
+- Use works a swing door only from outside its sector. A swing "door" can be a slab of floor a step high (E1L3 306, over
+  the mouth of crawl space 379): a bot on the shut slab steps off away from where its link leads and presses from outside
+  (`BotPath_MoveToInner`'s door block; only on a panel higher than where the link ends, not in E3L7's pen).
+- Open: E2L4 285. Bots plan through the reactor pit (hurting floor, 900 units down) and are held on its rim by the ledge
+  guard. Counting a pit as reached only once down was tried and sent them in (design doc, eighteenth batch).
 - `EXTRA='bot_at 3440 "bot_mark a"'` gives `logsweep.sh` further autoexec lines. To see one bot tick by tick, replay the
   map and seed with `bot_at <tick> "bot_trace <player> tr.csv"` (and `bot_trace -1` to stop) in a `run.sh` folder of its own.
 - E1L4's water level (sectors 333, 45, 1, 334 and their underwater parts; SE31 with ACTIVATOR 110, dip switches in 116 and

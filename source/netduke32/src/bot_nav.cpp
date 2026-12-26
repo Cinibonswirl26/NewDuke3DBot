@@ -4777,7 +4777,11 @@ static int32_t Nav_SpriteUseReach(int32_t spriteNum, int32_t fz)
     int32_t       height = 0;
     int32_t const bottom = sprite[spriteNum].z + spriteheightofs(spriteNum, &height, 1);
     int32_t const top    = bottom - height;
-    if (bottom < fz - NAV_EYE_STAND || top > fz - (2 << 8))
+    // A crouched player's lowest probe runs 2 units over the floor: a top
+    // less than a unit over that is in the floor (E4L1's dip switch 155 for the
+    // force fields 228 and 230 ends level with the pad it is buried in, and a
+    // probe that touched its top edge from one node made it "pressable").
+    if (bottom < fz - NAV_EYE_STAND || top > fz - (3 << 8))
         return 0;
     return top <= fz - NAV_EYE_STAND + (16 << 8) ? 1 : 2;
 }
