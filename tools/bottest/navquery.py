@@ -44,7 +44,7 @@ import sys
 HERE = pathlib.Path(__file__).resolve().parent
 LINK_TYPES = ["walk", "crouch", "drop", "jump", "swim", "dive", "surface", "teleport", "ride", "jetpack"]
 LINK_FLAGS = ["door", "locked", "damage", "lift", "pressjump", "presscrouch", "liftalt", "break"]
-NODE_FLAGS = ["crouch", "water", "underwater", "hazard", "portal", "door", "lift", "spawn", "teleporter", "liftalt", "deadly"]
+NODE_FLAGS = ["crouch", "water", "underwater", "hazard", "portal", "door", "lift", "spawn", "teleporter", "liftalt", "deadly", "float"]
 
 
 def flags(v, names):

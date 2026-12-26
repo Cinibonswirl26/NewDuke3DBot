@@ -590,8 +590,12 @@ Things that will bite you:
   guard. Counting a pit as reached only once down was tried and sent them in (design doc, eighteenth batch).
 - `EXTRA='bot_at 3440 "bot_mark a"'` gives `logsweep.sh` further autoexec lines. To see one bot tick by tick, replay the
   map and seed with `bot_at <tick> "bot_trace <player> tr.csv"` (and `bot_trace -1` to stop) in a `run.sh` folder of its own.
-- E1L4's water level (sectors 333, 45, 1, 334 and their underwater parts; SE31 with ACTIVATOR 110, dip switches in 116 and
-  303) has two states and the graph is built at the low one: once raised, bots wade 136 units over their nodes (open).
+- Floors an ACTIVATOR moves between two heights with standing room at both (E1L4's dock water 333/45/1/334, raised 136
+  units by the dip switches in 116 and 303; 51 sectors on 14 maps): their nodes carry `NNF_FLOAT` and follow the floor
+  (`Nav_IndexFloats`, `BotNav_UpdateFloats` once a tick; `nav: sect N has a floor at A or B` with `bot_debug 1`). It is the
+  one place the graph changes after the build. The links stay as built: ways the other state opens are not in the graph.
+  Not for a floor a MASTERSWITCH moves once (E3L9's pit 7: level with the arena, its nodes would be start nodes with no
+  way out but jetpack links).
 - Windows headers define `near` and `far` as macros: don't use them as names (the Windows
   CI build catches this).
 

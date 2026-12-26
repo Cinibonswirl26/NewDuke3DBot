@@ -6507,6 +6507,72 @@ bool BotNav_IsTrap(int32_t node)
     return g_nav.nodeTrap && (unsigned)node < (unsigned)g_nav.numNodes && g_nav.nodeTrap[node];
 }
 
+// Floors that an activator moves between two heights with room to stand at
+// both (twostate.py: 44 groups on 20 maps) are no doors: the graph is built
+// with them where the map has them, and once a switch has moved one, its
+// nodes were at the old height. E1L4's dock (the water in 333, 45, 1 and
+// 334, raised 136 units by the dip switches in 116 and 303): bots waded over
+// their nodes and reached none of them, 44 dumb seconds in a match. The
+// nodes that stand on such a floor follow it (BotNav_UpdateFloats). The
+// links stay as built: what the other state opens is not known (the dock's
+// ledges, 4 and 8 units over the raised water), what it shuts is found the
+// hard way.
+static void Nav_IndexFloats(void)
+{
+    g_nav.numFloats = 0;
+    for (int32_t s = 0; s < numsectors && g_nav.numFloats < NAV_MAX_FLOATS; s++)
+    {
+        int32_t curF, curC, togF, togC;
+        // A sector that turns or travels has its nodes moved by its frame.
+        if (!g_nav.sectNumNodes[s] || (g_nav.sectFrame && g_nav.sectFrame[s] >= 0) || BotNav_IsSEDoor(s) || BotNav_IsOneShot(s) || BotNav_IsLift(s)
+            || Nav_IsDoorSector(s) || !Nav_MoverStates((int16_t)s, &curF, &curC, &togF, &togC) || togF == curF)
+            continue;
+        // Only what a switch can move back: a floor a MASTERSWITCH moves once
+        // comes level with other floors for good, and the links that go with
+        // that are not in the graph (E3L9's pit 7 with a spawn in it rises 508
+        // units into the arena's floor: a bot on it starts from the arena's
+        // nodes around it only while the pit's own are far below).
+        bool activated = false;
+        for (int32_t i = headspritesect[s]; i >= 0 && !activated; i = nextspritesect[i])
+            activated = sprite[i].picnum == ACTIVATOR || sprite[i].picnum == ACTIVATORLOCKED;
+        if (!activated)
+            continue;
+        int32_t count = 0;
+        for (int32_t i = g_nav.sectFirstNode[s], e = i + g_nav.sectNumNodes[s]; i < e; i++)
+        {
+            auto const n = &g_nav.nodes[i];
+            if (!(n->flags & NNF_LIFT) && klabs(n->pos.z - getflorzofslope((int16_t)s, n->pos.x, n->pos.y)) <= (2 << 8))
+                n->flags |= NNF_FLOAT, count++;
+        }
+        if (!count)
+            continue;
+        g_nav.floatSect[g_nav.numFloats] = (int16_t)s;
+        g_nav.floatZ[g_nav.numFloats++]  = sector[s].floorz;
+        if (bot_debug)
+            OSD_Printf("nav: sect %d has a floor at %d or %d: %d nodes follow it\n", s, curF, togF, count);
+    }
+}
+
+// Once per tick, before any bot thinks: the nodes on a two-state floor stand
+// where the floor is (Nav_IndexFloats). Sector heights are the same on every
+// peer, so the graph stays the same on every peer.
+void BotNav_UpdateFloats(void)
+{
+    if (!g_nav.built)
+        return;
+    for (int32_t k = 0; k < g_nav.numFloats; k++)
+    {
+        int16_t const s = g_nav.floatSect[k];
+        int32_t const d = sector[s].floorz - g_nav.floatZ[k];
+        if (!d)
+            continue;
+        for (int32_t i = g_nav.sectFirstNode[s], e = i + g_nav.sectNumNodes[s]; i < e; i++)
+            if (g_nav.nodes[i].flags & NNF_FLOAT)
+                g_nav.nodes[i].pos.z += d;
+        g_nav.floatZ[k] = sector[s].floorz;
+    }
+}
+
 // Secret areas and a reachable target node for each (after components).
 static void Nav_IndexSecrets(void)
 {
@@ -7755,6 +7821,7 @@ void BotNav_BuildForMap(void)
     Nav_IndexBreakTriggers();  // Before the lock reach: breakables with a trigger may be blasted on a detour.
     Nav_IndexLockReach();
     Nav_ComputeTraps();  // After the puzzles: locks without a known switch are no way out.
+    Nav_IndexFloats();
     Nav_IndexSecrets();
     {
         int32_t bsect = 0, blinks = 0;

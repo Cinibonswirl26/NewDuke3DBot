@@ -1006,7 +1006,8 @@ static void Baseline_Inventory(int snum, BotTick_t *t, input_t *syn)
 
 void DukeBot_GetInput(int snum, input_t *syn)
 {
-    BotNav_UpdateFrames();  // Moving sectors: once per tick, before any bot thinks.
+    BotNav_UpdateFloats();  // Nodes on floors a switch moved: once per tick, before any bot thinks.
+    BotNav_UpdateFrames();  // Moving sectors: likewise (after the floats: it pairs links by node height).
     BotCombat_Tick();       // How every player moved: once per tick, likewise.
 
     auto const bot  = &botAI[snum];

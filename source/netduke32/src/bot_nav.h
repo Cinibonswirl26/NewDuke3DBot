@@ -28,6 +28,7 @@ as published by the Free Software Foundation.
 #define NAV_GRID               128
 #define NAV_LINK_RADIUS        200
 #define NAV_PORTAL_LINK_RADIUS 288        // Doorway samples may link across thin sectors.
+#define NAV_MAX_FLOATS         128
 #define NAV_EYE_STAND          (40 << 8)  // PLAYER_ZOFF_NORMAL
 // A jump up at least this high is near the most a player can do (84 units):
 // the build proves it with something to spare (NAV_JUMP_HANDICAP) and the
@@ -41,18 +42,19 @@ as published by the Free Software Foundation.
 
 enum NavNodeFlags
 {
-    NNF_CROUCH     = 1 << 0,  // Only fits when crouching.
-    NNF_WATER      = 1 << 1,  // ST1 (wading / above-water) sector.
-    NNF_UNDERWATER = 1 << 2,  // ST2 sector.
-    NNF_HAZARD     = 1 << 3,  // Damaging floor (slime, plasma, hurtrail).
-    NNF_PORTAL     = 1 << 4,  // Extra sample placed next to a red wall.
-    NNF_DOOR       = 1 << 5,  // Inside a door sector.
-    NNF_LIFT       = 1 << 6,  // Inside an elevator / platform sector.
-    NNF_SPAWN      = 1 << 7,  // Nearest node to a player spawn point.
-    NNF_TELEPORTER = 1 << 8,  // Standing here triggers an SE7 teleporter pad.
-    NNF_LIFTALT    = 1 << 9,  // On a lift, at its other (activated) height.
-    NNF_DEADLY     = 1 << 10, // Standing here fires a warp whose fall kills: nothing links here.
-    NNF_ORPHAN     = 1 << 15, // No links at all: never a start or goal.
+    NNF_CROUCH     = 1 << 0,   // Only fits when crouching.
+    NNF_WATER      = 1 << 1,   // ST1 (wading / above-water) sector.
+    NNF_UNDERWATER = 1 << 2,   // ST2 sector.
+    NNF_HAZARD     = 1 << 3,   // Damaging floor (slime, plasma, hurtrail).
+    NNF_PORTAL     = 1 << 4,   // Extra sample placed next to a red wall.
+    NNF_DOOR       = 1 << 5,   // Inside a door sector.
+    NNF_LIFT       = 1 << 6,   // Inside an elevator / platform sector.
+    NNF_SPAWN      = 1 << 7,   // Nearest node to a player spawn point.
+    NNF_TELEPORTER = 1 << 8,   // Standing here triggers an SE7 teleporter pad.
+    NNF_LIFTALT    = 1 << 9,   // On a lift, at its other (activated) height.
+    NNF_DEADLY     = 1 << 10,  // Standing here fires a warp whose fall kills: nothing links here.
+    NNF_FLOAT      = 1 << 11,  // On a floor an activator moves between two heights: its z follows the floor (BotNav_UpdateFloats).
+    NNF_ORPHAN     = 1 << 15,  // No links at all: never a start or goal.
 };
 
 enum NavLinkType
@@ -198,6 +200,9 @@ typedef struct
     int32_t      numLifts;
     NavSwitch_t *switches;
     int32_t      numSwitches;
+    int16_t            floatSect[NAV_MAX_FLOATS];  // Sectors whose floor an activator moves, with standing room at both heights...
+    int32_t            floatZ[NAV_MAX_FLOATS];     // ...and the floor height their NNF_FLOAT nodes stand at now.
+    int32_t            numFloats;
     NavComboMember_t *comboMembers;  // Switch combinations, grouped by lotag (NavSwitch_t comboFirst).
     int32_t           numComboMembers;
     int16_t     *sectUnlockSwitch;  // Per sector: switch that toggles its lock, or -1.
@@ -325,6 +330,7 @@ bool   BotNav_MoversMoving(int16_t sect);
 // heights, and whether it is on its way there (movers running, or its
 // MASTERSWITCH counting down).
 bool BotNav_IsOneShot(int16_t sect);
+void BotNav_UpdateFloats(void);
 bool BotNav_OneShotDone(int16_t sect);
 bool BotNav_OneShotMoving(int16_t sect);
 // Swing doors (ST23): the door's SE11 sprite (-1: not a swing door), whether

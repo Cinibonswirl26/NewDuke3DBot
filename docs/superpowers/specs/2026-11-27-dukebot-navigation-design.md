@@ -2541,3 +2541,26 @@ Determinism: E1L1, E2L4, E4L2, E4L9, E4L11, E2L7, E1L3. The review found no haza
 
 Determinism: E1L1, E2L4, E4L2, E1L3, E4L1.
 
+### Nodes on floors a switch moves (2026-12-26, nineteenth batch)
+
+A floor that an ACTIVATOR moves between two heights with room to stand at both is no door, so the graph was built with it where the map has it and knew nothing of its other state (`twostate.py`: 44 groups on 20 maps). The worst was E1L4's dock: the water in 333, 45, 1 and 334 rises 136 units when either dip switch (116, 303) is flipped, which a stray shot does. From then on every bot in the water waded 136 units over its nodes and reached none: 44 dumb seconds in one match, from tick 330 to its end.
+
+The nodes that stand on such a floor now follow it. `Nav_IndexFloats` (after the world is restored) lists the sectors (an SE31 floor mover with an activator; no door, lift, one-shot room or sector that turns or travels, whose frame moves its nodes already), flags their nodes that stand on the sector's floor `NNF_FLOAT` and notes the floor's height; `BotNav_UpdateFloats`, once a tick before any bot thinks, moves those nodes by as much as the floor has moved. 51 sectors on 14 maps (E1L5 13, E1L3 9, E1L6 5). The floats are moved before the frames each tick, since the frames pair their links by node height. It is the first time the graph changes after the build: from sector heights only, which every peer has alike.
+
+The links stay as built. What the other state opens is not known (the dock's ledges are 4 and 8 units over the raised water: a way out the graph does not have), and what it shuts a bot finds the hard way. A floor a MASTERSWITCH moves once is left alone: E3L9's pit 7, with a spawn at its bottom and its own touchplate, rises 508 units into the arena's floor, and a bot on it plans from the arena's nodes around it only while the pit's own nodes are far below (with them level: 39 failed plans, the pit's only links out being jetpack links). It should be a one-shot room; its sector lotag 3 keeps it from being one.
+
+41 maps, two seeds, against the commit before: five maps play differently.
+
+| | before | floating nodes |
+|---|---|---|
+| dumb stuck s / bot-min, all maps | 0.51 | 0.50 |
+| stuck events / bot-min, all maps | 0.25 | 0.24 |
+| goals failed | 180 | 169 |
+| E1L4: stuck events / bot-min | 0.81 | 0.38 |
+| E1L4: dumb stuck s / bot-min | 1.14 | 0.40 |
+| E1L4: items picked | +16 | |
+| E4L9: dumb stuck s / bot-min | 0.71 | 0.60 |
+| E1L5: dumb stuck s / bot-min (none of it in its 13 such sectors) | 0.51 | 0.70 |
+
+Determinism: E1L1, E2L4, E4L2, E1L4 (seed 2, the water rises at tick 300), E1L5.
+
