@@ -3691,7 +3691,15 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
         auto const    fn       = &g_nav.nodes[from];
         auto const    tn       = &g_nav.nodes[wp->node];
         int32_t const fromDist = Path_Dist2D(fn->pos.x - p->pos.x, fn->pos.y - p->pos.y);
-        if (p->cursectnum != tn->sect && fromDist < Path_Dist2D(tn->pos.x - p->pos.x, tn->pos.y - p->pos.y))
+        // A warp to fall into from a node outside its sector: the far
+        // node's spot is no place to steer for on this side. It can lie
+        // within the box's reach of the rim, where the rim's floor holds a
+        // player up (E3L11's pit 62: 160 units in from two of its walls;
+        // bots stood "on" the pit around that spot until the stuck check).
+        bool const fallIn = wp->linkType == NL_TELEPORT && (unsigned)wp->linkSect < (unsigned)numsectors && fn->sect != wp->linkSect
+                            && (p->cursectnum == wp->linkSect || p->cursectnum == fn->sect);
+        bool const nearerFrom = fromDist < Path_Dist2D(tn->pos.x - p->pos.x, tn->pos.y - p->pos.y);
+        if (p->cursectnum != tn->sect && (nearerFrom || (fallIn && Path_NearestNodeIn(wp->linkSect, fn->pos.x, fn->pos.y) >= 0)))
         {
             steerNode = from;
             target    = fn->pos;
@@ -3704,12 +3712,19 @@ static void BotPath_MoveToInner(int playerNum, vec3_t const *goal, int16_t goalS
             // (E4L11 206: a shaft ringed by a ledge, its floor nodes under
             // the warp and a fan over it).
             bool const heldUp = fn->sect == wp->linkSect && p->cursectnum == wp->linkSect && Path_FeetZ(p) < fn->pos.z - (16 << 8);
+            // Once on the way into the warp, stay on it: a bot that left the
+            // start node slowly (out of a fight) is past 128 units from it
+            // long before it is nearer the far node, was sent back to the
+            // node, then on again, and twitched at the pit's rim for seconds
+            // (E3L11's pit 62 in the yard 167, 925 units from node to warp).
+            bool const onWay = bp->warpCur == bp->cur && bp->warpTick == bp->planTick && fromDist < 640;
             if (wp->linkType == NL_TELEPORT && (unsigned)wp->linkSect < (unsigned)numsectors
-                && ((fn->sect != wp->linkSect && (fromDist < 128 || p->cursectnum == wp->linkSect)) || heldUp))
+                && ((fn->sect != wp->linkSect && (fromDist < 128 || p->cursectnum == wp->linkSect || onWay || !nearerFrom)) || heldUp))
             {
                 int32_t const in = Path_NearestNodeIn(wp->linkSect, fn->pos.x, fn->pos.y);
                 if (in >= 0)
                 {
+                    bp->warpCur = bp->cur, bp->warpTick = bp->planTick;
                     steerNode = in;
                     target    = g_nav.nodes[in].pos;
                     // Head for the warp itself: the node nearest the edge can

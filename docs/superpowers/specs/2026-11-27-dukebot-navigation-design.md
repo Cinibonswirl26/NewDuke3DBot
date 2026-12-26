@@ -2608,3 +2608,26 @@ Tried on the way and dropped: testing such jumps at the build from the lowest sp
 17 maps play differently and the all-maps figures are within their noise: the rise is two old open spots that got more of the luck this time (E4L11's sky platform 399, 27 seconds; E3L11's teleporter links out of 167, 10 to 25 seconds), neither on a ramp.
 
 Determinism: E1L1, E2L4, E4L2, E1L5.
+
+### Warps a player falls into: stay on the way in (2026-12-26, twenty-second batch)
+
+**E3L11's pit 62.** An octagonal pit in the yard 167, 256 units deep, with a warp at its bottom to the pool 65; the links into it start at nodes on the yard's floor up to 925 units from the warp. Bots twitched at its rim for seconds (10 to 25 dumb seconds in two matches, more with every bot that came out of a fight there). Two causes in the follower's steering for such a waypoint:
+
+- Within 128 units of the start node it steered for the warp, further off and still nearer the start node than the far node it steered back to the start node. A bot that set out slowly left the 128 units long before it was nearer the far node, was sent back, then on again: forward and back every tick. Now a bot that has set out for a waypoint's warp stays on the way (`BotPath_t.warpCur`, `warpTick`: that waypoint of that plan), while within 640 units of the start node.
+- Nearer the far node it steered for that node's spot. The far node lies in the pool, at the same place on the map as the pit, and its spot is 160 units in from two of the pit's walls: within the reach of the player's box (163), so the yard's floor held the bot up "over" the pit, walking to and fro across the spot. Now a bot on the warp's side (in the warp's sector or the start node's) steers for the warp's effector there, never for the far node's spot (`fallIn` in `BotPath_MoveToInner`).
+
+41 maps, two seeds, against the twenty-first batch: four maps play differently.
+
+| | before | after |
+|---|---|---|
+| stuck events on teleport links, all maps | 14 | 4 |
+| E3L11: stuck events / bot-min (4 seeds) | 0.40 | 0.14 |
+| E3L11: dumb stuck s / bot-min (4 seeds) | 0.69 | 0.28 |
+| E3L11: items picked (4 seeds) | 338 | 373 |
+| E3L10: stuck events (2 seeds) | 14 | 6 |
+| E2L9: stuck events (2 seeds) | 13 | 5 |
+| E4L11: dumb seconds (2 seeds; 34 of them on the sky platform 399, open) | 63 | 84 |
+| dumb stuck s / bot-min, all maps | 0.51 | 0.51 |
+| repaths / bot-min, all maps | 0.73 | 0.70 |
+
+Determinism: E1L1, E2L4, E4L2, E3L11, E4L11 (seed 2).

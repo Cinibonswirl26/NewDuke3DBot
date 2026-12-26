@@ -607,6 +607,10 @@ Things that will bite you:
   slope make a jump up a unit higher. An upward jump of 48 units or more from a node on a steep floor
   (`BotNav_SteepFloor`) is taken like a tall one: within 24 units of the node, nearly standing still (`steep` in
   `case NL_JUMP`; E1L5's ramp 282).
+- A warp a player falls into from a node outside its sector (E3L11's pit 62, E1L1's roof vent): once a bot has set out
+  from the start node it stays on the way (`BotPath_t.warpCur`/`warpTick`), and on the warp's side it steers for the SE7
+  in the warp's sector, never for the far node's spot, which can lie within the box's reach of the rim (`fallIn` in
+  `BotPath_MoveToInner`).
 - Windows headers define `near` and `far` as macros: don't use them as names (the Windows
   CI build catches this).
 

@@ -96,6 +96,9 @@ typedef struct
     int32_t fanDist;       // How far off it was when we took aim (one that a conveyor carries off is let go).
     int16_t glassWall1;    // A pane of glass in our way that we are shooting instead of a fan: its wall + 1, else 0.
 
+    int16_t warpCur;   // The waypoint whose fall-in warp we have set out for from its start node...
+    int32_t warpTick;  // ...in the plan made at this tick.
+
     vec3_t  safePos;  // Last position where we stood on safe ground.
     int32_t safeTick;
 
