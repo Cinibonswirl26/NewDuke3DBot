@@ -4753,11 +4753,22 @@ bool BotPath_LedgeGuard(int playerNum, int32_t *fvel, int32_t *svel, bool moment
         if (klabs(n->pos.z - myFloor) < (24 << 8))
             wdx = n->pos.x - p->pos.x, wdy = n->pos.y - p->pos.y, wlen = Path_Dist2D(wdx, wdy);
     }
-    auto const planned = [&](int32_t ox, int32_t oy) -> bool
+    // A planned walk along a rim: we stand on one and the waypoint is a rim
+    // node too (both centres over the drop to the probe, both boxes on the
+    // ledge). Every probe along that walk sees the drop, and the brake then
+    // reversed the input on every tick, each way (E4L11's sky platform in
+    // 399: a bot that came down on its west rim stood 270 units from the
+    // corner node it takes off from for window 405, twitching, for 30 s).
+    // The way toward the node is the plan's; past the node only while we
+    // could still stop by it (stop3: three times the speed).
+    bool const rimWalk = onRim && wlen > 0 && wlen <= 4096 && Path_DangerAt(p, p->pos.x + wdx, p->pos.y + wdy, myFloor, boots, planHurt);
+    auto const planned = [&](int32_t ox, int32_t oy, int32_t stop3) -> bool
     {
         if (wlen <= 0 || wlen > 4096)
             return false;
         int32_t const along = (ox * wdx + oy * wdy) / wlen, across = klabs(ox * wdy - oy * wdx) / wlen;
+        if (rimWalk && along > 0 && across * 2 < along)
+            return along <= wlen || stop3 <= wlen + 32;
         return along >= 0 && along <= wlen && wlen - along < PLAYER_WALLDIST && across < 64;
     };
 
@@ -4770,7 +4781,7 @@ bool BotPath_LedgeGuard(int playerNum, int32_t *fvel, int32_t *svel, bool moment
     {
         int32_t const stopDist = max(min(speed * 3 + 96, 640), firstV);
         for (int32_t ahead = firstV; ahead <= stopDist; ahead += 96)
-            if (!planned((vx * ahead) / speed, (vy * ahead) / speed)
+            if (!planned((vx * ahead) / speed, (vy * ahead) / speed, speed * 3)
                 && Path_DangerAt(p, p->pos.x + (vx * ahead) / speed, p->pos.y + (vy * ahead) / speed, myFloor, boots, planHurt))
             {
                 *fvel = -(vx * BOTPATH_MAXINPUT) / speed;
@@ -4784,7 +4795,7 @@ bool BotPath_LedgeGuard(int playerNum, int32_t *fvel, int32_t *svel, bool moment
     int32_t const firstR = firstProbe(*fvel, *svel);
     if (len > 0 && !momentumOnly && firstR > 0)
         for (int32_t ahead = firstR; ahead <= 288; ahead += 96)
-            if (!planned((*fvel * ahead) / len, (*svel * ahead) / len)
+            if (!planned((*fvel * ahead) / len, (*svel * ahead) / len, INT32_MAX)
                 && Path_DangerAt(p, p->pos.x + (*fvel * ahead) / len, p->pos.y + (*svel * ahead) / len, myFloor, boots, planHurt))
             {
                 *fvel = *svel = 0;

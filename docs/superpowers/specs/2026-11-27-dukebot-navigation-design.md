@@ -2631,3 +2631,23 @@ Determinism: E1L1, E2L4, E4L2, E1L5.
 | repaths / bot-min, all maps | 0.73 | 0.70 |
 
 Determinism: E1L1, E2L4, E4L2, E3L11, E4L11 (seed 2).
+
+### A planned walk along a rim (2026-12-26, twenty-third batch)
+
+**E4L11's sky platform in 399.** The largest dumb spot left (34 seconds in two matches, one bot for 30 of them). The platform is a floor sprite 628 units up; the nodes a bot takes off from for the window 405 stand off its corner, the player's box still on the sprite. A bot that came down out of the sky on the platform's west rim (its centre 123 units past the edge) had a planned walk along the rim to such a node, 270 units on. The ledge guard's probes are 32 wide: on a rim every one of them sees the drop, the way along the rim too, and the last safe ground (before the fall through the sky) was far off, so the guard reversed the input whichever way the bot moved: forward one tick, back the next, 20 units to and fro.
+
+Now a walk whose waypoint is itself over the drop to the probe, planned at the bot's own height by a bot that stands on a rim, is the plan's all the way (`rimWalk` in `BotPath_LedgeGuard`): probes toward the node (within about 27 degrees of the line) are no danger, and probes past the node none while the bot could still stop by it (three times its speed within the distance plus 32).
+
+41 maps, two seeds, against the twenty-second batch: only E4L11 plays differently.
+
+| | before | after |
+|---|---|---|
+| E4L11: dumb stuck seconds (2 seeds) | 84 | 49 |
+| E4L11: stuck events (2 seeds) | 42 | 19 |
+| fall deaths, all maps (2 seeds) | 22 | 20 |
+| dumb stuck s / bot-min, all maps | 0.51 | 0.49 |
+| stuck events / bot-min, all maps | 0.23 | 0.22 |
+
+E2L4 (the reactor pit's rim, 286) and E4L8 (the slime pool's rim) play exactly as before: no bot there walks from a rim to a rim node.
+
+Determinism: E1L1, E2L4, E4L2, E4L11.

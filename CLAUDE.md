@@ -611,6 +611,9 @@ Things that will bite you:
   from the start node it stays on the way (`BotPath_t.warpCur`/`warpTick`), and on the warp's side it steers for the SE7
   in the warp's sector, never for the far node's spot, which can lie within the box's reach of the rim (`fallIn` in
   `BotPath_MoveToInner`).
+- The ledge guard on a rim, second case: a planned walk at the bot's height whose waypoint is itself over the drop to
+  the guard's probe (a node off a sprite platform's corner, the box still on it) is not braked on the way to the node
+  (`rimWalk` in `BotPath_LedgeGuard`; E4L11's sky platform in 399, where a bot that landed on the rim twitched for 30 s).
 - Windows headers define `near` and `far` as macros: don't use them as names (the Windows
   CI build catches this).
 
